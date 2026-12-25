@@ -1,161 +1,118 @@
-# One-click updates (Admin → Status)
+# The updater
 
-The **Update** button in Admin is backed by a small program on the server, `cs-updater.py`, run by systemd
-as the owner of the stack folder (a normal user in the `docker` group, never root). The web app has no docker
-socket and cannot run commands. All it can do is **ask**: it writes `data/config/update-request.json` with a
-fixed schema and reads back `data/config/update-status.json`.
+A small program on the server that does what the **Update** button in Admin asks for. It runs as the owner of the install folder,
+outside the containers. The web app itself can't run anything: it only leaves a request in a file.
 
-```json
-{"v": 1, "action": "check" | "apply" | "rollback", "nonce": "<32 hex>", "at": 1791866000.0,
- "by": {"id": 1, "name": "Coach"}, "ytdlp": false}
-```
+You may not need it: `cyber-scout update` does the same from a terminal, and `deploy/push.sh` sends a new version from a laptop.
 
-A request carries no commands, URLs, branches, paths or arguments. The updater checks the file strictly: it must
-be a regular file (symlinks are never followed), at most 4 KB, have exactly these fields and types, be less than
-15 minutes old, and use an unseen nonce. Anything else is deleted and logged ("ignored a request"). Where the code
-comes from (a git remote and branch, or a downloads site) and the limits are set in `updater/updater.conf` on the host. That folder
-is not mounted into any container.
+## Install, remove
 
-## Install / remove
+`deploy/install.sh` offers it on Linux with systemd. Later, or by hand:
 
 ```bash
-cd /opt/cyber-scout                                   # your stack folder (app/, data/, .env, docker-compose.yml)
-sudo ./app/deploy/updater/install-updater.sh          # system units, run as the folder's owner
-#   or, without sudo:  ./app/deploy/updater/install-updater.sh --user   (then: sudo loginctl enable-linger $USER)
-sudo ./app/deploy/updater/install-updater.sh --uninstall      # add --user if you installed it that way
+cd /opt/cyber-scout                                             # your install folder
+sudo ./app/deploy/updater/install-updater.sh                    # --user instead of sudo: for this user only
+sudo ./app/deploy/updater/install-updater.sh --uninstall
 ```
 
-`install.sh` offers to do this (`--updater` / `--no-updater`). It needs the folder's owner in the `docker` group, which makes that
-user as good as root on the machine. Without it, `cyber-scout update` on the server does the same job with `sudo`. The
-installer:
+The folder's owner must be in the `docker` group, which is as good as root on that machine. Needs systemd, Python 3.8 or newer,
+git and Docker Compose. It puts the program, its settings (`updater.conf`), log and backups into `updater/` in the install folder,
+and three systemd units named after `CS_PREFIX`: `cyber-scout-updater.service`, `.path` (reacts to a request at once) and `.timer`
+(every minute: a sign of life, the containers' state, and a daily look for a new version).
 
-* copies `cs-updater.py` to `<stack>/updater/`;
-* writes `<stack>/updater/updater.conf` (only the first time: the downloads site the server was installed from, else `app/`'s
-  git origin, else the public GitHub repository);
-* installs `<prefix>-updater.service` (oneshot), `.path` (starts it as soon as a request appears) and `.timer`
-  (every minute: heartbeat, a request the path unit missed, and a daily check). `<prefix>` is `CS_PREFIX`,
-  `cyber-scout` by default.
+## Where the code comes from
 
-Requirements: systemd, python3 ≥ 3.8, git, Docker Compose v2. Works with the CPU-only compose too.
-Removing the units keeps `<stack>/updater/` (state, log, DB backups, key); delete it yourself if you want.
+Set in `updater/updater.conf`, on the server only. The web app can't see or change it.
+
+| | |
+|---|---|
+| `SITE` | a Cyber-Scout downloads site, e.g. `http://192.168.1.20:7580`: its code archive, checked against its `SHA256SUMS` |
+| `REMOTE`, `BRANCH` | used when `SITE` is empty: a git repository, the public one by default, and `main` |
+| `SSH_KEY` | for a [private repo](#private-repo) |
+| `AUTO_CHECK_HOURS` | `24` |
+| `MIN_FREE_GB`, `HEAVY_BUILD_GB`, `LIGHT_BUILD_GB` | `1.0`, `3.5`, `0.3`: free disk to keep, and what a big or small rebuild is taken to need |
+| `HEALTH_TIMEOUT`, `BUILD_TIMEOUT` | `300`, `5400` seconds |
+| `DB_BACKUPS_KEEP` | `5` |
+| `YTDLP` | `1`; `0` removes the "also update yt-dlp" choice |
+
+Whoever can publish there decides what runs on your server.
 
 ## What it does
 
-* **Where the code comes from**: `BRANCH` of `REMOTE` (the public repository needs no key), or, with
-  `SITE=http://192.168.1.20:7580`, that Cyber-Scout downloads site: its `cyberscout-src.tar.gz`, checked against its
-  `SHA256SUMS`, becomes one local commit per version, so everything below works the same. Only plain files are taken from it. The
-  checksum catches a broken download; whoever can publish on that site decides what runs here, as with a git remote.
-  A server without internet can also be updated from a laptop: `bash deploy/push.sh user@server`.
-* **check**: gets the newest code and reports the current and latest commit, the commit subjects in
-  between, which images are rebuilt, and the free disk needed.
-* **apply**:
-  1. Refuses if the docker disk is short on space. Rebuilding the worker's ~3 GB layer needs
-     `HEAVY_BUILD_GB` + `MIN_FREE_GB`; code-only changes need ~0.3 GB more than `MIN_FREE_GB`. A worker image
-     change counts as "heavy" only if the Dockerfile changed *before* its first `COPY` of repo files.
-  2. Backs up `data/app.db` to `updater/backups/`, using sqlite's online backup and keeping 5 copies.
-  3. Checks out the new commit into `app/` on local branch `cs-deployed`.
-  4. Copies `deploy/docker-compose*.yml` into the stack folder if they changed. The old file is kept as
-     `.bak-<time>`.
-  5. Tags the running images `:cs-rollback`, runs `docker compose build`, then `up -d`.
-  6. Waits for health: api `healthy`, worker and recorder running without restarts, and web returning 200 on
-     `/` and `/app/v1/health`.
-  7. Removes only this project's images that nothing uses any more. It removes them by id; it never runs
-     `docker image prune`.
+**Check** fetches the newest version and reports what is new, what would be rebuilt and how much disk that takes.
 
-  If any step fails, it **rolls back by itself**: previous commit, compose files and image tags, then
-  `up -d` and a health check. It reports `rolled_back`, plus the last log lines of the container that failed.
-* **rollback**: goes back to the previous successful version. If its images are still tagged `:cs-rollback`,
-  nothing is rebuilt.
-* An update never edits `.env` (only **env** below does). It writes nothing in `data/` except the status file; the
-  database backup goes to `updater/backups/`. Only one run happens at a time (`flock`).
-* **env** (Admin → Settings): changes a few `.env` keys. Only the keys in `ENV_KEYS` (`cs-updater.py`) can be named:
-  GPU cards and extra tracking jobs, memory caps, preview videos, YouTube over IPv4, link checks / allowed private
-  hosts, the livestream recorder and its disk budget, time zone, session lengths. Never secrets, ports, paths, user
-  ids or compose files. Each value is checked against its kind (on/off, a number in range, a choice, or a fixed
-  format such as `0,1` or `12g`). The request carries `"env": {KEY: value | null}` (null = remove the line: the
-  compose default applies). Changing only the extra tracking jobs (`PROCESSORS_GPU0/1`) starts or stops just those; the
-  recorder keeps recording. The updater saves the current `.env` to `updater/env-backups/` (10 kept), rewrites only
-  those lines (comments and everything else stay; new keys go at the end under a marker comment), runs
-  `docker compose up -d`, and waits for health. If anything fails it puts the old `.env` back and recreates again.
-  The status file reports the allowlisted keys' values (`env`), and the run's own `env_progress` / `env_result`;
-  the update's result is left alone. From a shell: `cs-updater.py --stack DIR env PROCESSORS_GPU1=2 TZ=`.
-  Pausing processing is not here: it's a live switch in Admin → Settings (no restart).
-* **Containers** (read-only): every run (once a minute) copies each container's state from `docker compose ps -a` +
-  `docker inspect` into the status file (`services`: service, state, exit code, Docker's error, OOM, restarts, start /
-  stop times, the last log lines of one that stopped with an error; `services_at`). A container that can't start (a
-  GPU passthrough error, say) never writes anything itself, so this is how the app can say why: Admin → Settings →
-  This server's own settings → Containers, and the notice that the tracker isn't running, both with the reason and fix in plain words. From a shell:
-  `cs-updater.py --stack DIR services` (exit 1 when one isn't running).
-* The health check waits for every container of every service that should run (a processor service scaled to 0 has
-  none; one scaled to 2 has two) and ignores leftover `docker compose run` containers.
-* **First run on a copied `app/`** (rsync or `git archive`): `app/` becomes a git checkout without changing any
-  file. If its contents match a published commit exactly, that commit is used. Otherwise the files are saved as
-  a local commit on top of the closest published commit. Later hand edits to tracked files are saved the same
-  way before an update, so a rollback brings them back.
-* After a successful update it also refreshes its own installed copy from `app/deploy/updater/`. If the unit
-  files changed, re-run the installer.
+**Update**
 
-**Also update yt-dlp** (checkbox): re-pins `live/requirements-ytdlp.txt` to the newest yt-dlp, with hashes.
-`pip-compile --generate-hashes` runs in a throwaway container of the worker's own base image
-(`--pull never`, `--cap-drop ALL`, a non-root user, a tmpfs). Nothing is installed on the host. The output is
-accepted only if every line is `name==version`, a sha256 hash or a comment. The result is committed locally
-(`Local: yt-dlp …`) and only the small yt-dlp layer of the worker image is rebuilt. Later updates keep the
-newer pin until the published file catches up. Set `YTDLP=0` in `updater.conf` to turn the option off.
+1. stops if the disk is too full;
+2. copies the database to `updater/backups/`;
+3. puts the new code in `app/` (on the local branch `cs-deployed`) and new compose files next to it, keeping the old ones as
+   `.bak-<time>`;
+4. marks the running images `:cs-rollback`, builds, and restarts what changed;
+5. waits until every container is healthy and the page answers;
+6. removes this project's old images, one by one. It never touches other projects' images.
 
-## Only for a private fork: read-only deploy key
+If a step fails, it puts the old version back by itself and says why, with the last lines of the container's log. It never changes
+`data/`, and never restores the database by itself. The match being tracked during the restart is done again.
 
-The public repository works over `https://` without a key or a login. If you keep your own copy private:
+**Go back** returns to the version before, usually without building.
+
+**Settings** (Admin, Settings, **This server's own settings**) changes a fixed list of names in `.env`, `ENV_KEYS` in
+`cs-updater.py`: graphics cards, tracking jobs, memory limits, previews, the recorder, time zone, session lengths. Never keys,
+ports, folders or user ids. Every value is checked, the old `.env` goes to `updater/env-backups/`, and it comes back if the
+containers don't start.
+
+**The state of the containers** goes to the app every minute, with Docker's own reason when one can't start.
+
+**Also update yt-dlp:** pins the newest version of the YouTube downloader, with checksums. The list is made in a throwaway
+container and accepted only if it contains nothing but versions and checksums.
+
+**Your own changes** in `app/` are saved as a local commit first, so nothing is lost.
+
+## From a terminal
 
 ```bash
-cd /opt/cyber-scout          # your stack folder
-ssh-keygen -t ed25519 -N '' -C "cyber-scout updater $(hostname)" -f updater/deploy_key
-chmod 600 updater/deploy_key
+cd /opt/cyber-scout
+python3 updater/cs-updater.py --stack "$PWD" status                              # also: check, services
+python3 updater/cs-updater.py --stack "$PWD" apply                               # with --ytdlp, or: rollback
+python3 updater/cs-updater.py --stack "$PWD" env PROCESSORS_GPU1=2 TZ=           # an empty value removes the line
+tail -f updater/update.log
+```
+
+A database from before an update: stop the containers, copy the file from `updater/backups/` over `data/app.db`, delete
+`data/app.db-wal` and `data/app.db-shm`, start again.
+
+## The request
+
+The api writes `data/config/update-request.json` and reads `update-status.json`. An admin has to ask, and each request is logged.
+
+```json
+{"v": 1, "action": "check", "nonce": "<32 hex digits>", "at": 1791866000.0, "by": {"id": 1, "name": "Sam"}, "ytdlp": false}
+```
+
+`action` is `check`, `apply`, `rollback` or `env`; `env` adds `"env": {"NAME": "value"}`, with `null` to remove a line. There is
+no field for an address, a branch, a path or a command. The file must be a plain file of at most 4 KB with exactly these fields,
+less than 15 minutes old, with a nonce not seen before. Everything else is deleted and logged.
+
+The containers can write to `data/`, so neither side trusts the other's file: no symlinks are followed, and only known fields of
+the right type are used. The worst a broken-into container can do here is ask for an update or a rollback, or change one of the
+listed settings.
+
+## Private repo
+
+The public repository needs no key. For your own private copy, make a key that can only read:
+
+```bash
+cd /opt/cyber-scout
+ssh-keygen -t ed25519 -N '' -C "cyber-scout updater" -f updater/deploy_key
 cat updater/deploy_key.pub
 ```
 
-Add the public key on GitHub under **repo → Settings → Deploy keys → Add deploy key**, and leave
-"Allow write access" **off**. With the GitHub CLI:
-`gh repo deploy-key add updater/deploy_key.pub -R <owner>/<repo> -t "updater $(hostname)"` (read-only by default).
-Then set these in `updater/updater.conf`:
+Add the public half on GitHub: the repository's Settings, Deploy keys, Add deploy key, **Allow write access off**. Then in
+`updater/updater.conf`:
 
 ```
 REMOTE=git@github.com:<owner>/<repo>.git
 SSH_KEY=/opt/cyber-scout/updater/deploy_key
 ```
 
-Test it with `python3 updater/cs-updater.py --stack /opt/cyber-scout check`. ssh only uses
-`updater/known_hosts`, which the installer seeds with GitHub's published ed25519 host key
-(`SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`); host key checking is strict.
-
-## Shell
-
-```bash
-python3 updater/cs-updater.py --stack /opt/cyber-scout status            # what the Admin page sees
-python3 updater/cs-updater.py --stack /opt/cyber-scout check | apply [--ytdlp] | rollback
-python3 updater/cs-updater.py --stack /opt/cyber-scout services          # each container + Docker's error
-tail -f updater/update.log                                               # full log incl. docker build output
-```
-
-## Security notes
-
-* The containers can write to `data/`, so the request and status files are untrusted on both sides:
-  * The updater opens `data/config` and the request with `O_NOFOLLOW`, always writes the status file by
-    rename, and keeps its real state in `updater/state.json`.
-  * The api reads the status without following symlinks and passes on only known fields, with checked types and
-    lengths.
-* Worst case, a compromised container can ask for a check, an update to the configured branch, or a rollback to
-  the previous version. It cannot choose the code, the commands or the arguments.
-* Members of the `docker` group effectively have root on the host. The updater runs as the account that already
-  owns the stack and is in that group. The system unit also sets `NoNewPrivileges`, `ProtectSystem=full`,
-  `PrivateTmp` and related options.
-* The API endpoints are admin-only and CSRF-checked. They allow 6 requests a minute, are audited
-  (`update.check` / `update.apply` / `update.rollback`), and keep working for admins during a lockdown.
-
-## Limits
-
-* The database is backed up but **not** restored on a failed update. Data is left alone on purpose. If an older
-  version can't read a migrated database, restore it by hand from `updater/backups/` with the stack stopped.
-* A match the worker is processing during the restart is redone afterwards.
-* The disk estimate is conservative. Free space is measured on the filesystem holding Docker's data root.
-* The "heavy" rebuild needs about 3.5 GB of free disk. On a nearly full disk, free space first
-  (`docker image ls`, then remove old images you don't need).
+Test it with the `check` command above. GitHub's host key is already in `updater/known_hosts`.

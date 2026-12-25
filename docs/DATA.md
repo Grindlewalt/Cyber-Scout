@@ -7,8 +7,9 @@ wants the numbers in a spreadsheet, a slide or a script of their own.
 
 | You want | Do this |
 |---|---|
-| The picklist in a chat | Picklist, **Copy list**. It says whose order it is and when it was set, leaves your own team out, and lists do-not-pick teams with their reasons. |
-| All notes | Notes, **Copy all** (text) or **Spreadsheet** (a .csv file for Sheets, Excel, Numbers). Search first to get only one team or match. |
+| All teams in a table | Teams, **Spreadsheet** (a .csv file for Sheets, Excel, Numbers) or **Copy for Sheets**. |
+| The picklist in a chat | Picklist, **Copy**. It says whose order it is and when it was set, leaves your own team out, and lists do-not-pick teams with their reasons. |
+| All notes | Notes, **Copy all** (text) or **Spreadsheet**. Search first to get only one team or match. |
 | A page on paper | The print button on a brief: one page, black on white, whatever theme you use. |
 | A link for someone else | Share, or copy the address bar. In the Client use Share: the address bar there (`127.0.0.1`) only works on your own computer. |
 

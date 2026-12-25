@@ -1,52 +1,82 @@
 # Cyber-Scout
 
-Fully autonomous quantitative scouting for FRC, from the broadcast video alone.
+Scouting and strategy for FRC teams, from the match video alone. Cyber-Scout watches an event, follows all six robots and
+the FUEL they shoot, reads the bumper numbers, and turns that into a plan for your next match, a page per team, a picklist
+and alliance-selection odds. It runs on your team's own computer, and phones and laptops keep working when the venue Wi-Fi
+doesn't. Built for 2026 REBUILT by FRC Team 4911 CyberKnights.
 
-Cyber-Scout watches an event on The Blue Alliance. Every time a match is played and its
-video shows up, it tracks all six robots and every ball in the air from the overhead field
-camera, works out which robot is which team from their bumper numbers, reconstructs every
-shot (who shot, from where, made / missed / pass), and publishes it all to a scouting site.
+Every number from video says how many matches it rests on, and "at least" when the video missed some FUEL.
 
-Built for 2026 REBUILT; first event: PNW District Sammamish (2026wasam).
-
-## What it measures
-
-- **Scoring** — every shot as a 3D arc: shooter, launch point, made/missed/pass, by period and
-  hub state; accuracy, fire rate, volley size, cycle time, shot charts. Checked against TBA's
-  official per-period hub counts (held-out: traced/TBA ≈ 0.94–1.00).
-- **Identity** — OCR of bumper numbers anchors the tracker (≈96% of answered frames correct),
-  with per-frame confidence; low-confidence stretches are quarantined, not guessed.
-- **Movement** — paths, speed, zones, lanes (bump vs trench), auto routines (clustered),
-  defense / contacts / pins, endgame climbs, dead-robot detection, roles, floor pickups.
-- **Analyze view** — the match video with toggleable layers (robots, labels, trails, shot arcs,
-  raw ball tracks, minimap, scoreboard, traced-vs-TBA, calibration grid) for checking accuracy
-  frame by frame.
-
-## Layout
+## The parts
 
 ```
-live/        the pipeline: worker (TBA + YouTube), process (detect/track/identity), fuel, shots,
-             intakes, analytics, site JSON, calibration, training scripts  — see live/HANDOFF.md
-web/         static scouting site (no build step)
-deploy/      docker compose stack + runbook (deploy/README.md)
-events/      per-event camera calibrations
-src/ tools/ docs/   the original autoscout tracker, browser tools and docs (upstream)
+The Blue Alliance      match videos, livestream
+        |                       |
+        +-----------+-----------+
+                    v
+   the server: one computer that stays on, best with an NVIDIA card     <--- computers that help:
+     finds the video, tracks each match, works out the plans                 laptops that track matches
+     web app on port 7560: accounts, notes, picklist, results                or record the stream
+                    |
+        +-----------+-----------+
+        v                       v
+   phones and tablets        laptops with the Cyber-Scout Client
+   (browser or Android app)  (a full copy, for venues without Wi-Fi)
 ```
 
-Start with `deploy/README.md` (running it), `live/HANDOFF.md` (how each module works) and
-`live/SPEC_V2.md` (data contracts).
+## Set up a server
+
+You need a computer with Docker. Linux with an NVIDIA card is best; macOS and Windows work too, slower without a card.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Grindlewalt/Cyber-Scout/main/deploy/install.sh | bash
+```
+
+It asks a few questions, shows one plan, and ends with a link to make your admin account. The setup page then wants a free key
+from The Blue Alliance, your team number and your event. The robot detector (`robot.onnx`) is not in this repository: without
+it you get results, notes and picklists, but no tracking. Windows, the detector and everything else:
+[deploy/README.md](deploy/README.md).
+
+## Add a teammate
+
+In the app: **Admin**, **Teammates**, **Invite someone**. They scan the code or open the link and are signed in. Your own second
+device: **My account**, **Add another device**.
+
+## Add a computer that helps
+
+In the app: **Machines**, **Add a machine**, give it a name, and paste the line it shows on that computer. A laptop with a good
+graphics card tracks matches; any other records the livestream and sends clips (**Recording only**). It then works by itself.
+
+## On match day
+
+1. The day before: **Dashboard** and **Admin**, **Status** say what is still missing. **Video setup** has the camera.
+2. On phones, open the app once over https (**This device** says if it is). The main pages are kept by themselves; the connection
+   menu saves the whole event.
+3. **Dashboard** opens on the plan for your next match. **Teams** is a page per robot, **Picklist** has an alliance-selection
+   mode, and **Check robots** is where a wrong team number gets fixed.
+
+## Read more
+
+| | |
+|---|---|
+| [docs/guide/README.md](docs/guide/README.md) | the whole system in ten minutes, then a page per part |
+| [deploy/README.md](deploy/README.md) | install, update, back up and look after the server |
+| [client/README.md](client/README.md) | the Client: a laptop's own copy, and helping with matches |
+| [android/README.md](android/README.md) | the Android app |
+| [docs/DATA.md](docs/DATA.md) | the numbers in a spreadsheet or a script |
+
+```
+live/     the pipeline: video, tracking, shots, strategy      client/   the Cyber-Scout Client for laptops
+server/   the API: accounts, notes, picklists, settings       android/  the Android app
+web/      the web app (plain JavaScript, no build step)       deploy/   installers, compose files, updater
+site/     the public website and demo                         events/   camera files that come with the code
+```
 
 ## Credits
 
-Robot tracking builds on [autoscout](https://github.com/samdev-7/autoscout) by Sam Liu (MIT):
-its field-space tracklets, identity solver and smoother are used here; its README is in
-`docs/AUTOSCOUT_README.md`. Field geometry and AprilTag layouts from
-[WPILib](https://github.com/wpilibsuite/allwpilib); match data from
-[The Blue Alliance](https://www.thebluealliance.com); bumper OCR models are PP-OCRv3
-(Apache-2.0, via rapidocr_onnxruntime).
+Robot tracking builds on [autoscout](https://github.com/samdev-7/autoscout) by Sam Liu (MIT); its README is
+[docs/AUTOSCOUT_README.md](docs/AUTOSCOUT_README.md). Field geometry and AprilTag layouts come from
+[WPILib](https://github.com/wpilibsuite/allwpilib), match data from [The Blue Alliance](https://www.thebluealliance.com). The
+bumper reading uses PP-OCRv3 models (Apache-2.0, via rapidocr_onnxruntime).
 
-Built by FRC Team 4911 CyberKnights.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+MIT license: [LICENSE](LICENSE).

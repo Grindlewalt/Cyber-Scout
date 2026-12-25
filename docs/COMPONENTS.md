@@ -1,4 +1,7 @@
-# Component reference — accuracy, reliability, limitations
+# The original tracker: accuracy, reliability, limitations (history)
+
+> **Not about Cyber-Scout.** These are the measurements of [autoscout](https://github.com/samdev-7/autoscout), the tracker this project started
+> from (`src/`), on one match. How tracking works here is in [guide/pipeline.md](guide/pipeline.md).
 
 One entry per independent component, so integration decisions can be made at a
 glance. Every number here was **measured on `data/match1_qual.mp4`** (2026 ONT

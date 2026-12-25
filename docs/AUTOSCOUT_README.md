@@ -1,8 +1,7 @@
-# autoscout
+# autoscout (history)
 
-> Built with the assistance of [Claude](https://claude.ai) (Anthropic). The
-> design decisions, calibration and labelling are the author's; much of the code
-> and analysis was written in collaboration with Claude Code.
+> **Not about Cyber-Scout.** A shortened copy of the README of [autoscout](https://github.com/samdev-7/autoscout) (MIT), the tracker this project
+> started from. The full text is there.
 
 > This is a proof-of-concept experiment and is not intended or ready for production use.
 
@@ -10,7 +9,7 @@ Robot tracking for FRC matches from the broadcast video alone: no field
 instrumentation, no team-side hardware. One match VOD in, six continuous robot
 trajectories in field metres out, with a per-frame uncertainty ellipse for each.
 
-[![demo](docs/demo.gif)](https://cdn.hackclub.com/01a0e35b-a60e-7d01-949b-d0e503af08ca/fused_full_demo.mp4)
+[![demo](demo.gif)](https://cdn.hackclub.com/01a0e35b-a60e-7d01-949b-d0e503af08ca/fused_full_demo.mp4)
 
 _Full match with audio: [fused_full_demo.mp4](https://cdn.hackclub.com/01a0e35b-a60e-7d01-949b-d0e503af08ca/fused_full_demo.mp4)._
 Broadcast panel with boxes coloured by track; top-down field with 2σ uncertainty
@@ -20,7 +19,7 @@ ellipses, fading trails, and a line from each robot to every camera that saw it
 This repository is the **framework**: source, browser tools and documentation.
 It ships without video, labels, calibrations, detections or model weights —
 those are all specific to one event and one camera setup and are regenerated for
-each match by following [INSTRUCTIONS.md](INSTRUCTIONS.md).
+each match by following [INSTRUCTIONS.md](../INSTRUCTIONS.md).
 Field images and AprilTag layouts come from
 [WPILib](https://github.com/wpilibsuite/allwpilib) (see INSTRUCTIONS §0).
 
@@ -67,4 +66,4 @@ was done on a cloud GPU (`src/train_kaggle.py`).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](../LICENSE).

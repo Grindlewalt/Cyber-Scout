@@ -1,7 +1,7 @@
 # Training the robot detector locally (`cstrain.py`)
 
 Everything runs on our own machines: frames from our own match videos, labels from our own models plus human review,
-training on the server's own NVIDIA cards (what fits is under Speed). No Roboflow, no Kaggle. A
+training on the server's own NVIDIA cards (what fits is under [Speed](#speed)). No Roboflow, no Kaggle. A
 **project** is one season (its class list is fixed: a new game = a new project), so the same commands train the
 2027 detector.
 
@@ -58,7 +58,7 @@ lands in one split, a hash of event/match), so near-identical neighbouring frame
    for uploads of an event with a `camera.json`, else `?`. Livestream clips are recognised by path
    (`MEDIA/live/…`, `tba-qm20.mp4`). `--max-per-match N` spreads N frames over a video.
 4. **autolabel** — teachers predict, weighted box fusion merges them:
-   `$T autolabel --project P --teacher DATA/models/robot.pt,other.pt --tta --device 1`. A fused box's `p` is the
+   `$T autolabel --project P --teacher $DATA/models/robot.pt,other.pt --tta --device 1`. A fused box's `p` is the
    teachers' weighted best scores averaged over all teachers (a box only half of them see scores about half); `n`
    is how many saw it. Frame `u` = the most doubtful box (`1 - |2p - 1|`, or teachers disagreeing): the review UI's
    Uncertain queue sorts by it. `--shard 0/2` + `--shard 1/2` = one process per GPU. `--bglabel` adds model-free
@@ -66,7 +66,7 @@ lands in one split, a hash of event/match), so near-identical neighbouring frame
    median plate; on program feeds it over-proposes, so it is skipped there); they are never labels, they only flag
    the frame for review. `.onnx` teachers run through `live/detector.py` exactly like the worker.
 5. **review** — `$T review --project P --host 0.0.0.0` on the training box, then open the printed token URL from the
-   LAN / Tailscale (never through the public tunnel). No `--token` = a random one; the first visit sets a cookie
+   local network or a VPN (never through a public address). No `--token` = a random one; the first visit sets a cookie
    (30 days); curl sends `X-Review-Token`. A student without the cookie gets "ask your mentor for the review link".
    Also `python live/train/review/server.py PROJECT --host 0.0.0.0 --port 7590 [--token T]`.
    - **Queues:** **Uncertain** (by `u`; frames with no labels at all first, imported human labels last), **Gold set**
@@ -137,30 +137,25 @@ worker before it is installed (export prints a reminder). FUEL tracking (`live/f
 
 ## Speed
 
-Measured 2026-10-19 on one server with an RTX 3060 Ti (GPU 0) and an RTX 3060 (GPU 1) (`yolo detect train`, imgsz 1280, AMP; `img/s` = training images per second, so
-`s/epoch = train images / img/s`):
+Measured with `yolo detect train` at imgsz 1280 on two cards of one server (images per second):
 
-| model | GPU | batch | img/s | peak VRAM (card total) |
+| model | card | batch | img/s | memory used |
 |---|---|---|---|---|
-| yolo11s | 1 (3060 12 GB) | 8 | 25.8 | 8.7 GB |
-| yolo11s | 0 (3060 Ti 8 GB) | 4 | 25.5 | 7.2 GB (2.5 GB of it the paused worker) |
-| yolo11s | 0,1 (DDP) | 8 (4 per card) | 31.1 | 7.4 / 4.9 GB |
-| yolo11m | 1 | 4 (8 runs out of memory; ultralytics drops to 4 by itself) | 11.2 | 8.6 GB |
-| yolo11m | 0 | 2 (4 out of memory) | 12.0 | 7.8 GB |
-| yolo11m | 0,1 (DDP) | 8 | out of memory on GPU 0 | — |
+| yolo11s | 12 GB (RTX 3060) | 8 | 25.8 | 8.7 GB |
+| yolo11s | 8 GB (RTX 3060 Ti) | 4 | 25.5 | 7.2 GB, 2.5 GB of it a paused tracker |
+| yolo11m | 12 GB | 4 (8 is too much) | 11.2 | 8.6 GB |
+| yolo11m | 8 GB | 2 (4 is too much) | 12.0 | 7.8 GB |
 
-DDP across the two unequal cards is only 1.2× one card, so **two separate runs, one per GPU** (e.g. yolo11m on GPU 1
-and yolo11s on GPU 0, or two seeds / settings) get ~2× the work done. For ~11k train images: yolo11s ≈ 7 min per
-epoch, yolo11m ≈ 16 min per epoch (+ about a minute of val), so 150 epochs ≈ 18 h / 41 h.
+For 11,000 pictures that is about 7 minutes per epoch with yolo11s and 16 with yolo11m, plus a minute of checking. Two cards on one run give only
+1.2 times the speed of one: use them for two separate runs.
 
-Autolabel: two .pt teachers with TTA at 1280 take 84 ms per frame on GPU 1. Harvest: one 1080p60 match video
-(200 s, `--every 1` → ~200 frames) takes ~12 s in one job; 6 jobs did 6 videos in 38 s. Pause a card on the
-Machines page (or everything) before training on it (a paused tracker keeps ~2.5 GB of it), and hand it back before a
-competition.
+Autolabel with two `.pt` teachers and `--tta`: 84 ms per frame. Harvest: about 12 s per match video.
+
+A paused tracker keeps about 2.5 GB of its card. Pause it on the Machines page before you train, and hand the card back before a competition.
 
 ## 2026 history
 
-The first detector (`DATA/models/robot.onnx`, Oct 10) came from a one-off flow kept here: `dl.py` downloaded 6
+The first detector came from a one-off flow kept here: `dl.py` downloaded 6
 public FRC robot sets from Roboflow once (`RF=<key>`, cached in `DATA/training/rf/`), `pool.py` pooled them into one
 class, round 1 = `yolo11s.pt` at 960 for 40 epochs, `../make_labels.py` auto-labelled Sammamish field-ROI crops
 (round-1 boxes + `../bglabel.py` bumper proposals; `DATA/training/dom/`), and `r2.sh` fine-tuned at 1280 on both GPUs

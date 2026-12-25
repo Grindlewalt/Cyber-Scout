@@ -1,4 +1,7 @@
-# Instructions
+# Using the original tracker (history)
+
+> **Not how to run Cyber-Scout.** This is the walkthrough of [autoscout](https://github.com/samdev-7/autoscout), the tracker this project started
+> from: the code in `src/` and the pages in `tools/`. To run Cyber-Scout, start at [README.md](README.md).
 
 How to take one broadcast match video through calibration, detection, tracking,
 evaluation and rendering. Everything runs from the repository root. All paths

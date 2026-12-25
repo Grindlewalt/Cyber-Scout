@@ -1,4 +1,7 @@
-# Cyber-Scout v2 — fully autonomous quantitative scouting
+# Plan of the second version (history)
+
+> **Old plan, not a description.** Written before the pipeline of today. The list of what to measure and the shapes below are close to what was
+> built, but the code is right where they differ. For how it works now, read [docs/guide/pipeline.md](../docs/guide/pipeline.md).
 
 Goal: from the overhead broadcast camera alone (+ TBA), produce every data point a
 scouting team would want about every robot, with honest confidence on each.
@@ -31,12 +34,6 @@ scouting team would want about every robot, with honest confidence on each.
   `uncounted` = fuel into an inactive hub. Per robot (station 1..3 = `team_keys` order):
   `autoTowerRobotN`, `endGameTowerRobotN` (None/Level1/2/3).
 * Videos: 1920x1080 **60 fps**, YouTube id in `video.id` (`yt-dlp -f "bv*[height<=1080][ext=mp4]"`).
-
-Samples for development (local, read-only): `.work/samples/matches/*.json` (processed),
-`.work/samples/api/2026wasam/{event.json,m/*.json,t/*.json}` (with team labels),
-`.work/samples/tba/event__2026wasam__matches.json` (TBA, includes score_breakdown),
-`.work/vids/qm12.mp4`. Python: `.venv/bin/python` (numpy, scipy, opencv, av, networkx,
-onnxruntime). Put scratch output in `.work/<your-name>/`.
 
 ## Metric catalogue (per robot per match → aggregated per team)
 
@@ -86,19 +83,9 @@ hybrid), alliance congestion (teammates < 1.5 m), consistency + trend across the
 **K. Field-level** — floor-fuel distribution over time, hub-active timeline, where fuel
 piles up.
 
-## Module ownership (one owner per file; do NOT edit files you don't own; do NOT git commit)
+## Shapes
 
-| file | owner | contract |
-|---|---|---|
-| `live/field/rebuilt_rules.json` (+ `.md`) | game-facts | measured/manual geometry + timing (below) |
-| `live/fuel.py` | fuel-tracker | `track_fuel(video, cam, t_from, t_to, log) -> FuelResult` |
-| `live/shots.py` | shot-reconstruction | `reconstruct(fuel, match, cam, rules, log) -> Events` |
-| `live/analytics.py` | robot-analytics | `match_analytics(match, events, rules, tba_match) -> dict`; `team_aggregate(list) -> dict` |
-| `live/identity.py`, `live/verify_ids.py` | identity | same interfaces as v1 |
-| `web/*` | web | consumes the site JSON below |
-| `live/process.py`, `live/worker.py`, deploy | lead (integration) | |
-
-### rules.json (game-facts)
+### `live/field/rebuilt_rules.json`
 ```
 { "fuel_diameter_m", "hub": {"centers": {"red":[x,y],"blue":[x,y]}, "opening_height_m",
   "opening_shape", "opening_size_m", "footprint_m"}, "bumps": [...polygons...],

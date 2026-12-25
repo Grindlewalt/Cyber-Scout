@@ -1,6 +1,6 @@
 # experiments/
 
-One-off analysis and research scripts from building the pipeline: dataset audits,
+One-off analysis and research scripts from building the original tracker (`src/`): dataset audits,
 distortion probes, calibration attempts that were superseded, tracker variants
 (`link.py`, `repair.py`, `pipeline.py`, `run_tracks.py`, `run_assign.py`), sweeps and
 plots. They are kept for reference and are **not** part of the pipeline described in
