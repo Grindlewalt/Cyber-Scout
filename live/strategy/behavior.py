@@ -15,13 +15,14 @@ import math
 
 import numpy as np
 
-from .data import COV
+from .data import COV, match_clock
 
 LEN, WID = 16.541, 8.069
 Z_OWN, Z_OPP = LEN - 4.03, 4.03          # alliance-zone boundaries (canonical x)
 MIN_MATCHES = 2
 MIN_OFF = 3                               # matches seen before a hub-off job counts as known
 PARTNER_MIN, PARTNER_W = 2, 2.0
+SIDES = {"L": "its drivers' left", "C": "the centre", "R": "its drivers' right"}
 SIDE_CLEAR = 0.65                         # a station "has a side" when >= this share of starts are on one side
 ROLES = ("defense", "ferry_neutral", "robber", "collect")
 PERIODS = ["auto", "transition", "shift1", "shift2", "shift3", "shift4", "endgame"]
@@ -32,7 +33,8 @@ def canon(x, y, al):
 
 
 def side_of(y):
-    return "L" if y < WID / 2 else "R"
+    """L / C / R third as its own drivers see it (coverage.start_spot, the rule every page counts starts by)"""
+    return COV.start_spot((LEN, y))[0].upper()
 
 
 def zone_of(x):
@@ -83,7 +85,8 @@ def extract(m):
     """Robot records of one site m/<key>.json (tracked match).  Pure; cheap."""
     out = []
     hz = float(m.get("hz") or 10)
-    t0 = float(m.get("t_start") or 0)
+    n = max((len(t.get("xy") or []) for t in m.get("tracks") or []), default=0)
+    clock = match_clock(np.arange(n) / hz - 0.5, m.get("t_teleop_start"))         # frame 0 = 0.5 s before auto (t_start is the video's time)
     per = {p["name"]: p for p in (m.get("periods") or [])}
     tr_t0, tr_t1 = (per.get("transition") or {}).get("t0", 20), (per.get("transition") or {}).get("t1", 30)
     shots = m.get("shots") or []
@@ -99,7 +102,7 @@ def extract(m):
         for i, (p, o) in enumerate(zip(xy, ob)):
             if o and (cf[i] if i < len(cf) else 1) >= 0.5:
                 cx, cy = canon(p[0] / 100.0, p[1] / 100.0, al)
-                pts.append((i / hz - t0, cx, cy))
+                pts.append((float(clock[i]), cx, cy))
         an = (m.get("analytics") or [None] * (k + 1))[k] if k < len(m.get("analytics") or []) else None
         sc = (an or {}).get("scoring") or {}
         bp = (sc.get("credited") or sc).get("by_period") or {}       # only shots credited to it (coverage.apply_credited)
@@ -110,7 +113,7 @@ def extract(m):
                    made={p: (bp.get(p) or {}).get("m", 0) for p in PERIODS},
                    att={p: (bp.get(p) or {}).get("a", 0) for p in PERIODS})
         a = [(t, x, y) for t, x, y in pts if 0 <= t < 20]
-        rec["start"] = [round(a[0][1], 2), round(a[0][2], 2)] if a and a[0][0] < 3 else None
+        rec["start"] = COV.start_xy(m, k)
         rec["auto_path"] = ([[round(x, 2), round(y, 2)] for _, x, y in a] if len(a) >= 20 else None)
         tp = [(x, y) for t, x, y in pts if tr_t0 <= t < tr_t1]
         rec["trans_path"] = [[round(x, 2), round(y, 2)] for x, y in tp] if len(tp) >= 20 else None
@@ -220,15 +223,15 @@ def classify_inactive(m, k, al, team, windows, pts, shots, ints):
 
 # ------------------------------------------------------------------ the conditioned model for one robot
 def station_sides(recs):
-    """Empirical station -> side map from canonical start y across the event: {station: 'L'|'R'|None}."""
+    """Empirical station -> side map from canonical start y across the event: {station: 'L'|'C'|'R'|None}."""
     c = {}
     for r in recs:
         if r.get("start"):
             c.setdefault(r["station"], []).append(side_of(r["start"][1]))
     out = {}
     for s, v in c.items():
-        l = v.count("L") / len(v)
-        out[s] = "L" if l >= SIDE_CLEAR else ("R" if 1 - l >= SIDE_CLEAR else None)
+        top = max(SIDES, key=v.count)
+        out[s] = top if v.count(top) >= SIDE_CLEAR * len(v) else None
     return out
 
 
@@ -257,7 +260,7 @@ def _phr(how, station, n, total):
     if how == f"station {station}":
         return f"{n} of its {total} matches from station {station}"
     if how.startswith("side"):
-        return f"no matches from station {station} yet: using its {n} from the {how[5:]} side"
+        return f"no matches from station {station} yet: using its {n} from {SIDES[how[5:]]} side"
     return f"no matches from station {station} yet: using all {total}" if n == total else f"using {n} of {total}"
 
 
@@ -274,14 +277,13 @@ def team_plan(hist, station, partners, smap):
     P = dict(enough=True, why=None, n_video=n_all, partners=prow, how=how, n_sel=len(sel))
     # start
     st = [(r["start"], x) for r, x in zip(sel, w) if r.get("start")]
+    st = [q for q in st if COV.start_spot(q[0])] or st           # first seen outside its own end: it was already driving
     if st:
-        ys = [s[1] for s, _ in st]
-        ww = [x for _, x in st]
-        sd_ = "L" if _wmean([1.0 if y < WID / 2 else 0.0 for y in ys], ww) >= 0.5 else "R"
+        sd_ = max(SIDES, key=lambda s: sum(x for xy, x in st if side_of(xy[1]) == s))
         grp = [(s, x) for s, x in st if side_of(s[1]) == sd_]
         P["start"] = dict(xy=[_wmean([s[0] for s, _ in grp], [x for _, x in grp]),
                               _wmean([s[1] for s, _ in grp], [x for _, x in grp])], side=sd_, n=len(st),
-                          basis=f"{base}; started on the {sd_} side in {len(grp)} of {len(st)}{wt}")
+                          basis=f"{base}; started on {SIDES[sd_]} side in {len(grp)} of {len(st)}{wt}")
     # auto
     ap = [(r, x) for r, x in zip(sel, w) if r.get("auto_path")]
     if not ap or not P.get("start"):
@@ -294,7 +296,7 @@ def team_plan(hist, station, partners, smap):
     ww = [x for _, x in apx]
     P["auto"] = dict(path=path.tolist(), n=len(apx), pts=dict(mean=_wmean(pts, ww), sd=_wsd(pts, ww)),
                      fuel=dict(mean=_wmean(pts, ww), sd=_wsd(pts, ww)), routine=None,
-                     basis=f"medoid of {len(apx)} {sd_}-side autos ({base})")
+                     basis=f"medoid of {len(apx)} autos from {SIDES[sd_]} side ({base})")
     # transition
     tp = [(r, x) for r, x in zip(sel, w) if r.get("trans_path")]
     if tp:

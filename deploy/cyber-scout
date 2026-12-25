@@ -292,7 +292,8 @@ cmd_restore() {
   [ -n "$f" ] || die "which file? $NAME restore FILE   ($(last_backup))"
   [ -f "$f" ] || die "no such file: $f"
   f="$(cd "$(dirname "$f")" && pwd -P)/$(basename "$f")"
-  names="$(tar -tzf "$f" 2>/dev/null)" && types="$(tar -tvzf "$f" 2>/dev/null | cut -c1)" || die "$f isn't a backup made by '$NAME backup', or only part of it was copied. Nothing was changed."
+  # (gzip first: a Mac's tar unpacks a file that was damaged on the way without a word. 2: only a remark about the padding at its end)
+  { gzip -t "$f" 2>/dev/null || [ $? = 2 ]; } && names="$(tar -tzf "$f" 2>/dev/null)" && types="$(tar -tvzf "$f" 2>/dev/null | cut -c1)" || die "$f isn't a backup made by '$NAME backup', or it is damaged, or only part of it was copied. Nothing was changed."
   man="$(tar -xzOf "$f" MANIFEST 2>/dev/null || true)"
   # only the names a backup has, plain files and folders: a file from somewhere else must not write anywhere else
   odd="$(grep -vE '^(MANIFEST|env|data/app\.db|data/(config|events|models|site)(/.*)?)$' <<<"$names" || true
@@ -375,7 +376,7 @@ cmd_move_media() {
     as_root mkdir -p "$to"; if [ -e "$new" ] && [ "$new" != "$to" ]; then as_root chown "$RUN_UID:$RUN_GID" "$new"; fi
     as_root chown "$RUN_UID:$RUN_GID" "$to"
   fi
-  : > "$to/.cyber-scout-moving" || die "can't write to $to"        # (a second try goes on where this one stopped)
+  : >> "$to/.cyber-scout-moving" || die "can't write to $to"        # (a second try goes on where this one stopped)
   info "copying (this can take hours for a full disk; start it again if it is interrupted)"
   # twice while the server runs (the second time only what came in during the first), so that it stands still only briefly
   { copy_tree "$a" "$to" running && copy_tree "$a" "$to" running; } || die "the copy failed (is $to full?); the server still uses $a. Run it again to go on."
@@ -392,19 +393,25 @@ cmd_move_media() {
   info "The old copy is still in $a. When everything looks right in the app, you can delete it."
 }
 copy_tree() {  # copy_tree FROM TO [running]: only what is missing or changed. running: a file that goes away meanwhile is fine
-  local rc=0
+  local rc=0 seen="$2/.cyber-scout-moving"
   if have rsync; then rsync -aH "$1/" "$2/" || rc=$?; [ "$rc" != 24 ] || [ -z "${3:-}" ] || rc=0
   else
     [ -n "$WORK" ] || WORK="$(mktemp -d)"
-    missing "$1" "$2" "${3:-}" | sed 's/^[0-9]* //' > "$WORK/list" || return 1
-    [ -s "$WORK/list" ] || return 0
-    { ( cd "$1" && tar -cf - -T "$WORK/list" ) || [ -n "${3:-}" ]; } | ( cd "$2" && tar -xf - ) || rc=$?
+    # seen: the files of FROM as they were before the last whole copy (or before the first one). What changed since is copied again,
+    # also in the same size: the recorder writes its small state files over and over
+    dated "$1" > "$WORK/now" || [ -n "${3:-}" ] || return 1
+    [ -s "$seen" ] || cat "$WORK/now" > "$seen" || return 1
+    { missing "$1" "$2" "${3:-}" | sed 's/^[0-9]* //' && LC_ALL=C comm -23 "$WORK/now" "$seen" | sed 's/^[0-9]* [0-9]* //'; } > "$WORK/lists" || return 1
+    LC_ALL=C sort -u "$WORK/lists" > "$WORK/list"
+    [ ! -s "$WORK/list" ] || { ( cd "$1" && tar -cf - -T "$WORK/list" ) || [ -n "${3:-}" ]; } | ( cd "$2" && tar -xf - ) || rc=$?
+    [ "$rc" != 0 ] || cat "$WORK/now" > "$seen" || rc=1
   fi
   return "$rc"
 }
 # the files of FROM that TO lacks or has in another size, "bytes ./name" each. More in TO does no harm: the recorder deletes old
 # pieces and renames new ones while this copies, and tidies what is left of them in the new folder like in the old one
-missing() { local a b; { a="$(files_in "$1")" || [ -n "${3:-}" ]; } && b="$(files_in "$2")" && comm -23 <(printf '%s\n' "$a") <(printf '%s\n' "$b"); }
+missing() { local a b; { a="$(files_in "$1")" || [ -n "${3:-}" ]; } && b="$(files_in "$2")" && LC_ALL=C comm -23 <(printf '%s\n' "$a") <(printf '%s\n' "$b"); }
+dated() { local a=(-f '%z %m %N'); ! stat -c %s / >/dev/null 2>&1 || a=(-c '%s %Y %n'); ( cd "$1" && find . -type f ! -name .cyber-scout-moving -exec stat "${a[@]}" {} + ) | LC_ALL=C sort; }     # "bytes time ./name" (macOS, Linux)
 files_in() { ( cd "$1" && find . -type f ! -name .cyber-scout-moving -exec wc -c {} + ) | sed -n 's/^ *\([0-9][0-9]* \.\/\)/\1/p' | LC_ALL=C sort; }
 
 # ---------------------------------------------------------------- update / restart / clients

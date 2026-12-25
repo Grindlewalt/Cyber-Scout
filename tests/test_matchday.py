@@ -36,6 +36,8 @@ def test_backtest_asof_uses_only_posted_matches():
     assert b["brier"]["blend"] < b["brier"]["no_video"] < b["brier"]["epa"]
     assert b["auto_bias_recent"]["mean"] == 8.0
     assert MD.backtest_asof(rows, 50)["n"] == 0
+    assert MD.backtest_asof(rows, 400)["auto_bias_recent"] is None          # one to four matches are no trend
+    assert MD.backtest_asof(rows, 500)["auto_bias_recent"]["n_alliances"] == 10
 
 
 def test_epa_sd_shrinks_toward_prior_with_few_rows():
@@ -59,6 +61,20 @@ def test_defense_measured_only_when_library_says_significant():
     assert MD.retention_for("frc9999", X)[1] == "assumption"
     assert MD.lib_significant(loose) is None and MD.lib_significant(sig) is sig
     assert MD.lib_significant({"est": 0.5, "significant": "yes"}) is None    # only a real True counts
+
+
+def test_a_rule_of_thumb_is_not_called_a_measurement():
+    """before anything is tracked the 75% is ours, not something this event showed"""
+    V = {"tba": [], "video": {"robot": []}}
+    e = MD.event_extras(V, {}, {})["defense_effect"]
+    assert (e["measured"], e["retained"], e["significant"]) == (False, MD.RETAINED, False)
+    ret, kind, txt = MD.retention_for("frc1", {"defense_effect": e, "lib_teams": {}})
+    assert (ret, kind) == (MD.RETAINED, "assumption") and txt.startswith("rule of thumb") and "event-wide" not in txt
+    r = lambda i: {"team": f"frc{i}", "match": f"x_qm{i}", "an": {"defended": {"time_s": 20, "rate_retained": .8}}}
+    V["video"]["robot"] = [r(i) for i in range(3)]
+    e = MD.event_extras(V, {}, {f"frc{i}": {f"x_qm{i}"} for i in range(3)})["defense_effect"]
+    assert (e["measured"], e["retained"], e["significant"]) == (True, .8, False)
+    assert MD.event_extras(V, {}, {}, lib={"global": {"ratio": .9, "tested": 12}})["defense_effect"]["measured"] is True
 
 
 def test_preview_defense_factors_follow_the_library():

@@ -306,7 +306,7 @@ def load_video(site_dir, tba_by_key):
                 rec.update(_robot_shots(shots, k, team, a, per, m))
             if k < len(an) and an[k]:
                 rec["an"] = an[k]
-            rec.update(_robot_positions(tr, m, per, a))
+            rec.update(_robot_positions(tr, m, per, a), start=COV.start_xy(m, k))
             robots.append(rec)
     return {"alliance": blocks, "robot": robots}
 
@@ -353,8 +353,7 @@ def _robot_shots(shots, k, team, a, per, m):
 
 
 def _robot_positions(tr, m, per, a):
-    """From frames with identity conf >= 0.5: zone time split by own-hub state over the shifts, and where the robot
-    stood when auto started (canonical frame; None when it was not seen in the first 3 s)."""
+    """From frames with identity conf >= 0.5: zone time split by own-hub state over the shifts."""
     xy = tr.get("xy")
     conf = tr.get("conf")
     obs = tr.get("obs")
@@ -384,10 +383,7 @@ def _robot_positions(tr, m, per, a):
         x = xc[s]
         out[st] = {"own": float(np.mean(x >= 12.513)), "neutral": float(np.mean((x >= 4.028) & (x < 12.513))),
                    "opp": float(np.mean(x < 4.028)), "n_frames": int(s.sum())}
-    i = np.where(ok & (tclk >= 0) & (tclk < 3))[0]
-    y = xy[i[0], 1] if len(i) else None
-    start = [round(float(xc[i[0]]), 2), round(float(WID - y if a == "blue" else y), 2)] if len(i) else None
-    return dict({"zones_by_hub_state": out} if out else {}, start=start)
+    return {"zones_by_hub_state": out} if out else {}
 
 
 def load_routines(site_dir):

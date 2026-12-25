@@ -158,7 +158,7 @@ def key_factors(M, S, robots, red, blue, lib_teams=None):
         if tz and tz["w_made"] >= 5:
             z = tz["zones"][0]
             txt += (f" Its tracked made FUEL comes {z['share'] * 100:.0f}% from {z['zone']} "
-                    f"(driver's view) — a defender there during {a}-active shifts {act} matters most.")
+                    f"(as its own drivers see it) — a defender there during {a}-active shifts {act} matters most.")
         else:
             txt += " No trusted shot locations yet for this robot."
         F.append({"kind": "top_scorer", "alliance": a, "team": top["team"], "weight": round(min(1.0, share + 0.3), 2),

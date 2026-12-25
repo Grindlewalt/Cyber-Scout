@@ -636,7 +636,8 @@ STILL_TRUE = ("GPU out of memory", "livestream clip failed", "clip ready")   # n
 def no_model():
     """Why this machine can't track (None: it can): a match started on a missing or half-copied detector only uses up its tries."""
     why = modelfile.problem(MODEL)
-    return why and f"no detector model ({MODEL}{' is damaged or incomplete' if why == 'damaged' else ''})"
+    say = {"damaged": " is damaged or incomplete", "other": " is another kind of model: this file doesn't find robots"}
+    return why and f"no detector model ({MODEL}{say.get(why, '')})"
 
 
 def row_wait(state, st, m, played, setup, live_ready, only_live, have_model, upload_cam=True):
@@ -671,7 +672,7 @@ def row_wait(state, st, m, played, setup, live_ready, only_live, have_model, upl
             return "video", "TBA hasn't posted this match yet: its video is looked up once it does"
     if not have_model: return "model", "robot tracking waits for the detector model"
     if sst == "error":
-        return "retry", f"tracking failed (try {st.get('attempts') or 1} of {MAX_ATTEMPTS}); retried on the next pass"
+        return "retry", f"tracking failed (try {st.get('attempts') or 1} of {MAX_ATTEMPTS}); tried again after the matches that wait"
     if sst == "no_video" and not live_ready:
         why = st.get("live_why")
         return "video", f"no match video yet: checked again every {max(1, round(RETRY_NO_VIDEO / 60))} min" + \
@@ -1265,6 +1266,15 @@ def delegating():
     return on
 
 
+_FAILED = {}          # (event, match) -> _asked_mtime when its try failed: not again before the others had theirs (sync_all)
+
+
+def _asked_mtime(ev):
+    """When somebody last chose a match to track next (priority.json); None: never."""
+    try: return os.path.getmtime(os.path.join(ev_dir(ev), "priority.json"))
+    except OSError: return None
+
+
 def sync(ev, tba, max_new=None, track=True):
     """max_new: track at most this many matches (0: publish only; None: all that are ready).  track=False (no detector
     model yet): TBA results, livestream fast results and the site only.  While process-only processors are alive
@@ -1332,6 +1342,7 @@ def sync(ev, tba, max_new=None, track=True):
             if os.path.exists(os.path.join(ev_dir(ev), "matches", f"{m['key']}.json")): continue
             if status.get(m["key"], {}).get("state") == "failed": continue
         if not track or delegate: continue             # no detector model: the rest publishes / a processor tracks it
+        if _FAILED.get((ev, m["key"]), 0) == _asked_mtime(ev): continue               # the others first (0: no failed try)
         if claimed_elsewhere(ev, m["key"]) or not claim(ev, m["key"]): continue     # another machine has it
         t_try = time.time()
         try:
@@ -1347,8 +1358,11 @@ def sync(ev, tba, max_new=None, track=True):
                 more = True; break
         elif _OOM_AT[0] >= t_try:
             break                                      # GPU full: the next match would fail the same way
+        elif max_new == 1 and (live is not None or status.get(m["key"], {}).get("state") in ("error", "failed")):
+            _FAILED[(ev, m["key"])] = _asked_mtime(ev)
+            more = True; break                         # a failed try takes as long as a good one: start over after it too
         elif _conf_mtime() != conf:
-            more = True; break                         # a pause or a setting changed while it failed: start over with it
+            more = True; break                         # a pause or a setting changed meanwhile: start over with it
     if dirty:
         save_status(ev, status)
     jsave(os.path.join(DATA, "cache", "ytmeta.json"), meta_cache)
@@ -1399,7 +1413,8 @@ _SYNCED = {}          # event -> when its last sync ended
 def sync_all(events, tba, max_new=None, track=True):
     """One pass over every followed competition, in the order of comp_order + claims.asked_first: results, clips and pages,
     and ONE match tracked, the first that is ready.  The next pass follows at once, so a pause, "track next", a processor
-    that starts and new results count from the next match on.  max_new (MAX_NEW, by hand): that many per competition.
+    that starts and new results count from the next match on, also when the match failed: that one waits until nothing else
+    is ready (or somebody chooses again what comes next).  max_new (MAX_NEW, by hand): that many per competition.
     -> True when there may be more to track (don't sleep long)."""
     more = False
     for ev in CL.asked_first(DATA, comp_order(events, tba)):
@@ -1410,6 +1425,8 @@ def sync_all(events, tba, max_new=None, track=True):
         except Exception:
             traceback.print_exc()
         _SYNCED[ev] = time.time()
+    if not more:
+        _FAILED.clear()
     return more
 
 
@@ -1736,8 +1753,8 @@ def main():
         lacks = no_model(); track = lacks is None      # without the detector: results, schedule, livestream still publish
         if lacks != _TRACK_LOGGED[0]:
             _TRACK_LOGGED[0] = lacks
-            log("robot tracking on" if track else f"{lacks}: publishing TBA + livestream results; robot tracking starts when a whole "
-                "model file is there")
+            log("robot tracking on" if track else f"{lacks}: publishing TBA + livestream results; robot tracking starts when the "
+                "right file is there")
         if tba is None or tba.key != key:
             tba = TBA(key, os.path.join(DATA, "tba"))
         cap = int(os.environ.get("MAX_NEW") or 0)

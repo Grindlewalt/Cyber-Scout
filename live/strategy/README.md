@@ -175,7 +175,7 @@ good they were.
              "periods": [{"period", "label", "mean", "active_p"?}]},
     "actual": {"score", "auto", "periods": [{"period", "pts"}], "rp", "won"} | null }},
   "robots": [{ "team", "alliance", "station": 1..3, "ds": {"xy"}, "n_video", "enough", "why",
-    "start": {"xy", "side", "n", "basis", "stand_in"?, "default"?},
+    "start": {"xy", "side": "L|C|R" (its own drivers' left, centre, right), "n", "basis", "stand_in"?, "default"?},
     "auto": {"path": [[x, y]], "n", "pts": {"mean", "sd"}, "fuel": {"mean", "sd"}, "routine", "basis"},
     "tele": {"transition": {"path", "scores_p", "n", "basis"},
              "cycle": {"path", "per_min", "per_min_n", "collect": {"xy", "spread_m"}, "heat": GRID, "n", "basis"},

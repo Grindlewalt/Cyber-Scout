@@ -1701,7 +1701,7 @@
     "tags": [
      "scouting"
     ],
-    "summary": "Set the robot->team fixes for one match (strategist+: applied; scout: 202, waits for approval)",
+    "summary": "Correct robots of one match (strategist+: applied; scout: 202, waits for approval); other robots' fixes stay",
     "operationId": "put_override_app_v1_events__ev__overrides__match__put",
     "parameters": [
      {
@@ -7070,6 +7070,28 @@
     "type": "object",
     "title": "FitIn"
    },
+   "Fixes": {
+    "properties": {
+     "red": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "type": "object",
+      "title": "Red",
+      "description": "track idx -> team, e.g. {\"0\": \"frc1983\"}"
+     },
+     "blue": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "type": "object",
+      "title": "Blue"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "Fixes"
+   },
    "HTTPValidationError": {
     "properties": {
      "detail": {
@@ -7899,6 +7921,17 @@
       },
       "type": "object",
       "title": "Blue"
+     },
+     "base": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Fixes"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "the fixes this entry was made from: only the robots that differ from them change, everybody else's stay. Left out (older pages and Clients): the robots named here are set, the others stay; naming none clears the match"
      }
     },
     "additionalProperties": false,
@@ -9584,6 +9617,18 @@
       ],
       "title": "Connect Key Expires",
       "description": "when the last of the account's unused connection keys runs out, or null"
+     },
+     "first_password_at": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "First Password At",
+      "description": "when a device signed in by link (nobody knew a password) set the account's password, which ended its other sign-ins; null when nobody did, or an admin reset it since"
      }
     },
     "type": "object",
@@ -9597,7 +9642,8 @@
      "last_login",
      "active_sessions",
      "has_password",
-     "connect_key_expires"
+     "connect_key_expires",
+     "first_password_at"
     ],
     "title": "UserOut"
    },

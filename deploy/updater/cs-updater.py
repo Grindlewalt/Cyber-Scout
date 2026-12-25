@@ -1123,7 +1123,7 @@ class Updater:
             p = "cyber-scout"
         name = p if p.startswith("cyber-scout") else "cyber-scout-" + p
         link = shutil.which(name, path=os.environ.get("CS_BIN_DIR") or "/usr/local/bin")
-        return name if link and os.path.realpath(link) == os.path.realpath(here) else f"bash {here}"
+        return name if link and os.path.realpath(link) == os.path.realpath(here) else "bash " + shlex.quote(here)
 
     def records(self):
         """install.conf (where the code comes from and which version runs; the cyber-scout command reads it) and the Client programs

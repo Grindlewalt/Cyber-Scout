@@ -9,6 +9,7 @@ import logging
 import os
 import random
 import shutil
+import socket
 import threading
 import time
 from urllib.parse import quote, urlencode, urlsplit
@@ -38,27 +39,37 @@ class Stopped(Exception):
     pass
 
 
-def _tailnet(url):
+TAILNET = [ipaddress.ip_network(n) for n in ("100.64.0.0/10", "fd7a:115c:a1e0::/48")]
+
+
+def _tailnet(url, look_up=False):
+    """is this a Tailscale address? With look_up another name (Tailscale answers to the machine's short one too) is asked for its
+    address; None: nobody knows it right now"""
     host = urlsplit(url).hostname or ""
     try:
-        return ipaddress.ip_address(host) in ipaddress.ip_network("100.64.0.0/10")
+        ips = [host] if not look_up or host.endswith(".ts.net") else {a[4][0] for a in socket.getaddrinfo(host, None)}
+        return host.endswith(".ts.net") or any(ip in n for ip in map(ipaddress.ip_address, ips) for n in TAILNET)
     except ValueError:
-        return host.endswith(".ts.net")
+        return False
+    except OSError:
+        return None
 
 
 def merge_addresses(server, alts, learned, urls):
     """The addresses the server says it has (GET /addresses) merged into alt_servers -> {alt_servers, learned_servers} or
     None (nothing new).  What the user typed stays; one they removed doesn't come back; one the server dropped goes.
     An http address is only taken when the main one is http too, and from a Tailscale one only another of those (encrypted
-    without https): the sign-in must not end up in the clear, or with whoever has that address on another network."""
+    without https): the sign-in must not end up in the clear, or with whoever has that address on another network. While
+    the main one's name can't be looked up, no http address is new."""
     new, plain = [], (server or "").startswith("http://")
+    tail = plain and _tailnet(server, look_up=True)
     for u in urls or ():
         u = u.get("url") if isinstance(u, dict) else u
         try:
             u = normalize_server(u)
         except ValueError:
             continue
-        if u != server and u not in new and (u.startswith("https://") or plain and (_tailnet(u) or not _tailnet(server))):
+        if u != server and u not in new and (u.startswith("https://") or plain and (_tailnet(u) or tail is False or tail is None and u in learned)):
             new.append(u)
     keep = [a for a in alts if a not in learned or a in new]
     add = [u for u in new if u not in keep and u not in learned]
@@ -900,8 +911,7 @@ class SyncEngine:
                     self._retry_soon(r.header("Retry-After"))
                 return
             else:
-                self.db.set_state(oid, "failed", status=st, response=body,
-                                  error=detail_text(body) or f"HTTP {st}")
+                self.db.refused(oid, st, body, detail_text(body) or f"HTTP {st}")
                 log.warning("outbox #%d rejected: %s -> %d %s", oid, what, st, detail_text(body))
             self._notify(oid)
 

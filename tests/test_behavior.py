@@ -59,10 +59,6 @@ class BehaviorTests(unittest.TestCase):
         self.assertEqual(B.team_plan(h, 1, set(), {})["why"], "no usable auto path tracked yet")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class CycleRateTests(unittest.TestCase):
     def test_volleys_not_shots(self):
         m = dict(key="k", hz=10, t_start=0, red=dict(teams=["frc1", "frc2", "frc3"]), blue=dict(teams=["frc4", "frc5", "frc6"]),
@@ -77,3 +73,24 @@ class CycleRateTests(unittest.TestCase):
         P = B.team_plan([dict(r, key="a"), dict(r, key="b")], 1, set(), {})
         if P.get("cycle"):
             self.assertTrue(0.5 < P["cycle"]["per_min"] < 3)
+
+
+class ReplayClockTests(unittest.TestCase):
+    def test_auto_is_read_from_auto(self):
+        """replay frame 0 is 0.5 s before auto, wherever in the video (t_start) that is: the start and the auto path came from t_start s later"""
+        xy = [[1300, 100]] * 5 + [[1300 - 5 * i, 100] for i in range(200)] + [[300, 700]] * 1395
+        m = dict(key="k", hz=10, t_start=14.2, t_teleop_start=23.5, red=dict(teams=["frc1"]), blue=dict(teams=[]), periods=[], intakes=[], shots=[],
+                 tracks=[dict(alliance="red", team="frc1", xy=xy, obs=[1] * 1600, conf=[1.0] * 1600)])
+        r = B.extract(m)[0]
+        self.assertEqual(r["start"], [13.0, 1.0])
+        self.assertEqual((r["auto_path"][0], len(r["auto_path"])), ([13.0, 1.0], 200))
+        self.assertTrue(all(p[1] == 1.0 for p in r["auto_path"]))             # nothing from teleop in it
+
+    def test_centre_is_a_side_of_its_own(self):
+        P = B.team_plan([rec(1, 4.04), rec(1, 4.1), rec(1, 1.0)], 1, set(), {})
+        self.assertEqual((P["start"]["side"], round(P["start"]["xy"][1], 2)), ("C", 4.07))
+        self.assertIn("centre side in 2 of 3", P["start"]["basis"])
+
+
+if __name__ == "__main__":
+    unittest.main()

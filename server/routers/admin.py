@@ -73,8 +73,9 @@ async def put_detector(request: Request, user: User = Depends(require_role("admi
                     await run_in_threadpool(f.write, b)
                 f.flush()
                 await run_in_threadpool(os.fsync, f.fileno())
-            if await run_in_threadpool(detector.problem, tmp):
-                raise HTTPException(422, "That isn't a whole robot detector file, so nothing was changed. Take data/models/robot.onnx from a "
+            why = await run_in_threadpool(detector.problem, tmp)
+            if why:
+                raise HTTPException(422, ("This file is a model, but it doesn't find robots" if why == "other" else "That isn't a whole robot detector file") + ", so nothing was changed. Take data/models/robot.onnx from a "
                                          "Cyber-Scout server where tracking works.")
 
             def put():
@@ -220,7 +221,8 @@ def _revert(db, request, user, e) -> int:
         return apply_note_state(db, request, user, int(tgt), before, act, ref=e["id"])
     if fam == "override":
         ev, match = tgt.split("/", 1)
-        apply_override_state(db, request, user, ev, match, (before or {}).get("entry") or {}, act, ref=e["id"])
+        after = json.loads(e["after"]) if e["after"] else {}        # (only the robots this change touched go back)
+        apply_override_state(db, request, user, ev, match, after.get("entry") or {}, (before or {}).get("entry") or {}, act, ref=e["id"])
         return db.execute("SELECT MAX(id) FROM audit_log").fetchone()[0]
     if fam == "settings":
         return apply_settings_state(db, request, user, before or {}, act, ref=e["id"])

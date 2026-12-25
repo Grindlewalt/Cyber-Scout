@@ -230,6 +230,7 @@ def verified_team_files(DATA, ev, log=print):
     """Rewrite site/api/<ev>/t/<team>.json aggregates from VERIFIED matches only (trust rule in live/coverage.py: v2 tracker
     and team_conf >= 0.6).  Unverified matches stay in `matches[]` (flag verified: false, replay links) but feed nothing:
     analytics, shots_map, intakes_map, heat, autos and routines are rebuilt from the verified ones; event.json teams[].q too.
+    starts: where it started in each of them, by the same rule as the match plan (coverage.start_spot); one that isn't listed wasn't seen.
     Also finishes what needs the whole match file: stops / dead and credited shots per robot (m/<key>.json, t/<team>.json),
     event.json matches[] id_low / id_doubt / fuel_seen_share.
     Pure post-processing of the files build_site wrote (+ DATA/events/<ev>/analytics/<k>.json for the raw per-track metrics)."""
@@ -273,7 +274,7 @@ def verified_team_files(DATA, ev, log=print):
             continue
         tk = tf["key"]
         keys = sorted((k for k, v in ver.items() if tk in v), key=COV.match_order)
-        an, an_web, confs, shorts, intakes, heat, paths = [], [], [], set(), [], None, []
+        an, an_web, confs, shorts, intakes, heat, paths, starts = [], [], [], set(), [], None, [], []
         for k in keys:
             d = ms[k]
             tr = [t for t in d.get("tracks") or [] if t.get("team") == tk]
@@ -284,6 +285,9 @@ def verified_team_files(DATA, ev, log=print):
             idx = t.get("idx", pos)
             confs.append(t.get("team_conf") or 0.0)
             shorts.add(d.get("short"))
+            spot = COV.start_spot(COV.start_xy(d, pos))
+            if spot:
+                starts.append({"match": k, "short": d.get("short"), "spot": spot})
             a_ = raw_an(k).get(str(idx)) or raw_an(k).get(idx)
             w = (d.get("analytics") or [None] * (pos + 1))[pos] if pos < len(d.get("analytics") or []) else None
             if a_:
@@ -327,6 +331,7 @@ def verified_team_files(DATA, ev, log=print):
         tf["heat"] = None if heat is None else (heat / max(heat.sum(), 1)).round(5).tolist()
         tf["grid"] = G
         tf["autos"] = [a for a in tf.get("autos") or [] if a.get("match") in set(keys)]
+        tf["starts"] = starts
         tf["routines"] = []
         auto_paths[tk] = paths
         teams[tk] = tf

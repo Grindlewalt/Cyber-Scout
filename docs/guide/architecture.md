@@ -196,7 +196,7 @@ sync_all()             the event with a match put first, then the live one, upco
 ```
 
 * **One match per pass.** The next pass follows at once with fresh settings. So a pause, a match put first, a processor that
-  starts and new results count from the next match on. While matches are tracked one after the other, the pages of the other
+  starts and new results count from the next match on, also after a match that failed. While matches are tracked one after the other, the pages of the other
   events are renewed every 15 minutes.
 * `build_site()` writes match, team and event files, then runs the strategy builds in this order: dashboard, robot sheets and the
   defense library, team snapshots, rankings and selection, match plans, selection snapshots ([strategy.md](strategy.md)).

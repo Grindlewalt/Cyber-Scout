@@ -700,6 +700,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.send_json(409, {"detail": "A sync is running: try again in a moment."})
                 return self.send_json(200, {"ok": True, "freed": app.engine.remove_event(ev)})
             mm = re.match(r"^outbox/(\d+)$", sub)
+            if mm and m == "PATCH":                    # {text}: a note that still waits; null deletes it
+                text = self.json_body().get("text")
+                if text is not None and not (isinstance(text, str) and text.strip()):
+                    return self.send_json(422, {"detail": "text: what the note says, or null"})
+                if not app.db.amend(int(mm.group(1)), (app.session.who or {}).get("id"), text):
+                    return self.send_json(404, {"detail": "no such waiting note"})
+                app.engine.flush_async()
+                return self.send_json(200, {"ok": True})
             if mm and m == "DELETE":
                 oid = int(mm.group(1))
                 if app.db.get(oid) is None:

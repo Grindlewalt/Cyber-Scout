@@ -25,10 +25,10 @@ def test_only_a_whole_model_counts(tmp_path, body):
     p.write_bytes(FAKE_MODEL); assert D.problem(str(p)) is None          # (the check is repeated when the file changes)
 
 
-def test_the_repos_own_models_count():
+def test_a_model_of_another_kind_is_not_a_robot_detector():
     import glob
     ms = glob.glob(os.path.join(os.path.dirname(__file__), "..", "..", "live", "models", "**", "*.onnx"), recursive=True)
-    assert ms and all(D.problem(m) is None for m in ms)
+    assert ms and {D.problem(m) for m in ms} == {"other"}                       # the bumper readers: whole files, no robot boxes
 
 
 def test_upload(admin, data):

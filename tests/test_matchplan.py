@@ -125,7 +125,7 @@ class StandInTests(unittest.TestCase):
             self.assertEqual(x["start"]["xy"], MP.default_spot(x["alliance"], x["station"]))
             self.assertEqual(x["ds"], MP.driver_station(x["alliance"], x["station"]))
         s1 = [x for x in m["robots"] if x["station"] == 1 and x["alliance"] == "red"][0]
-        self.assertIn("default spot for station 1 (left trench)", s1["start"]["basis"])
+        self.assertIn("default spot for station 1 (its drivers' left trench)", s1["start"]["basis"])
         self.assertEqual(s1["start"]["side"], "L")
 
 

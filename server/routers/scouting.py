@@ -473,7 +473,7 @@ def _ov_side(v):
     return dict(v)
 
 
-class OverrideIn(BaseModel):
+class Fixes(BaseModel):
     model_config = ConfigDict(extra="forbid")
     red: dict[str, str] = Field(default_factory=dict, description='track idx -> team, e.g. {"0": "frc1983"}')
     blue: dict[str, str] = Field(default_factory=dict)
@@ -482,6 +482,30 @@ class OverrideIn(BaseModel):
     @classmethod
     def check_sides(cls, v):
         return _ov_side(v)
+
+    def entry(self) -> dict:
+        return {al: getattr(self, al) for al in ("red", "blue") if getattr(self, al)}
+
+
+class OverrideIn(Fixes):
+    base: Fixes | None = Field(None, description="the fixes this entry was made from: only the robots that differ from them change, "
+                                                 "everybody else's stay. Left out (older pages and Clients): the robots named here are "
+                                                 "set, the others stay; naming none clears the match")
+
+
+# Fixes are per robot. Two people, or one person whose first fix isn't accepted yet, correct different robots of a match: both
+# stay. The last word per robot wins, and a team is on one robot of its alliance.
+def merge_fixes(base: dict, mine: dict, cur: dict) -> dict:
+    """What `mine` changed since `base`, done on the match's fixes as they are now. One taken out there goes, unless somebody
+    corrected that robot again since. (web/notes.js fixMerge does the same)"""
+    out = {}
+    for al in ("red", "blue"):
+        b, m = base.get(al) or {}, mine.get(al) or {}
+        new = {i: t for i, t in m.items() if b.get(i) != t}
+        o = {i: t for i, t in (cur.get(al) or {}).items() if i in new or not (t in new.values() or (i not in m and b.get(i) == t))}
+        if o or new:
+            out[al] = {**o, **new}
+    return out
 
 
 def ov_path(ev):
@@ -501,12 +525,13 @@ def scout_overrides_mode(db) -> str:
     return v if v in ("review", "direct") else "review"
 
 
-def apply_override_state(db, request, user, ev, match, entry, action, ref=None, requested_by=None):
-    """Write one match's entry ({} = remove it) to overrides.json (read by the worker each poll), log it, and
-    record it. Call inside a transaction."""
+def apply_override_state(db, request, user, ev, match, base, entry, action, ref=None, requested_by=None):
+    """Put what `entry` changes in the fixes `base` (None: in what is there now) into overrides.json (read by the worker each
+    poll), log it, and record it. Call inside a transaction."""
     with _ov_lock:
         d = _read_ov(ev)
         before = d.get(match) or {}
+        entry = merge_fixes(before if base is None else base, entry, before)
         if entry: d[match] = entry
         else: d.pop(match, None)
         atomic_write_json(ov_path(ev), d, mode=0o644)
@@ -536,37 +561,43 @@ def get_overrides(ev: str = Depends(valid_event), user: User = Depends(require_r
     return {"event": ev, "overrides": ov, "log": log, "pending": pending, "mode": scout_overrides_mode(db)}
 
 
-def _submit(db, request, user, ev, match, entry):
+def _submit(db, request, user, ev, match, entry, base=None):
     """Strategists/admins (or everyone when scout_overrides=direct) write straight to the file; scouts' fixes wait for
-    approval so a mistaken or malicious fix never silently changes the published identities."""
+    approval so a mistaken or malicious fix never silently changes the published identities. One request per person and match:
+    a second fix joins the one that still waits."""
     rate_limit(user, "override")
+    if base is None and entry:
+        base = {}
     if user.can("strategist") or scout_overrides_mode(db) == "direct":
         with DB.tx(db):
-            d = apply_override_state(db, request, user, ev, match, entry, "override.set" if entry else "override.clear")
+            d = apply_override_state(db, request, user, ev, match, base, entry, "override.set" if entry else "override.clear")
         return None, d
     with DB.tx(db):
         n = db.execute("SELECT COUNT(*) FROM override_requests WHERE user_id=? AND status='pending'", (user.id,)).fetchone()[0]
         if n >= MAX_PENDING_PER_USER:
             raise HTTPException(429, "you have too many fixes waiting for approval; ask a strategist to review them")
+        cur = want = _read_ov(ev).get(match) or {}
+        for r in db.execute("SELECT base, data FROM override_requests WHERE event=? AND match=? AND user_id=? AND status='pending' "
+                            "ORDER BY id", (ev, match, user.id)).fetchall():
+            want = merge_fixes(json.loads(r["base"]), json.loads(r["data"]), want)
+        entry = merge_fixes(cur if base is None else base, entry, want)
         db.execute("UPDATE override_requests SET status='superseded', decided_at=? "
                    "WHERE event=? AND match=? AND user_id=? AND status='pending'", (time.time(), ev, match, user.id))
-        base = _read_ov(ev).get(match) or {}
         rid = db.execute("INSERT INTO override_requests(event,match,data,base,status,user_id,created_at) "
                          "VALUES(?,?,?,?,'pending',?,?)",
-                         (ev, match, json.dumps(entry), json.dumps(base), user.id, time.time())).lastrowid
-        audit.record(db, request, user, "override.request", f"{ev}/{match}", ev, {"entry": base},
+                         (ev, match, json.dumps(entry), json.dumps(cur), user.id, time.time())).lastrowid
+        audit.record(db, request, user, "override.request", f"{ev}/{match}", ev, {"entry": cur},
                      {"entry": entry, "request": rid})
         r = db.execute("SELECT * FROM override_requests WHERE id=?", (rid,)).fetchone()
     return JSONResponse({"event": ev, "match": match, "status": "pending", "request": _req_out(db, r)}, status_code=202), None
 
 
 @router.put("/events/{ev}/overrides/{match}",
-            summary="Set the robot->team fixes for one match (strategist+: applied; scout: 202, waits for approval)")
+            summary="Correct robots of one match (strategist+: applied; scout: 202, waits for approval); other robots' fixes stay")
 def put_override(match: str, body: OverrideIn, request: Request, ev: str = Depends(valid_event),
                  user: User = Depends(require_role("scout")), db=Depends(DB.get_db)):
     _check_refs(ev, None, match)
-    entry = {al: getattr(body, al) for al in ("red", "blue") if getattr(body, al)}
-    queued, d = _submit(db, request, user, ev, match, entry)
+    queued, d = _submit(db, request, user, ev, match, body.entry(), body.base and body.base.entry())
     return queued or {"event": ev, "match": match, "entry": d.get(match), "status": "applied"}
 
 
@@ -594,8 +625,8 @@ def approve_override(rid: int, request: Request, ev: str = Depends(valid_event),
     rate_limit(user, "override")
     with DB.tx(db):
         r = _pending(db, ev, rid)
-        entry = json.loads(r["data"])
-        d = apply_override_state(db, request, user, ev, r["match"], entry, "override.approve", requested_by=r["user_id"])
+        d = apply_override_state(db, request, user, ev, r["match"], json.loads(r["base"]), json.loads(r["data"]), "override.approve",
+                                 requested_by=r["user_id"])
         db.execute("UPDATE override_requests SET status='approved', decided_by=?, decided_at=? WHERE id=?",
                    (user.id, time.time(), rid))
     return {"event": ev, "match": r["match"], "entry": d.get(r["match"]), "status": "approved"}

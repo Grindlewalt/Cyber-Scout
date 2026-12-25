@@ -21,7 +21,6 @@ from scipy import stats
 
 from . import epa as EPA
 from .baselines import S_PRIOR, S_PRIOR_N
-from .behavior import SIDE_CLEAR, side_of
 from .data import COV, LEN, PERIODS, PKEY, SHIFTS, TOWER_AUTO_PTS, TOWER_TELEOP_PTS, WID, shot_zone
 from . import model as MODEL
 from . import rank as RANK
@@ -30,6 +29,8 @@ from .sim import simulate
 
 ENGAGE = 0.7             # assumption: share of the target's live-shift time a dedicated defender really affects
 FEED_CONV = 0.5          # assumption: share of a feeder's passes that become counted FUEL for its partners
+RETAINED = 0.75          # rule of thumb until defense was seen at the event: the shot rate a defended robot keeps
+TREND_N = 5              # quals before "our auto numbers run high / low" is more than one match's luck
 INACTIVE_MIN = 50 / 60   # our two inactive shifts last 2 x 25 s
 DEF_MIN_S = 10           # a robot "defended" in a match when its defence time is at least this
 DISAGREE_PTS = 0.15      # blend vs EPA win prob: "models disagree" chip above 15 points
@@ -227,7 +228,7 @@ def backtest_asof(rows, asof, min_n=8):
     last = rs[-10:]
     res = [r["auto_act"][a] - r["auto_pred"][a] for r in last for a in ("red", "blue")]
     out["auto_bias_recent"] = {"mean": _r(np.mean(res), 1), "n_alliances": len(res),
-                               "from": last[0]["short"], "to": last[-1]["short"]}
+                               "from": last[0]["short"], "to": last[-1]["short"]} if len(last) >= TREND_N else None
     return out
 
 
@@ -284,6 +285,9 @@ def lib_significant(r):
     return r if isinstance(r, dict) and r.get("significant") is True and r.get("est") is not None else None
 
 
+RULE_OF_THUMB = f"rule of thumb: a defended robot keeps ~{RETAINED * 100:.0f}% of its shot rate (no defense seen on video here yet)"
+
+
 def retention_for(team, X):
     """(retained, basis, detail) for a defense target: the library's per-team placebo-controlled estimate only when it
     is `significant` (multiple-testing corrected); otherwise the event-wide effect, labelled an assumption."""
@@ -294,7 +298,9 @@ def retention_for(team, X):
         ci = f"{lo * 100:.0f}–{hi * 100:.0f}%, " if lo is not None and hi is not None else ""
         return float(r["est"]), "measured", f"defense library: kept {r['est'] * 100:.0f}% ({ci}placebo-controlled)"
     e = X.get("defense_effect") or {}
-    v = e.get("retained") or 0.75
+    v = e.get("retained") or RETAINED
+    if not e.get("measured", bool(e.get("retained"))):
+        return float(v), "assumption", RULE_OF_THUMB
     return float(v), "assumption", f"assumption: event-wide, defended robots keep ~{round(v * 20) * 5:.0f}% of their shot rate"
 
 
@@ -333,6 +339,9 @@ def event_extras(V, cov, cov_keys_full, lib=None):
                                                f"{lo_hi}){'' if le['significant'] else ' — not distinguishable from no effect, an assumption'}"))
     elif eff:
         eff = dict(eff, source="video", significant=False, text=eff["text"] + " — an assumption")
+    # measured: the number comes from defense seen at this event (`significant` says whether it is more than chance)
+    eff = dict(eff, measured=True) if eff else {"retained": RETAINED, "measured": False, "source": "rule of thumb",
+                                                "significant": False, "text": RULE_OF_THUMB}
     lib_teams = {d.get("team"): d for d in ((lib or {}).get("teams") or []) if isinstance(d, dict)}
     lib_def = {}
     raw_def = (lib or {}).get("defenders") or {}
@@ -411,18 +420,19 @@ def watch(P, them, cov):
 
 
 def start_side(recs, station, ours):
-    """which side this robot starts on, from our driver's seat: its matches at this station when there are any."""
-    seen = [r for r in recs if r.get("start")]
-    same = [r for r in seen if r["station"] == station]
-    use = same or seen
-    if not use:
-        return {"text": "no starts seen yet", "n": 0, "of": 0}
-    left = sum(1 for r in use if (side_of(r["start"][1]) == "L") == ours)       # they face us: their left is our right
-    n = max(left, len(use) - left)
-    clear = n >= SIDE_CLEAR * len(use)
-    side = "left" if left * 2 > len(use) else "right"
-    return {"text": f"{'' if ours else 'our '}{side} side" if clear else "either side", "n": n if clear else len(use),
-            "of": len(use), "at": f"station {station}" if same else "any station"}
+    """where this robot starts in auto, from OUR driver station: every start the video saw in its own end (coverage.start_spot),
+    counted left / centre / right, and those from this driver station on their own"""
+    seat = {"left": "right", "centre": "centre", "right": "left"}                  # they face us: their left is our right
+    seen = [(r["station"], s if ours else seat[s]) for r in recs for s in [COV.start_spot(r.get("start"))] if s]
+    count = lambda l: dict({s: sum(1 for _, x in l if x == s) for s in seat}, of=len(l))
+    c = count(seen)
+    if not seen:
+        return {"text": "no starts seen yet", "n": 0, **c, "station": None}
+    top = max(seat, key=c.get)
+    most = c[top] * 2 > c["of"]
+    here = count([x for x in seen if x[0] == station])
+    return {"text": (top if top == "centre" else f"our {top}") if most else "no usual spot", "n": c[top], **c,
+            "station": dict(here, no=station) if here["of"] else None}
 
 
 def hub_off_job(recs, defended, ours):
@@ -735,7 +745,7 @@ def queue_card(nm, P, raw, X, cov, epa_wp, auto_bias, V, team):
     goal_only = bool(mode == "goal" and lever and lever["bonus"] != "traversal")
     if defend:
         defend["strength"] = defend_strength(d0["expected_gain_fuel"] or 0, defend["basis"],
-                                             pr["score"][them]["mean"], goal_only, bool(X["defense_effect"]))
+                                             pr["score"][them]["mean"], goal_only, X["defense_effect"]["measured"])
     if defend and (d0["expected_gain_fuel"] or 0) < SKIP_FUEL:
         defend["skip_note"] = skip_note(defend["denied_fuel"])
     if defend and goal_only:

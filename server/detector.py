@@ -14,7 +14,7 @@ def path():
 
 
 def problem(p=None) -> str | None:
-    """None: the file can be used; else 'missing' or 'damaged' (cut off, or something else under its name)."""
+    """None: the file can be used; else 'missing', 'damaged' (cut off, or something else under its name) or 'other' (another kind of model)."""
     return modelfile.problem(p or path())
 
 

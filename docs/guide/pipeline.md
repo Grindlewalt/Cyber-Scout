@@ -360,8 +360,8 @@ Run from the repo with the pipeline's Python packages. None is needed for normal
 | `python live/overlay.py VIDEO.mp4 SITE.json SHOTS.json CAMERA.json MATCH.json OUT.mp4` | a video with everything drawn on it (SITE: the match file of the site; MATCH: the one in `matches/`) |
 
 Keys are full match keys, such as `2026wasam_qm12`. Training the detector is in [`live/train/README.md`](../../live/train/README.md); a new
-`robot.onnx` (Admin, Status, **Upload robot.onnx**) is used from the next match on, without a restart. A damaged file is refused, and
-tracking waits for a whole one.
+`robot.onnx` (Admin, Status, **Upload robot.onnx**) is used from the next match on, without a restart. A damaged file, or
+a model whose output can't be robot boxes, is refused, and tracking waits for a right one (`live/modelfile.py`).
 
 **Tuning.** The constants are at the top of each module, most with the reason for their value; many can be set from the environment. Try a change
 on a few matches with `reprocess.py` and compare with TBA's counts before an event depends on it.

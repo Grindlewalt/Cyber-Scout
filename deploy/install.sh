@@ -600,8 +600,8 @@ if [ -n "$SERVICES" ]; then case " $SERVICES " in *" worker "*|*" recorder "*) ;
 if [ -n "$CS_RESTORE" ]; then
   CS_RESTORE="$(expand "$CS_RESTORE")"
   if [ ! -f "$CS_RESTORE" ]; then need "--restore: no such file: $CS_RESTORE"
-  elif ! NAMES="$(tar -tzf "$CS_RESTORE" 2>/dev/null)" || [ "$(grep -cxE 'MANIFEST|data/app\.db' <<<"$NAMES" || true)" != 2 ]; then
-    need "--restore: $CS_RESTORE isn't a backup made by 'cyber-scout backup', or only part of it was copied. Nothing was changed."
+  elif ! { gzip -t "$CS_RESTORE" 2>/dev/null || [ $? = 2 ]; } || ! NAMES="$(tar -tzf "$CS_RESTORE" 2>/dev/null)" || [ "$(grep -cxE 'MANIFEST|data/app\.db' <<<"$NAMES" || true)" != 2 ]; then
+    need "--restore: $CS_RESTORE isn't a backup made by 'cyber-scout backup', or it is damaged, or only part of it was copied. Nothing was changed."
   fi
 fi
 

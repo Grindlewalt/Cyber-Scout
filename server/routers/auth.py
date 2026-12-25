@@ -373,7 +373,7 @@ def change_password(body: PasswordIn, request: Request, response: Response,
         db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", (user.id, keep))
         db.execute("UPDATE sessions SET net_locked=? WHERE token_hash=?", (int(not body.new_password), keep))
         audit.record(db, request, user, "auth.password", f"user:{user.id}", after={"has_password": bool(body.new_password)} | (
-            {} if user.password_set else {"first": True}))
+            {} if user.password_set or not body.new_password else {"first": True}))
     return None
 
 

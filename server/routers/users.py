@@ -26,6 +26,8 @@ class UserOut(BaseModel):
     active_sessions: int
     has_password: bool
     connect_key_expires: float | None = Field(description="when the last of the account's unused connection keys runs out, or null")
+    first_password_at: float | None = Field(description="when a device signed in by link (nobody knew a password) set the account's "
+                                            "password, which ended its other sign-ins; null when nobody did, or an admin reset it since")
 
 
 class UserCreate(BaseModel):
@@ -57,15 +59,27 @@ class ConnectKeyOut(BaseModel):
     expires_at: float
 
 
+def _first_passwords(db):
+    """Accounts whose password was set without an earlier one -> {user id: when}, from the audit log. It is asked of nobody who came by
+    link, so whoever holds such a device can do it: admins see it, until they reset the password themselves."""
+    out = {}
+    for r in db.execute("SELECT at, action, target, after FROM audit_log WHERE action='auth.password' AND after LIKE '%\"first\"%' "
+                        "OR action='users.update' AND after LIKE '%\"password_reset\"%' ORDER BY id"):
+        uid, first = int(r["target"][5:]), r["action"] == "auth.password"
+        out[uid] = r["at"] if first else None
+    return out
+
+
 def _out(db, uid=None):
     now = time.time()
     q = ("SELECT u.*, (SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id AND s.expires_at>?) AS n, "
          "(SELECT MAX(k.expires_at) FROM connect_keys k WHERE k.user_id=u.id AND k.used_at IS NULL AND k.expires_at>?) "
          "AS ck FROM users u" + (" WHERE u.id=?" if uid else "") + " ORDER BY u.username")
-    rows = db.execute(q, (now, now, uid) if uid else (now, now)).fetchall()
+    rows, first = db.execute(q, (now, now, uid) if uid else (now, now)).fetchall(), _first_passwords(db)
     return [UserOut(id=r["id"], username=r["username"], display_name=r["display_name"], role=r["role"],
                     disabled=bool(r["disabled"]), created_at=r["created_at"], last_login=r["last_login"],
-                    active_sessions=r["n"], has_password=r["pw_strength"] > 0, connect_key_expires=r["ck"])
+                    active_sessions=r["n"], has_password=r["pw_strength"] > 0, connect_key_expires=r["ck"],
+                    first_password_at=first.get(r["id"]))
             for r in rows]
 
 

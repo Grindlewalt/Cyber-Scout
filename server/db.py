@@ -105,8 +105,8 @@ CREATE TABLE IF NOT EXISTS override_requests (
   id INTEGER PRIMARY KEY,
   event TEXT NOT NULL,
   match TEXT NOT NULL,
-  data TEXT NOT NULL,                    -- the requested entry for this match ({} = clear it)
-  base TEXT NOT NULL,                    -- the entry when it was requested
+  data TEXT NOT NULL,                    -- the entry this match would have with the fix ({} = clear it)
+  base TEXT NOT NULL,                    -- the entry when it was requested: what differs is what was asked for
   status TEXT NOT NULL CHECK (status IN ('pending','approved','rejected','withdrawn','superseded')),
   user_id INTEGER,
   created_at REAL NOT NULL,

@@ -14,12 +14,14 @@ Display policy (the strategist reviews, docs/STRATEGIST_REVIEW.md):
   n == 0                        -> hidden ("no verified video")
 Every video number also carries "as of" the last verified match.
 
-Three more rules live here so every page tells the same story:
+Four more rules live here so every page tells the same story:
   * stops      -- a robot standing still in the field for >= STOP_MIN_S in teleop (robot_stops / team_stops);
   * dead       -- one stop of >= DEAD_MIN_S with no shot and no intake during it.  "The alliance score dropped too"
                   is a label on the stop (`corroborated`), never a condition;
   * shots seen -- the share of the official FUEL the shot tracking saw (fuel_seen_share / shots_tracked): a match
-                  where it saw nothing says nothing about anyone's cycles.
+                  where it saw nothing says nothing about anyone's cycles;
+  * starts     -- where a robot starts in auto (start_xy / start_spot): left, centre or right third as its own drivers
+                  see it, counted only when it was seen before START_S and inside its own end.
 
 Works on either the pipeline's match JSON (DATA/events/<ev>/matches/<key>.json) or the site's m/<key>.json
 (both have identity.method and tracks[].team / team_conf).
@@ -33,6 +35,9 @@ STOP_MIN_S = 15.0        # standing still this long is worth telling a scout abo
 DEAD_MIN_S = 30.0        # and this long without a shot or an intake means the robot was not working
 DEAD_TBA_FRAC = 0.85     # "the alliance score dropped too": under 85% of what its three robots normally score
 SHOTS_SEEN_MIN = 0.10    # under a tenth of the official FUEL seen = the shot tracking did not work in that match
+LEN, WID = 16.541, 8.069                     # field, m
+START_S = 3.0                                # a robot first seen later than this into auto: where it started is unknown
+START_X, START_Y = 11.9, (2.7, 5.4)          # own end / the thirds, in metres seen from its own end (blue turned round)
 POST_LAG = 300           # looking back: a result without a post_result_time counts 5 min after its match
 VIDEO_LAG = 600          # and its video 10 min after the result
 
@@ -260,6 +265,28 @@ def robot_stops(match, k):
              "shots": during(sh, s["t0"], s["t0"] + s["s"]) if seen else None,
              "intakes": during(it, s["t0"], s["t0"] + s["s"]) if seen else None}
             for s in rel["stops"] if (s.get("s") or 0) >= STOP_MIN_S]
+
+
+def start_xy(match, k):
+    """[x, y] m where the robot on track k of a site m/<key>.json was first seen as auto started, from its own end (own wall at
+    x = LEN, its drivers' left = low y); None when the video didn't find it before START_S (the file fills such a gap backwards
+    with the place where it turned up).  Replay frame 0 is 0.5 s before the start."""
+    t = match["tracks"][k]
+    xy, obs, conf = t.get("xy") or [], t.get("obs"), t.get("conf")
+    if not isinstance(conf, list) or len(conf) != len(xy):
+        conf = [next((t[f] for f in ("team_conf", "id_conf") if t.get(f) is not None), 0)] * len(xy)
+    for i in range(min(len(xy), int((START_S + 0.5) * (match.get("hz") or 10)))):
+        if (not obs or obs[i]) and (conf[i] or 0) >= 0.5:
+            x, y = xy[i][0] / 100.0, xy[i][1] / 100.0
+            return [round(LEN - x, 2), round(WID - y, 2)] if t.get("alliance") == "blue" else [round(x, 2), round(y, 2)]
+    return None
+
+
+def start_spot(xy):
+    """start_xy() -> "left" | "centre" | "right", None = not seen in its own end (the video found it too late)"""
+    if not xy or xy[0] < START_X:
+        return None
+    return "left" if xy[1] < START_Y[0] else "right" if xy[1] > START_Y[1] else "centre"
 
 
 def is_dead(stops):

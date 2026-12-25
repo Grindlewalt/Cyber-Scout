@@ -32,7 +32,7 @@ SD_INFLATE = 1.9      # calibrated on 2026wasam: tuned so ~80 % of 2026wasam fin
 LEN, WID = 16.541, 8.069
 DEF_X, DEF_TRENCH_Y = 3.5, 0.75
 DS_DY = 2.0          # driver stations sit on the alliance wall centred on y=WID/2, 2.0 m apart (assumed layout)
-STATION_NAME = {1: "left trench", 2: "middle", 3: "right trench"}
+STATION_NAME = {1: "its drivers' left trench", 2: "middle", 3: "its drivers' right trench"}
 _TLC = {}            # (team, station, al, hist keys, partners, prior keys, version) -> timeline result
 _CACHE = {}          # path -> (mtime, size, extracted records)
 

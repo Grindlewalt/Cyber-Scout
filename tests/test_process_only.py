@@ -1,6 +1,7 @@
 """Process-only processors (live/worker.py --process-only): claim + track only, per-match state files instead of
 status.json, the main worker's side (delegation, reconcile from the match file, proxy backfill, wake-up on new
 match files), dynamic mode per source.  Pure file fixtures (no video, no network, no GPU)."""
+import glob
 import json
 import os
 import signal
@@ -210,7 +211,7 @@ def run_main(env, monkeypatch, act, n=4, fail=(), onnx=ONNX):
     for k, v in (("MODEL", str(model)), ("process_match", pm), ("build_site", lambda ev, t: None), ("WORKER_ID", "main"),
                  ("TBA", lambda key, d: SimpleNamespace(key=key, **{x: getattr(FakeTBA([tba(i) for i in range(1, n + 1)]), x)
                                                                     for x in ("matches", "event")})),
-                 ("_sleep", idle), ("status_beat", lambda r: None), ("PAUSED", [False, "env"]), ("_SYNCED", {})):
+                 ("_sleep", idle), ("status_beat", lambda r: None), ("PAUSED", [False, "env"]), ("_SYNCED", {}), ("_FAILED", {})):
         monkeypatch.setattr(W, k, v)
     monkeypatch.setattr(W.runlog, "start", lambda *a: None); monkeypatch.setattr(SRC, "job_loop", lambda *a, **k: None)
     monkeypatch.setattr(sys, "argv", ["worker.py"])
@@ -218,9 +219,11 @@ def run_main(env, monkeypatch, act, n=4, fail=(), onnx=ONNX):
     return [c[1][-3:] for c in calls]
 
 
+@pytest.mark.parametrize("fail", [(), ("qm1",)])
 @pytest.mark.parametrize("what", ["nothing", "this server", "everything", "track next", "processor"])
-def test_what_an_admin_does_during_a_match_counts_from_the_next_one(env, monkeypatch, what):
-    """The main worker with a backlog: it used to work its whole list down before it looked at a pause or the order again."""
+def test_what_an_admin_does_during_a_match_counts_from_the_next_one(env, monkeypatch, what, fail):
+    """The main worker with a backlog: it used to work its whole list down before it looked at a pause or the order again, and
+    after a failed match only at the pause.  A failed one waits for the others: no second try before they had their first."""
     conf = env["data"] / "config"
 
     def act():
@@ -229,13 +232,35 @@ def test_what_an_admin_does_during_a_match_counts_from_the_next_one(env, monkeyp
             (conf / "worker.json").write_text(json.dumps({"events": [EV], "tba_key": "k", "options": {"paused": True}}))
         if what == "track next": W.CL.put_first(str(env["data"]), EV, f"{EV}_qm4")
         if what == "processor": W.jsave(W._proc_file("gpu1-a"), dict(id="gpu1-a", at=time.time(), state="idle"))
-    assert run_main(env, monkeypatch, act) == {"nothing": ["qm1", "qm2", "qm3", "qm4"],
+    assert run_main(env, monkeypatch, act, fail=fail) == {"nothing": ["qm1", "qm2", "qm3", "qm4"],
                                                "track next": ["qm1", "qm4", "qm2", "qm3"]}.get(what, ["qm1"])
 
 
-def test_a_pause_counts_after_a_failed_match_too(env, monkeypatch):
-    pause = lambda: (env["data"] / "config" / "machines.json").write_text(json.dumps({"paused": ["server"]}))
-    assert run_main(env, monkeypatch, pause, fail=("qm1",)) == ["qm1"]
+def test_a_failed_match_gets_its_next_try_after_the_break(env, monkeypatch):
+    assert run_main(env, monkeypatch, lambda: None, fail=("qm1", "qm3")) == ["qm1", "qm2", "qm3", "qm4"]
+    assert W._FAILED == {}                                                   # nothing left to do: after the sleep it may run again
+    pm, again = W.process_match, []
+    monkeypatch.setattr(W, "process_match", lambda ev, m, *a, **k: again.append(m["key"][-3:]) or pm(ev, m, *a, **k))
+    with pytest.raises(Stop): W.main()
+    assert again == ["qm1", "qm3"]
+    # chosen by hand while another one runs: at once, also when it failed before
+    W._FAILED[(EV, f"{EV}_qm1")] = W._asked_mtime(EV)
+    W.CL.put_first(str(env["data"]), EV, f"{EV}_qm1")
+    assert W._FAILED[(EV, f"{EV}_qm1")] != W._asked_mtime(EV)
+
+
+def test_a_match_without_a_video_does_not_end_the_pass(env, monkeypatch):
+    """process_match says no at once for a match nobody uploaded yet: 40 of those are not 40 passes over the competition"""
+    passes, seen = [], []
+    monkeypatch.setattr(W, "event_cfg", lambda ev: passes.append(ev) or {"video_mode": "auto"})
+    monkeypatch.setattr(W, "live_input", lambda *a, **k: None)
+    (env["evd"] / "camera.json").write_text("{}")
+
+    def pm(ev, m, cfg, status, mc, live=None):
+        seen.append(m["key"][-3:]); status.setdefault(m["key"], {}).update(state="no_video"); return False
+    monkeypatch.setattr(W, "process_match", pm); monkeypatch.setattr(W, "build_site", lambda ev, t: None); monkeypatch.setattr(W, "_FAILED", {})
+    more = W.sync(EV, FakeTBA([tba(i) for i in (1, 2, 3)]), 1)
+    assert (seen, len(passes), more) == (["qm1", "qm2", "qm3"], 1, False)
 
 
 def test_a_damaged_detector_costs_no_match_its_tries(env, monkeypatch, capsys):
@@ -244,6 +269,9 @@ def test_a_damaged_detector_costs_no_match_its_tries(env, monkeypatch, capsys):
     assert run_main(env, monkeypatch, lambda: None, fail=("qm1", "qm2", "qm3", "qm4"), onnx=half) == []
     assert "robot.onnx is damaged or incomplete" in capsys.readouterr().out
     assert W.row_wait("pending", {}, tba(1), True, False, True, True, W.no_model() is None)[0] == "model"
+    ocr = next(iter(glob.glob(os.path.join(os.path.dirname(W.__file__), "models", "ocr", "*.onnx"))))
+    (env["data"] / "robot.onnx").write_bytes(open(ocr, "rb").read())           # a whole model that reads text
+    assert "this file doesn't find robots" in W.no_model()
     monkeypatch.setattr(W, "PROCESS_ONLY", False); monkeypatch.setattr(W, "WORKER_ID", "x")
     monkeypatch.setenv("WORKER_ID", "gpu0-a"); monkeypatch.setenv("ONCE", "1")
     old = signal.getsignal(signal.SIGTERM)

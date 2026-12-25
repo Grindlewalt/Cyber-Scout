@@ -42,7 +42,6 @@ FINAL = 14                 # the final's place after the 13 double-elimination s
 SNAP_STEP = 1800
 CLIMB_MATTERS = 0.05       # climb lever shown only when >= 5% of robot-matches at the event end on the tower
 DISAGREE_RATING = 15.0     # ratings table: blend vs EPA chip when |diff| >= max(15 pts, 1.5 sd)
-GENERIC_RETAINED = 0.75    # shot rate kept while defended when there is no event data at all (a priori)
 # reference backtest of the dashboard model (python -m live.strategy.backtest, 2026wasam, 58 quals, prior-only)
 BACKTEST_REF = {"event": "2026wasam", "n": 58,
                 "brier": {"sim_full": 0.1181, "sim_full_no_prior": 0.1587, "epa_pre": 0.1474, "epa": 0.189,
@@ -370,7 +369,7 @@ def next_match_plan(E_v, M, m, team, S, seed=0, X=None, cov=None, epa_wp=None, a
             ret, kind, basis = MD.retention_for(t, X)
             basis = ("measured: " + basis) if kind == "measured" else basis
         else:
-            ret, basis = GENERIC_RETAINED, "assumption: defended robots keep ~75% of their shot rate"
+            ret, basis = MD.RETAINED, MD.RULE_OF_THUMB
         r = robots[t]
         act = sum(r["expected_fuel"]["by_period"][s] for s in SHIFTS)
         gain = act * max(0.0, 1.0 - min(ret, 1.0)) * MD.ENGAGE

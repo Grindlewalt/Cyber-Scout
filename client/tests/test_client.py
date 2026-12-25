@@ -160,6 +160,7 @@ class TestSync(Base):
             self.assertEqual(self.local(p), b, p)
         ev = [e for e in s["events"] if e["key"] == EV][0]
         self.assertEqual(ev["files"], len(self.files))
+        self.assertEqual(ev["own"], sum(p.startswith(f"api/{EV}/") for p in self.files))
         self.assertIsNotNone(s["last_sync"])
         # served to the page from the mirror
         code, d = self.c.req("GET", f"/api/{EV}/event.json")
@@ -379,6 +380,58 @@ class TestOutbox(Base):
         self.assertGreaterEqual(len(sent), 3)                  # one resend
         self.assertEqual(keys[0], keys[1])
         self.assertEqual(self.status()["outbox"], 0)
+
+    def test_a_waiting_note_can_be_changed_or_deleted(self):
+        self.login()
+        self.settle()
+        self.fs.state.down = True
+        self.app.engine.set_online(False, "test")
+        ids = [self.post_note(t)[1]["id"] for t in ("team 4911 is fast", "wrong", "stays")]
+        amend = lambda i, t: self.c.req("PATCH", f"/client/v1/outbox/{i}", {"text": t})[0]
+        self.assertEqual([amend(ids[0], "team 4912 is fast"), amend(ids[1], None), amend(ids[0], "  "), amend(999, "x")], [200, 200, 422, 404])
+        self.assertEqual([i["body"]["text"] for i in self.c.req("GET", "/client/v1/outbox")[1]], ["team 4912 is fast", "stays"])
+        self.fs.state.down = False
+        self.c.req("POST", "/client/v1/sync", {})
+        self.wait(lambda: self.app.db.pending() == 0 and self.app.engine.online, "flush")
+        self.assertEqual([n["text"] for n in self.fs.state.notes], ["team 4912 is fast", "stays"])
+        self.assertEqual(amend(ids[2], "too late"), 404)                          # sent: the page changes the server's note then
+
+    def test_a_note_the_server_may_have_is_changed_behind_it(self):
+        """It went out and the answer got lost: changed or deleted here, it is neither doubled nor left as it was."""
+        self.login()
+        self.settle()
+        db, e = self.app.db, self.app.engine
+        for text, then, want in (("one", "one, really", ["one, really"]), ("two", None, ["one, really"])):
+            self.fs.state.down = True
+            e.set_online(False, "test")
+            oid = self.post_note(text)[1]["id"]
+            self.fs.state.down = False
+            self.assertEqual(e._send(db.claim(oid), self.app.session.credentials()).status, 201)       # applied; its answer never came
+            self.fs.state.down = True
+            self.assertEqual(self.c.req("PATCH", f"/client/v1/outbox/{oid}", {"text": "while it is sent"})[0], 200)
+            db.set_state(oid, "queued", error="no answer")
+            self.assertEqual(self.c.req("PATCH", f"/client/v1/outbox/{oid}", {"text": then})[0], 200)
+            self.assertEqual(self.c.req("GET", "/client/v1/outbox")[1][0]["then"], {"text": then})
+            self.fs.state.down = False
+            self.c.req("POST", "/client/v1/sync", {})
+            self.wait(lambda: db.pending() == 0 and e.online, "flush", timeout=60)
+            self.assertEqual([n["text"] for n in self.fs.state.notes], want)
+        self.assertEqual(self.fs.state.applied, 2)
+
+    def test_a_refused_note_keeps_what_was_written_last(self):
+        self.login()
+        self.settle()
+        self.fs.state.down = True
+        self.app.engine.set_online(False, "test")
+        db, who = self.app.db, self.app.session.who
+        a, b = (db.enqueue("POST", f"/app/v1/events/{EV}/notes", "application/json", b'{"text": "<b>", "team": "frc1"}', self.fs.url, who)["id"] for _ in range(2))
+        for i in (a, b):
+            db.claim(i)
+        self.assertTrue(db.amend(a, who["id"], "<i>") and db.amend(b, who["id"], None))
+        self.assertFalse(db.amend(a, 77, "not theirs"))
+        for i in (a, b):
+            db.refused(i, 422, b"{}", "must be plain text")
+        self.assertEqual([(i["id"], i["state"], i["body"], i["then"]) for i in db.items()], [(a, "failed", {"text": "<i>", "team": "frc1"}, None)])
 
     def test_write_while_offline_survives_restart(self):
         self.login()
@@ -1059,6 +1112,22 @@ class TestServerAddresses(Base):
             self.assertEqual(mg(ts, [L], [L], [L, S]), {"alt_servers": [S], "learned_servers": [S]})   # (learned before: goes)
             self.assertEqual(mg(ts, [], [], ["http://100.64.0.9:7560"])["alt_servers"], ["http://100.64.0.9:7560"])
         self.assertEqual(mg("http://100.128.0.1:7560", [], [], [L])["alt_servers"], [L])              # (not Tailscale's)
+
+    def test_a_short_name_may_be_tailscales(self):
+        import socket
+        from unittest import mock
+        from csclient.sync import merge_addresses as mg
+        S, L, N = "https://scout.example.org", "http://192.168.1.20:7560", "http://box:7560"
+        at = lambda *ips: mock.patch("socket.getaddrinfo", lambda h, p, *a, **k: [(2, 1, 6, "", (ip, 0)) for ip in ips])
+        for ips in (["100.101.102.103"], ["fd7a:115c:a1e0::1"], ["192.168.1.20", "100.101.102.103"]):
+            with at(*ips):
+                self.assertIsNone(mg(N, [], [], [L]), ips)
+                self.assertEqual(mg(N, [L], [L], [L, S]), {"alt_servers": [S], "learned_servers": [S]})
+        with at("192.168.1.20"):
+            self.assertEqual(mg(N, [], [], [L])["alt_servers"], [L])
+        with mock.patch("socket.getaddrinfo", side_effect=socket.gaierror("unknown name")):           # away from that network
+            self.assertEqual(mg(N, [], [], [L, S])["alt_servers"], [S])
+            self.assertIsNone(mg(N, [L, S], [L, S], [L, S]))                                          # what it knows stays
 
 
 class TestStoredSettings(unittest.TestCase):

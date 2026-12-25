@@ -460,10 +460,13 @@ def test_who_came_by_link_can_choose_a_password(team, app):
     admin = team["admin"]
     uid = admin.post("/users", {"username": "maya", "display_name": "Maya", "role": "scout", "password": "7d7n-72an-s378-rf"}).json()["id"]
     key = lambda: admin.post(f"/users/{uid}/connect-key", {}).json()["key"]
+    seen = lambda: next(u for u in admin.get("/users").json() if u["id"] == uid)["first_password_at"]
     phone, tablet = new_client(app), new_client(app)
     for c in (phone, tablet):
         c.get("/session")
         assert c.post("/auth/key-login", {"key": key()}).json()["user"]["password_set"] is False
+    spare = tablet.post("/auth/device-key", {}).json()["key"]
+    assert seen() is None
     assert phone.get("/session").json()["user"]["password_set"] is False
     assert phone.post("/auth/password", {"new_password": "abc"}).status_code == 422            # the rules stay
     assert phone.post("/auth/password", {"new_password": "robots like fuel"}, csrf=False).status_code == 403
@@ -472,15 +475,21 @@ def test_who_came_by_link_can_choose_a_password(team, app):
     assert tablet.get("/session").json()["user"] is None                                       # the other devices are out
     e = admin.get("/audit?limit=5&action=auth.password").json()["entries"][0]
     assert e["user"]["username"] == "maya" and e["after"] == {"has_password": True, "first": True}
+    assert e["id"] in [x["id"] for x in admin.get("/audit?changes=true").json()["entries"]]
+    assert seen() == e["at"], "admins see it: a device somebody else holds could have done it"
+    tablet.get("/session")
+    assert tablet.post("/auth/key-login", {"key": spare}).status_code == 401                    # nor back in with what they made
     # from now on it takes the current one
     assert phone.post("/auth/password", {"new_password": "something else"}).status_code == 403
     assert phone.post("/auth/password", {"current_password": "robots like fuel", "new_password": "something else"}).status_code == 204
     assert tablet.login("maya", "something else").json()["user"]["password_set"] is True
+    assert seen() == e["at"], "changing it again doesn't hide it"
     # the admin sets a new one: whoever signs in by link again doesn't know it, whoever types it does
     assert admin.patch(f"/users/{uid}", {"password": "from the admin"}).status_code == 200
     phone.get("/session")
     assert phone.post("/auth/key-login", {"key": key()}).json()["user"]["password_set"] is False
     assert tablet.login("maya", "from the admin").json()["user"]["password_set"] is True
+    assert seen() is None
     assert phone.post("/auth/password", {"new_password": "something new"}).status_code == 403
 
 

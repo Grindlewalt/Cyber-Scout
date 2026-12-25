@@ -3,12 +3,14 @@ extra facts on a match plan.  Synthetic data only."""
 import copy
 import json
 import os
+import re
 import sys
 from types import SimpleNamespace
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
 
 from live import coverage as COV  # noqa: E402
 from live import scouting as SC  # noqa: E402
@@ -226,9 +228,28 @@ def test_periods_and_fouls_add_up_to_the_score():
 def test_start_side_is_from_our_seat():
     recs = [{"start": (13.0, 1.5), "station": 1} for _ in range(3)] + [{"start": (13.0, 7.0), "station": 2}]
     ours, theirs = MD.start_side(recs, 1, True), MD.start_side(recs, 1, False)
-    assert (ours["text"], ours["n"], ours["of"]) == ("left side", 3, 3)
-    assert theirs["text"] == "our right side"                # they face us
-    assert MD.start_side([], 1, True) == {"text": "no starts seen yet", "n": 0, "of": 0}
+    assert ours == {"text": "our left", "n": 3, "of": 4, "left": 3, "centre": 0, "right": 1,
+                    "station": {"no": 1, "of": 3, "left": 3, "centre": 0, "right": 0}}
+    assert (theirs["text"], theirs["left"], theirs["right"], theirs["station"]["right"]) == ("our right", 1, 3, 3)      # they face us
+    assert MD.start_side([], 1, True) == {"text": "no starts seen yet", "n": 0, "of": 0, "left": 0, "centre": 0, "right": 0, "station": None}
+
+
+def test_a_start_in_the_middle_is_neither_left_nor_right():
+    at = lambda *ys: [{"start": (13.0, y), "station": i % 3 + 1} for i, y in enumerate(ys)]
+    assert MD.start_side(at(4.05, 4.04, 4.15, 4.02), 1, True)["text"] == "centre"                     # 1 cm beyond the centre line made it "right"
+    m = MD.start_side(at(1, 7, 4, 1, 7, 4), 3, True)                                               # one of each from every station: no side
+    assert (m["text"], m["n"], m["of"], m["left"], m["centre"], m["right"]) == ("no usual spot", 2, 6, 2, 2, 2)
+    assert MD.start_side(at(1, 1, 7) + [{"start": (9.0, 7.5), "station": 1}, {"start": None, "station": 2}], 1, True)["of"] == 3     # already driving / not seen
+
+
+def test_starts_count_like_the_team_page():
+    """the limits are the team page's own (web/quant.js); a robot the video found only later is no start, wherever the file puts it"""
+    js = re.search(r"startSpot = .*", open(os.path.join(ROOT, "web", "quant.js")).read())
+    if js:
+        assert [float(x) / 100 for x in re.findall(r"[<>] (\d+)", js[0])[:3]] == [COV.START_X, *COV.START_Y]
+    t = lambda al, x, y, seen: {"alliance": al, "xy": [[x, y]] * 100, "obs": [0] * seen + [1] * (100 - seen), "conf": [.9] * 100}
+    m = {"hz": 10, "t_start": 14.2, "tracks": [t("red", 1300, 100, 0), t("blue", 354, 100, 20), t("red", 1300, 405, 0), t("red", 1300, 100, 40), t("red", 1100, 100, 0)]}
+    assert [COV.start_spot(COV.start_xy(m, k)) for k in range(5)] == ["left", "right", "centre", None, None]
 
 
 def test_hub_off_job_needs_matches_the_video_saw():
@@ -320,7 +341,7 @@ def test_advice_says_it_in_plain_words_with_its_evidence():
                  "Starts most volleys from a stop (24% of 26 were on the move).",
                  "Contact (pushing) cut its scoring to 43% of usual (4 times, 1 of them clearly; more than chance).",
                  "Shadow (following it closely) did not slow it (96% of its usual scoring, 3 times).",
-                 "Most effective spot: hub left (44% of its usual scoring, once)."]
+                 "Most effective spot: hub, on the driver's left (44% of its usual scoring, once)."]
     say = lambda **kw: SC._advice("frc1", [1], by(**kw), {}, on, B, {})[1]
     assert say(pin=p(1, 1, 0, .2)) == "Pin (holding it in place) cut its scoring to 20% of usual (once; a hint, no proof)."
     assert say(zone_denial=p(2, 0, 0, .6)).endswith("to 60% of usual (2 times; could be chance).")

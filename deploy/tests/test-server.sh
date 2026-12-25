@@ -234,6 +234,10 @@ done
 out="$("$BASH_BIN" "$old/app/deploy/install.sh" --yes --dir "$old" --restore "$TMP/half.tar.gz" 2>&1)" && fail "restored half a file" || expect "install.sh --restore with half a file" "$(cat "$FAKE/log")" "!compose"
 out="$("$BASH_BIN" "$CS" --yes restore "$TMP/half.tar.gz" 2>&1)" && fail "cyber-scout restored half a file" || expect "cyber-scout restore with half a file" "$out" "only part of it was copied"
 is "and changed nothing" "$(name "$old/data/app.db")" later
+python3 -c "import sys; b = bytearray(open(sys.argv[1], 'rb').read()); b[len(b) * 35 // 100] ^= 0x55; open(sys.argv[2], 'wb').write(b)" "$bk2" "$TMP/bad.tar.gz"      # one byte (a Mac's tar unpacks it)
+: > "$FAKE/log"; out="$("$BASH_BIN" "$CS" --yes restore "$TMP/bad.tar.gz" 2>&1)" && fail "restored a damaged backup" || expect "a damaged backup" "$out" "or it is damaged" "Nothing was changed"
+out="$("$BASH_BIN" "$old/app/deploy/install.sh" --yes --dir "$old" --restore "$TMP/bad.tar.gz" 2>&1)" && fail "install.sh restored a damaged backup" || expect "install.sh with a damaged backup" "$out" "or it is damaged"
+expect "stopped nothing" "$(cat "$FAKE/log")" "!compose (stop|up)"; is "and replaced nothing" "$(name "$old/data/app.db")" later
 
 # video that comes and goes while it is copied (the recorder makes and deletes segments all the time)
 m="$(sed -n 's/^MEDIA_DIR="\{0,1\}\([^" ]*\).*/\1/p' "$old/.env")"          # (the move that got Ctrl+C above may have finished)
@@ -247,6 +251,19 @@ out="$("$BASH_BIN" "$CS" --yes move-media "$srv/nas/while" 2>&1)" || { fail "mov
 is "with the newest recording" "$(cat "$srv/nas/while/live/2.ts")" b
 is "the new folder is in .env" "$(sed -n 's/^MEDIA_DIR=//p' "$old/.env" | tail -n 1)" "$srv/nas/while"
 rm "$FAKE/bin/rsync"
+
+# without rsync: a file written over in the same length after the first copy (the recorder's state files) is copied again
+mkdir "$TMP/norsync"; for f in /bin/* /usr/bin/* /usr/local/bin/* /opt/homebrew/bin/*; do p="$TMP/norsync/${f##*/}"; [ ! -x "$f" ] || [ "${f##*/}" = rsync ] || [ -e "$p" ] || ln -s "$f" "$p" 2>/dev/null || true; done
+echo n1 > "$srv/nas/while/live/state.json"; touch -t 202001010000 "$srv/nas/while/live/state.json"; mv "$FAKE/bin/docker" "$FAKE/docker.real"; export MED="$srv/nas/while"
+stub docker <<'E'
+#!/usr/bin/env bash
+case "$*" in "compose stop"*) echo n2 > "$MED/live/state.json";; esac
+exec "$FAKE/docker.real" "$@"
+E
+out="$(PATH="$FAKE/bin:$TMP/norsync" "$BASH_BIN" "$CS" --yes move-media "$srv/nas/tar" 2>&1)" || { fail "move-media without rsync: exit $?"; echo "$out"; }
+is "without rsync too: what changed while it was copied" "$(cat "$srv/nas/tar/live/state.json" "$srv/nas/tar/live/2.ts" | tr '\n' ' ')" "n2 b "
+[ ! -e "$srv/nas/tar/.cyber-scout-moving" ] && pass "and nothing of its own stays there" || fail "move-media left its list"
+mv "$FAKE/docker.real" "$FAKE/bin/docker"
 
 mkdir -p "$TMP/site/none"; printf 'SOURCE=git\nREPO=https://github.com/example/none.git\n' > "$old/install.conf"
 out="$("$BASH_BIN" "$CS" clients 2>&1)" || true

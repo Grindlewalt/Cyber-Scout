@@ -218,6 +218,19 @@ def container(service, t_now=None):
     return next((c for c in st["services"] if c["service"] == service), None)
 
 
+# pages show it to be copied into a terminal on the server, and the worker (which works on other people's videos) can write this file:
+# the linked name or the program's own path, and nothing under data/, where the worker could put a program of its own
+_CMD_RE = re.compile(r"cyber-scout[A-Za-z0-9._-]{0,60}|bash (?:(/[\w@%+=:,./-]+)|'(/[\w@%+=:,./() -]+)')")
+
+
+def _command(v):
+    m = _CMD_RE.fullmatch(v) if isinstance(v, str) and len(v) <= 300 else None
+    if not m:
+        return None
+    path = m[1] or m[2]
+    return v if not path or path.endswith("/app/deploy/cyber-scout") and "/data/" not in path[1:] and ".." not in path.split("/") else None
+
+
 def parse_status(raw, t_now=None):
     """The updater's status file -> the API's view. Unknown fields dropped, types checked, sizes capped."""
     t_now = t_now or time.time()
@@ -235,7 +248,7 @@ def parse_status(raw, t_now=None):
         "installed": hb is not None and t_now - hb < HEARTBEAT_STALE,
         "heartbeat": hb,
         "updater_version": _s(raw.get("updater_version"), 20),
-        "command": _s(raw.get("command"), 300),            # what to type for `cyber-scout` on this server (it may not be linked)
+        "command": _command(raw.get("command")),           # what to type for `cyber-scout` on this server (it may not be linked)
         "state": st,
         "action": raw.get("action") if raw.get("action") in ACTIONS else None,
         "branch": _s(raw.get("branch"), 100),

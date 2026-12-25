@@ -78,9 +78,9 @@ exist only there and need the Client's own cookie:
 
 | `/client/v1/` | |
 |---|---|
-| `status`, `config`, `test`, `sync` | state and settings, try an address, sync now. In `status`: `outbox` waiting changes of the person signed in, `outbox_others` of other people (`[{name, n}]`), `outbox_held` for another server (`[{server, n}]`) |
+| `status`, `config`, `test`, `sync` | state and settings, try an address, sync now. In `status`: `outbox` waiting changes of the person signed in, `outbox_others` of other people (`[{name, n}]`), `outbox_held` for another server (`[{server, n}]`), and per event `own`, the files of that competition only |
 | `login`, `login-key`, `logout` | sign the Client in or out |
-| `outbox`, `outbox/<id>` | waiting changes; DELETE drops one |
+| `outbox`, `outbox/<id>` | waiting changes; DELETE drops one, PATCH `{text}` changes a note that still waits (`null` deletes it) |
 | `events/<ev>` | DELETE removes the copy of an event that is no longer synced |
 | `processing`, and `/start`, `/leave`, `/setup`, `/bench`, `/netcheck`, `/gpu` | helping |
 | `quit`, `uninstall` | stop or remove the Client |
@@ -128,6 +128,8 @@ the change waits. Everything else needs the server.
 * **Written down first, then sent**, under one key through every try, so nothing happens twice. Once it went out it is never
   edited. Two tabs and the worker never take the same change. Where the browser allows it, the outbox is also sent with the app
   closed (Background Sync).
+* **Robot corrections merge per robot.** An entry says in `base` which corrections the page had on screen, and only the robots that
+  differ from it change. An entry without `base` (an older page or Client) never takes one back by leaving it out.
 * **It belongs to the person who made it.** It goes out only while they are signed in, with the token of their own session.
   Somebody else on the same device sees "1 change by X waits on this computer" and is not held up by it. With nobody signed in
   nothing can be changed.

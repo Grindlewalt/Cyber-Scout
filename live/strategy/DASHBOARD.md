@@ -63,7 +63,7 @@ Our team is the one in Admin → Settings, else `DASH_TEAM`.
   "model": {"backtest_asof": {"n", "through", "asof", "min_n", "what", "n_with_video",     // how good we were at this event
                               "brier": {"blend", "no_video", "epa", "coin"}, "accuracy": {"blend", "epa"},
                               "blend_minus_epa": {"mean", "ci90"}, "video_increment": {"mean", "ci90"},
-                              "auto_bias_recent": {"mean", "n_alliances", "from", "to"},
+                              "auto_bias_recent": null | {"mean", "n_alliances", "from", "to"},   // null before 5 quals: no trend yet
                               "rp": null | {bonus: {"n", "said", "got", "off"}, "text"}},  // alliances, sum of our odds, how many earned it
             "bonus_need": NEED,                                                            // also in rankings.json
             "backtest",                                                                    // an old fixed reference, not shown
@@ -93,11 +93,13 @@ level, or what the results so far allow) until posted quals settle it (`"results
     "lever": null | {"bonus", "need", "need_basis", "needed", "unit", "expected", "lo", "hi", "p", "text"},      // needed = need
     "win_prob", "win_prob_epa", "models_disagree",
     "auto": {"p_win_auto", "our_expected", "their_expected", "if_won" | "if_lost": {"our_active", "defend_in", "win_prob"},
-             "history": {team: [{"match", "alliance_auto"}]}, "history_alliance_avg": {"us", "them"}, "recent_bias", "caution"?, "text"},
+             "history": {team: [{"match", "alliance_auto"}]}, "history_alliance_avg": {"us", "them"},
+             "recent_bias": null | AUTO_BIAS, "caution"?, "text"},                             // = model.backtest_asof.auto_bias_recent
     "defend": null | {"target", "defender", "when", "when_alt", "where": {"zone_ours", "share", "field": [u, v]} | null,
                       "denied_fuel", "basis", "coverage", "strength": "order" | "option" | "skip", "skip_note"?, "goal_note"?, "alt"?, "text"},
     "defenders": {"teams": [{"team", "n_video", "n_defended", "matches", "avg_defense_s", "tier", "label"}], "likely",
-                  "effect": null | {"retained", "lo", "hi", "significant", "placebo", "n", "source": "library" | "video", "text"},
+                  // measured: defense was seen on video at this event (significant: and it is more than chance); false: our rule of thumb, no lo / hi / n
+                  "effect": {"retained", "measured", "lo", "hi", "significant", "placebo", "n", "source": "library" | "video" | "rule of thumb", "text"},
                   "if_defended"?: {"defender", "target", "fuel_lost", "win_prob", "drop", "basis"}, "ignores"?, "text"},
     "rp": {"us", "them", "shown", "hidden", "hidden_why", "need": NEED},
     "fouls": {"teams": [{"team", "side", "avg_given", "n"}], "event_avg", "flag", "text", "note"}},
@@ -113,7 +115,12 @@ level, or what the results so far allow) until posted quals settle it (`"results
     "key_factors": [{"kind", "weight", "text", "team"?, "alliance"?}]},
 
   "watch": [{"team", "fuel", "share", "periods", "where", "basis", "text"}],                            // opponents, most dangerous first
-  "robots": {team: {"fuel", "fuel_sd", "zone", "start": {"text", "n", "of", "at"}, "hub_off": {"text", "n", "unclear"}, "stops"}} }
+  "robots": {team: {"fuel", "fuel_sd", "zone", "start": START, "hub_off": {"text", "n", "unclear"}, "stops"}} }
+// START = {"text": "our left|centre|our right|no usual spot|no starts seen yet", "n": matches at that spot, "of": starts the video saw,
+//          "left", "centre", "right", "station": null | {"no": 1..3, "left", "centre", "right", "of"}}
+// Every side as seen from OUR driver station, the opponents' too. station: only the starts from this match's driver station. A start counts
+// when the video saw the robot in its own end within 3 s of the start (live/coverage.py start_xy, start_spot); t/<team>.json "starts" lists
+// the same ones per match, from the team's own seat: [{"match", "short", "spot": "left|centre|right"}].
 ```
 
 - `when` holds the opponent's most likely active shifts (`shift1` to `shift4`), which are ours to defend in.

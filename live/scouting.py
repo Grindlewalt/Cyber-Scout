@@ -1227,7 +1227,8 @@ HOW_SAID = {"pin": "Pin (holding it in place)", "contact": "Contact (pushing)", 
 
 
 def _advice(team, lst, bm, bz, bs, B, sp):
-    """Short 'how to defend X' sentences in plain words; every claim says how often it was seen."""
+    """Short 'how to defend X' sentences in plain words; every claim says how often it was seen.  A side is always "on the
+    driver's left / right", X's own driver: the pages (web/quant.js whoseSide) turn exactly these words into the reader's side."""
     out = []
     times = lambda n: "once" if n == 1 else f"{n} times"
     if B.pts_rate is not None:
@@ -1262,7 +1263,8 @@ def _advice(team, lst, bm, bz, bs, B, sp):
         out.append("All the defense it faced came while its own hub was off, so no points were at stake.")
     zz = sorted([(k, p) for k, p in bz.items() if p["ratio"] is not None and p["tested"] >= 1], key=lambda x: x[1]["ratio"])
     if zz and zz[0][1]["ratio"] < 0.7:
-        out.append(f"Most effective spot: {zz[0][0]} ({zz[0][1]['ratio'] * 100:.0f}% of its usual scoring, {times(zz[0][1]['tested'])}).")
+        place, _, side = zz[0][0].rpartition(" ")
+        out.append(f"Most effective spot: {place}, on the driver's {side} ({zz[0][1]['ratio'] * 100:.0f}% of its usual scoring, {times(zz[0][1]['tested'])}).")
     if not good and tested:
         out.append("No way of defending it has clearly cut its scoring yet (too few tries to say).")
     return out
@@ -1705,12 +1707,13 @@ def build_truth(api_ev, ev, matches, specs, teams_meta, data_root=None, log=prin
             # video vs model: positive evidence only (critics: every "video says worse" call was attribution loss)
             ep = (rat.get(tk) or {}).get("epa") or {}
             if ep.get("total") is not None and raw_pm is not None:      # vs the TBA-only EPA (the blend already has this video)
-                mfuel = (ep.get("auto") or 0) + (ep.get("teleop") or 0)
-                if nf >= 2 and raw_pm >= 25 and raw_pm >= VH_MULT * mfuel + VH_ADD:
-                    row["flags"].append({"k": "video_higher", "text": f"The video credited it {raw_pm:.0f} FUEL a match, EPA says {mfuel:.0f} "
+                mfuel = max(0.0, (ep.get("auto") or 0) + (ep.get("teleop") or 0))
+                shown = int(r_(shr, 1) + 0.5)                       # the number every page shows as its FUEL a match (made_pm.v)
+                if nf >= 2 and raw_pm >= 25 and raw_pm >= VH_MULT * mfuel + VH_ADD and shown > mfuel:
+                    row["flags"].append({"k": "video_higher", "text": f"The video credited it {shown} FUEL a match, EPA says {mfuel:.0f} "
                                          f"({nf} matches where the video agrees with the official count)"})
-                elif nf >= COV.SHOW_N and not over and raw_pm <= 0.6 * mfuel - 10:
-                    row["flags"].append({"k": "video_lower", "text": f"The video credited it {raw_pm:.0f} FUEL a match, EPA says {mfuel:.0f} "
+                elif nf >= COV.SHOW_N and not over and raw_pm <= 0.6 * mfuel - 10 and shown < mfuel:
+                    row["flags"].append({"k": "video_lower", "text": f"The video credited it {shown} FUEL a match, EPA says {mfuel:.0f} "
                                          f"({nf} matches). Look at the replays: a low count is usually shots the video couldn't credit"})
             if n and not nf:
                 k_ = floor["n"] if floor else n

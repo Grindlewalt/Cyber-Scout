@@ -301,8 +301,8 @@ def _detector_check(C):
     if why is None:
         C.add("detector", "Robot detector", "ok", "The file is on the server.")
     else:
-        C.add("detector", "Robot detector", "bad", ("The file that finds the robots in the video (robot.onnx) isn't on the server" if why == "missing" else
-              "The file that finds the robots in the video (robot.onnx) is damaged or incomplete") + ", so no match can be tracked. Upload the one "
+        say = {"missing": " isn't on the server", "other": " is another kind of model that doesn't find robots"}
+        C.add("detector", "Robot detector", "bad", "The file that finds the robots in the video (robot.onnx)" + say.get(why, " is damaged or incomplete") + ", so no match can be tracked. Upload the one "
               "from another Cyber-Scout server (there it is data/models/robot.onnx). No restart needed.",
               todo="put the robot detector file on the server", upload="detector")
 

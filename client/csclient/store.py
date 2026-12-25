@@ -16,6 +16,7 @@ from .util import disk_full, ensure_dir, read_json, write_json
 log = logging.getLogger("cyberscout.store")
 MEDIA_MODES = ("none", "proxy", "full")
 PICKLIST_RE = re.compile(r"^/app/v1/events/[^/?#]+/picklists/[^/?#]+$")
+NOTES_RE = re.compile(r"^/app/v1/events/[^/?#]+/notes$")
 
 
 def _json_obj(b):
@@ -336,6 +337,9 @@ class LocalDB:
         if "uid" not in [r[1] for r in self.db.execute("PRAGMA table_info(outbox)")]:      # an older Client's file
             self.db.execute("ALTER TABLE outbox ADD COLUMN uid INTEGER")
             self.db.execute("ALTER TABLE outbox ADD COLUMN uname TEXT")
+        if "follow" not in [r[1] for r in self.db.execute("PRAGMA table_info(outbox)")]:
+            # {text} or {text: null}: a note was changed or deleted here while the server may have had it already: see amend()
+            self.db.execute("ALTER TABLE outbox ADD COLUMN follow TEXT")
         self.cache_from = 0.0
         # a crash while sending: the request may or may not have reached the server -> resend with the same key
         self.db.execute("UPDATE outbox SET state='queued' WHERE state='sending'")
@@ -409,6 +413,11 @@ class LocalDB:
         with self.lock:
             self.set_state(row["id"], "sent", status=status, response=response)
             sent, got = _json_obj(row["body"]), _json_obj(response)
+            then = _json_obj((self.get(row["id"]) or {"follow": None})["follow"])
+            if then and got and isinstance(got.get("id"), int):
+                gone = then.get("text") is None
+                self.enqueue("DELETE" if gone else "PATCH", f"/app/v1/notes/{got['id']}", None if gone else "application/json",
+                             b"" if gone else json.dumps(then).encode(), row["server"], {"id": row["uid"], "display_name": row["uname"]})
             if row["method"] != "PUT" or not PICKLIST_RE.match(row["path"]) or sent is None or got is None:
                 return 0
             for r in self.db.execute("SELECT * FROM outbox WHERE state='queued' AND method='PUT' AND path=? AND id>? "
@@ -429,6 +438,35 @@ class LocalDB:
             self.db.execute("UPDATE outbox SET state=?, status=COALESCE(?,status), response=COALESCE(?,response), "
                             "error=?, updated=?, attempts=attempts+? WHERE id=?",
                             (state, status, response, error, time.time(), 1 if bump else 0, oid))
+
+    def amend(self, oid, uid, text) -> bool:
+        """A note `uid` wrote that still waits gets another text, or (None) goes.  If the server may have it already, the change to it
+        is sent behind it, once its number is known.  False: it isn't here any more, it was sent."""
+        with self.lock:
+            r = self.get(oid)
+            if r is None or r["state"] not in ("queued", "sending") or r["uid"] != uid or r["method"] != "POST" or not NOTES_RE.match(r["path"]):
+                return False
+            b = _json_obj(r["body"]) or {}
+            if r["attempts"]:
+                then = None if text == b.get("text") else json.dumps({"text": text}).encode()
+                self.db.execute("UPDATE outbox SET follow=?, updated=? WHERE id=?", (then, time.time(), oid))
+            elif text is None:
+                self.db.execute("DELETE FROM outbox WHERE id=?", (oid,))
+            else:
+                self.db.execute("UPDATE outbox SET body=?, updated=? WHERE id=?", (json.dumps({**b, "text": text}).encode(), time.time(), oid))
+            return True
+
+    def refused(self, oid, status, response, error):
+        """The server said no: it is kept as it was last written, or gone if it was deleted meanwhile."""
+        with self.lock:
+            r = self.get(oid)
+            then = _json_obj(r["follow"]) if r is not None else None
+            if then and then.get("text") is None:
+                self.db.execute("DELETE FROM outbox WHERE id=?", (oid,))
+                return
+            if then:
+                self.db.execute("UPDATE outbox SET body=?, follow=NULL WHERE id=?", (json.dumps({**(_json_obj(r["body"]) or {}), **then}).encode(), oid))
+            self.set_state(oid, "failed", status=status, response=response, error=error)
 
     def get(self, oid):
         with self.lock:
@@ -485,7 +523,7 @@ class LocalDB:
                     body = json.loads(bytes(r["body"]).decode("utf-8"))
                 except (ValueError, UnicodeDecodeError):
                     body = None
-            out.append({"id": r["id"], "key": r["key"], "method": r["method"], "path": r["path"],
+            out.append({"id": r["id"], "key": r["key"], "then": _json_obj(r["follow"]), "method": r["method"], "path": r["path"],
                         "created": r["created"], "updated": r["updated"], "state": r["state"],
                         "attempts": r["attempts"], "status": r["status"], "error": r["error"],
                         "body": body, "response": resp, "server": r["server"]})
@@ -537,7 +575,9 @@ class EventState:
                                "media": self.media, "server": self.server, "name": self.name})
 
     def summary(self) -> dict:
+        # own: without the lists every competition shares, so 0 = the server hasn't built this one yet
         return {"key": self.ev, "name": self.name, "synced_at": self.synced_at, "files": len(self.files),
+                "own": sum(p.startswith(f"api/{self.ev}/") for p in self.files),
                 "bytes": sum(v[1] for v in self.files.values()),
                 "media_bytes": sum(v[1] for v in self.media.values())}
 

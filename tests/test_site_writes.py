@@ -53,3 +53,43 @@ def test_two_builds_of_the_same_matches_write_once(tmp_path, monkeypatch):
     assert {"defense.json", "defense_clips.json", "scout.json", "index.json", "frc1.json"} <= {p.name for p in old}
     SC.build(str(api), "2026x", log=lambda *a: None)
     assert [p.name for p in old if p.stat().st_mtime_ns != 1] == []
+
+
+def test_the_careful_line_says_the_number_the_page_shows(tmp_path, monkeypatch):
+    """The warning about a team's FUEL named the plain mean, the page beside it the value drawn toward the event's mean: 68 and 66."""
+    monkeypatch.setattr(SC.COV, "is_v2", lambda d: True)
+    made = {"frc1": 60, "frc2": 20}
+    monkeypatch.setattr(SC.COV, "reconcile", lambda d: {al: dict(teams={t: made[t] for t in d[al]["teams"]}, scale=1.0, lower_bound=False, over=False, gate="ok",
+                                                                unattributed=0, tba=100, ratio=1.0, traced=100) for al in ("red", "blue")})
+    api = tmp_path / "site" / "api" / "2026x"
+    (api / "m").mkdir(parents=True)
+    for i in (1, 2, 3):
+        (api / "m" / f"2026x_qm{i}.json").write_text(json.dumps(match(f"2026x_qm{i}"), default=float))
+    (api / "event.json").write_text(json.dumps({"key": "2026x", "teams": [{"key": "frc1", "number": 1}, {"key": "frc2", "number": 2}]}))
+
+    def flags(t, auto, teleop):
+        (api / "dashboard.json").write_text(json.dumps({"ratings": [{"team": t, "epa": {"total": 30, "auto": auto, "teleop": teleop}}]}))
+        SC.build(str(api), "2026x", log=lambda *a: None)
+        row = next(r for r in json.loads((api / "scout.json").read_text())["teams"] if r["team"] == t)
+        return row["video"]["made_pm"]["v"], {f["k"]: f["text"] for f in row["flags"]}
+    v, f = flags("frc1", 5, 10)                              # (60 x 3 + 40) / 4
+    assert v == 55 and f["video_higher"].startswith("The video credited it 55 FUEL a match, EPA says 15 (3 matches")
+    assert "EPA says 0 (" in flags("frc1", -4, 1)[1]["video_higher"]             # no team scores less than nothing
+    v, f = flags("frc2", 30, 70)
+    assert v == 25 and f["video_lower"].startswith("The video credited it 25 FUEL a match, EPA says 100 (3 matches)")
+
+
+def test_a_teams_file_lists_where_it_was_seen_starting(tmp_path, monkeypatch):
+    """by the same rule as the match plan (coverage.start_spot); a match where the video found the robot only later isn't listed"""
+    from live import sitev2
+    monkeypatch.setattr(SC.COV, "is_v2", lambda d: True)
+    api = tmp_path / "site" / "api" / "2026x"
+    (api / "m").mkdir(parents=True); (api / "t").mkdir()
+    for i, (y, seen) in enumerate([(405, 0), (100, 0), (100, 60)], 1):
+        m = match(f"2026x_qm{i}")
+        m["tracks"][0].update(xy=[[1300, y]] * 700, obs=[0] * seen + [1] * (700 - seen))
+        (api / "m" / f"2026x_qm{i}.json").write_text(json.dumps(m, default=float))
+    (api / "event.json").write_text(json.dumps({"key": "2026x", "matches": [], "teams": [{"key": "frc1", "number": 1}]}))
+    (api / "t" / "frc1.json").write_text(json.dumps({"key": "frc1", "matches": [], "autos": []}))
+    sitev2.verified_team_files(str(tmp_path), "2026x", log=lambda *a: None)
+    assert [(s["short"], s["spot"]) for s in json.loads((api / "t" / "frc1.json").read_text())["starts"]] == [("Q1", "centre"), ("Q2", "left")]

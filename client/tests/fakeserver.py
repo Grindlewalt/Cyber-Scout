@@ -133,6 +133,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self): self.route()
     def do_PUT(self): self.route()
     def do_DELETE(self): self.route()
+    def do_PATCH(self): self.route()
 
     # ---- helpers
     def cookies(self):
@@ -346,6 +347,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 k = "-".join(secrets.token_hex(2).upper() for _ in range(4))
                 st.keys[k] = mm.group(1)
             return self.send(201, {"key": k, "expires_at": int(time.time()) + 900})
+        mm = re.match(r"^/app/v1/notes/(\d+)$", path)
+        if mm and m in ("PATCH", "DELETE"):
+            with st.lock:
+                note = next((n for n in st.notes if n["id"] == int(mm.group(1))), None)
+                if note is None:
+                    return self.send(404, {"detail": "no such note"})
+                if m == "DELETE":
+                    st.notes.remove(note)
+                    return self.send(204, b"")
+                note["text"] = json.loads(self.body() or b"{}")["text"]
+                return self.send(200, note)
         mm = re.match(r"^/app/v1/events/(\w+)/notes$", path)
         if mm and m == "GET":
             return self.send(200, st.notes)
@@ -357,6 +369,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     code, out = st.idem[key]
                     return self.send(code, out, headers={"Idempotent-Replay": "true"})
                 d = json.loads(body or b"{}")
+                if "<" in str(d.get("text")):
+                    return self.send(422, {"detail": "must be plain text"})
                 note = {"id": len(st.notes) + 1, "text": d.get("text"), "by": s["user"]["display_name"]}
                 st.notes.append(note)
                 st.applied += 1

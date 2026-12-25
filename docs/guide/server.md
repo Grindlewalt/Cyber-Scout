@@ -121,8 +121,8 @@ seconds in whatever state it is, and the answer says whether an admin paused it.
 
 **The detector** (`data/models/robot.onnx`) comes in with `PUT /admin/detector`: the file itself as the body
 (`application/octet-stream`), at most 300 MB. It is written next to the old one, checked to be a whole ONNX file, then swapped in; the
-old one stays as `robot.onnx.prev`. Upload it at the server's own address: a Client passes on 25 MB at most. A damaged file counts as
-missing and is never handed to a helping computer.
+old one stays as `robot.onnx.prev`. Upload it at the server's own address: a Client passes on 25 MB at most. A damaged file, or a
+model that doesn't find robots, counts as missing and is never handed to a helping computer.
 
 Work goes like this:
 
