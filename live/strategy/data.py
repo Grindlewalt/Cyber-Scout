@@ -21,10 +21,16 @@ import re
 
 import numpy as np
 
+try:
+    from live import coverage as COV
+except ImportError:          # pragma: no cover (run from inside live/)
+    import coverage as COV
+
 PERIODS = ["auto", "transition", "shift1", "shift2", "shift3", "shift4", "endgame"]
 PERIOD_T = {"auto": (0, 20), "transition": (20, 30), "shift1": (30, 55), "shift2": (55, 80), "shift3": (80, 105),
             "shift4": (105, 130), "endgame": (130, 160)}
 SHIFTS = ["shift1", "shift2", "shift3", "shift4"]
+PKEY = dict({p: p for p in PERIODS}, shift1="s1", shift2="s2", shift3="s3", shift4="s4")     # period names in the site JSON
 # fuel components modelled per robot. "active" = counted fuel over the alliance's two active shifts (TBA counts 0 in
 # inactive shifts at this event: fuel arriving within the 3 s grace is booked to the previous period).
 COMPONENTS = ["auto", "trans", "active", "endgame"]
@@ -88,7 +94,7 @@ def load_tba(path):
                "time": m.get("actual_time") or m.get("time") or m.get("predicted_time") or 0,
                "teams": teams, "played": played,
                "sched_time": m.get("time"), "predicted_time": m.get("predicted_time"),
-               "post_time": m.get("post_result_time"),
+               "post_time": m.get("post_result_time"), "winner": m.get("winning_alliance") or None,
                "surrogates": {a: list(al[a].get("surrogate_team_keys") or []) for a in ("red", "blue")},
                "dqs": {a: list(al[a].get("dq_team_keys") or []) for a in ("red", "blue")}}
         if played:
@@ -189,6 +195,8 @@ def load_video(site_dir, tba_by_key):
         tm = tba_by_key.get(key)
         if not tm or not tm["played"] or not m.get("tracks"):
             continue
+        COV.apply_stops(m)                       # stops / dead by the shared rule, also before the site files are finished
+        verified = COV.verified_teams(m)
         hz = m.get("hz") or 10
         tracks = m["tracks"]
         shots = m.get("shots")
@@ -283,7 +291,8 @@ def load_video(site_dir, tba_by_key):
             w = ramp(ident) * (min(1.0, (observed or 0) / 0.5) if observed is not None else 0.5)
             rec = {"match": key, "time": tm["time"], "team": team, "alliance": a,
                    "station": tm["teams"][a].index(team) + 1, "ident": ident, "w": w, "observed": observed,
-                   "has_shots": has_shots, "won_auto": tm[a]["won_auto"]}
+                   "has_shots": has_shots, "won_auto": tm[a]["won_auto"], "verified": team in verified,
+                   "shots_tracked": COV.shots_tracked(m)}
             if has_shots:
                 rec.update(_robot_shots(shots, k, team, a, per, m))
             if k < len(an) and an[k]:
@@ -335,7 +344,8 @@ def _robot_shots(shots, k, team, a, per, m):
 
 
 def _robot_positions(tr, m, per, a):
-    """Zone time split by own-hub state over the shifts, from frames with identity conf >= 0.5."""
+    """From frames with identity conf >= 0.5: zone time split by own-hub state over the shifts, and where the robot
+    stood when auto started (canonical frame; None when it was not seen in the first 3 s)."""
     xy = tr.get("xy")
     conf = tr.get("conf")
     obs = tr.get("obs")
@@ -365,7 +375,10 @@ def _robot_positions(tr, m, per, a):
         x = xc[s]
         out[st] = {"own": float(np.mean(x >= 12.513)), "neutral": float(np.mean((x >= 4.028) & (x < 12.513))),
                    "opp": float(np.mean(x < 4.028)), "n_frames": int(s.sum())}
-    return {"zones_by_hub_state": out} if out else {}
+    i = np.where(ok & (tclk >= 0) & (tclk < 3))[0]
+    y = xy[i[0], 1] if len(i) else None
+    start = [round(float(xc[i[0]]), 2), round(float(WID - y if a == "blue" else y), 2)] if len(i) else None
+    return dict({"zones_by_hub_state": out} if out else {}, start=start)
 
 
 def load_routines(site_dir):

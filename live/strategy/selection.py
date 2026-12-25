@@ -237,7 +237,7 @@ def _pitches(team, picks_us, comps, scout, teams, nick):
     rank_of = {k: 1 + sum(1 for c in allc if (c.get(k) or 0) > (ours.get(k) or 0)) for k in COMP_TXT}
     sv = (scout.get(team) or {}).get("video") or {}
     facts = []
-    if sv.get("acc") and sv["acc"].get("raw") is not None:
+    if sv.get("acc") and sv["acc"].get("raw") is not None and not sv["acc"].get("undercount"):
         facts.append(f"accuracy {round(sv['acc']['raw'] * 100)}% ({sv['acc']['made']}/{sv['acc']['shots']} shots, n={sv['acc']['n']})")
     if sv.get("hopper") and sv["hopper"].get("v"):
         facts.append(f"volley p90 {sv['hopper']['v']:.0f} (n={sv['hopper']['n']})")

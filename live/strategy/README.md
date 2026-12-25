@@ -101,7 +101,8 @@ Show it greyed out.
                                  "routines": [{"routine": "A", "name", "n", "freq", "freq_at_station", "stations": [..],
                                                "auto_made_mean"}]}},
     "climb": {"auto_l1", "end": {"L0", "L1", "L2", "L3"}, "expected_pts", "n_obs", "obs_end_levels": [n0, n1, n2, n3]},
-    "reliability": {"dead_rate": shrunk, "stalls_per_match": shrunk, "flags": ["..."]},
+    "reliability": {"stops": [{"m": "Q12", "s", "t0", "corroborated", "shots", "dead"}], "stops_of": n,   // facts, coverage.team_stops
+                    "stalls_per_match": shrunk, "flags": ["..."]},
     "defended": {"rate_retained": shrunk, "defended_s_per_match": shrunk},   // own shot rate kept while defended
     "defense": {"defense_s_per_match": shrunk, "contacts_per_match": shrunk, "pins_per_match": shrunk},
     "shooting": {"fire_rate", "volley_size", "volley_max", "cycle_s", "accuracy", "shot_dist_m", "on_move_rate",
@@ -119,7 +120,7 @@ Show it greyed out.
 ## Trust and its limits
 - Robot-level video is trusted only through identity confidence. v1 tracks (`id_conf ≤ 0.2`, no per-frame conf) get
   weight 0 for features and a uniform FUEL split. Their alliance totals are still used, through TBA.
-- Descriptive per-team numbers (zones, hub-state behaviour, defended retention, dead rate) currently rest on one to
+- Descriptive per-team numbers (zones, hub-state behaviour, defended retention) currently rest on one to
   three tracked matches per team. Check `n_eff` and `prior_only` before showing them as facts.
 - Phase 1 has no per-robot cycle-time or fire-rate model inside the simulator. Robot FUEL per period is the fitted
   per-match amount, which already includes those rates over the time available.
@@ -211,7 +212,9 @@ The one canonical per-team source for Teams, team page, Specs, Compare, Picklist
     "climb": {"n", "levels": {"0": k, ...}, "rate", "pts_mean", "auto_l1_rate", "keys"} | null,      // TBA per robot, every played qual
     "video": null | {               // metric = {v (shrunk toward event), raw, n, tier, lower_bound?, over?}
        "made_pm" (+per_match [{m, made, scaled, lb, un}]), "acc" {v, raw, made, shots, n, tier}, "auto_made" (null when it contradicts TBA),
-       "cycle_s", "fire", "hopper", "pts_active_min", "speed_p95", "trench", "on_move", "dead" ({v, n} only when n >= 3), "def_played", "def_received"},
+       "cycle_s", "fire", "hopper", "pts_active_min", "speed_p95", "trench", "on_move", "def_played", "def_received",
+       "stops": [{"m", "s", "t0", "corroborated", "shots", "dead"}], "stops_of", "stops_text",     // standing still >= 15 s, see "Stops" below
+       "dead" ({v: share of dead matches, n}), "def_denied_pm" ({v, n, tested, sig} FUEL its defense took away per match) | null},
     "flags": [{"k": "auto_not_tracked|video_higher|video_lower|lower_bound|over", "text"}],   // video vs EPA (TBA-only), positive evidence first
     "trend": {"tba": {"last_n": 4, "last", "before", "diff", "ci": [lo, hi], "verdict": "up|down|flat"} | null,   // alliance score - fouls drawn - partners' blend
               "blend": [[ts, blend, sd, epa], ...] | null } }] }                                  // from dash/<ts>.json snapshots, >= 3 points
@@ -307,13 +310,25 @@ Auto (round 3): on top of the default, the auto time trend cuts the alliance-aut
 +1.9; auto MAE 11.3 → 11.0) but leaves win Brier unchanged (−.0001 [−.0025, +.0024]) and overshoots in playoffs
 (−5.9). Halving auto shrinkage (`SHRINK_MULT = {"auto": 2}`) is slightly worse (+.0024). Neither is adopted.
 
+### Stops, undercounts and matches the shot tracking missed (`live/coverage.py`)
+- **Stops**: a robot standing still ≥ 15 s in teleop. `stops` lists the longest one of each verified match that had one
+  (`m`, seconds `s`, match clock `t0`, `shots` during it), `stops_of` = verified matches looked at. `corroborated` says
+  whether the alliance also scored < 85 % of its expected (null without an expectation); it is a label, not a condition.
+- **Dead** = one stop ≥ 30 s with no shot and no intake. `null` when the match's shots were not tracked or the robot was
+  hardly seen. The same rule fills `m/<key>.json` and `t/<team>.json` `analytics.reliability.{stops, dead}`.
+- **Undercounts**: when every match that can be compared with TBA was an undercount, `made_pm` is `{v, lower_bound: true,
+  tier: "grey", n}` ("at least") instead of null. `acc` is then the share of the shots that were credited, grey, with
+  `undercount: true`: it is not a lower bound.
+- **Shots tracked**: a match where under 10 % of the official FUEL was seen (`fuel_seen_share`, event.json `matches[]`)
+  does not count towards cycles (`cycles_n = {n, of}`) or a robot's job while its hub is off. `matches[].id_low` = the
+  lowest robot ID confidence of the match.
+
 ### Round 3 changes (agent S)
 - **Reconciliation gate** (`coverage.reconcile`): human-player credit capped at TBA − credited robots; `gate` = `ok` | `under`
   (> 20 % of the alliance FUEL uncredited) | `over` (robots > 120 % of TBA) | `no_tba` (`RECON_GATE` env, default 0.2). Team
   FUEL stats (made/match, accuracy, auto, pts/active-min in spec sheets and `scout.json`) use only `ok` results; `made_pm.n`
   is the reconciled count and `made_pm.gates` / `video.fuel_gate` the tally. No more "≥" flags; `no_reconciled` when nothing passes.
-- `scout.json` `video.dead`: a match counts only if stopped ≥ 30 s AND the alliance scored < 85 % of its expected (sum of blends).
-  `video.def_matches`, `def_secs` added. "video higher" = reconciled FUEL ≥ 1.15 × EPA FUEL + 8 (n ≥ 2).
+- `video.def_matches`, `def_secs` added. "video higher" = reconciled FUEL ≥ 1.15 × EPA FUEL + 8 (n ≥ 2).
 - **Replay**: `python -m live.scouting DATA EV --snapshots` (or `--asof TS`) writes `scout/<ts>.json` + `scout/index.json` (verified
   matches played ≤ ts, dashboard snapshot ≤ ts; rank/OPR as of then). `goals --asof` / `--selection-snapshots` read them for pitch facts.
 - **Goal block** `awards`: `{headline, p_no_awards, p_with_awards, p_if_impact_or_ei, p_we_win_award, contender, note}`. `p_goal`

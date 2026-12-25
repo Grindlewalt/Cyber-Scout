@@ -15,9 +15,12 @@ import math
 
 import numpy as np
 
+from .data import COV
+
 LEN, WID = 16.541, 8.069
 Z_OWN, Z_OPP = LEN - 4.03, 4.03          # alliance-zone boundaries (canonical x)
 MIN_MATCHES = 2
+MIN_OFF = 3                               # matches seen before a hub-off job counts as known
 PARTNER_MIN, PARTNER_W = 2, 2.0
 SIDE_CLEAR = 0.65                         # a station "has a side" when >= this share of starts are on one side
 ROLES = ("defense", "ferry_neutral", "robber", "collect")
@@ -85,6 +88,7 @@ def extract(m):
     tr_t0, tr_t1 = (per.get("transition") or {}).get("t0", 20), (per.get("transition") or {}).get("t1", 30)
     shots = m.get("shots") or []
     intakes = m.get("intakes") or []
+    seen = COV.shots_tracked(m)                    # no: this match's zero cycles are the tracking's, not the robots'
     for k, tr in enumerate(m.get("tracks") or []):
         al, team = tr.get("alliance"), tr.get("team")
         teams = (m.get(al) or {}).get("teams") or []
@@ -99,7 +103,7 @@ def extract(m):
         an = (m.get("analytics") or [None] * (k + 1))[k] if k < len(m.get("analytics") or []) else None
         bp = ((an or {}).get("scoring") or {}).get("by_period") or {}
         rec = dict(key=m["key"], team=team, alliance=al, station=teams.index(team) + 1, track=k,
-                   partners=[t for t in teams if t != team], pts=len(pts),
+                   partners=[t for t in teams if t != team], pts=len(pts), shots_ok=seen,
                    role=(an or {}).get("role"),
                    active={p: bool(((per.get(p) or {}).get("active") or {}).get(al, True)) for p in PERIODS},
                    made={p: (bp.get(p) or {}).get("m", 0) for p in PERIODS},
@@ -316,8 +320,9 @@ def team_plan(hist, station, partners, smap):
         mx = max(cells.values())
         ax = _wmean([c[0] for c in cxs], cw); ay = _wmean([c[1] for c in cxs], cw)
         spread = float(math.sqrt(_wmean([(c[0] - ax) ** 2 + (c[1] - ay) ** 2 for c in cxs], cw)))
-        per_min = _wmean([r["volleys"] / r["tele_min"] for r in sel], w)
-        P["cycle"] = dict(path=(medoid(cyc, cycw, 16).tolist() if cyc else None), per_min=per_min,
+        ok = [(r["volleys"] / r["tele_min"], x) for r, x in zip(sel, w) if r.get("shots_ok", True)]
+        per_min = _wmean([v for v, _ in ok], [x for _, x in ok])
+        P["cycle"] = dict(path=(medoid(cyc, cycw, 16).tolist() if cyc else None), per_min=per_min, per_min_n=len(ok),
                           collect=dict(xy=[ax, ay], spread_m=spread),
                           heat=dict(cell=0.5, nx=34, ny=17,
                                     cells=[[ix, iy, round(v / mx, 3)] for (ix, iy), v in sorted(cells.items())]),
@@ -330,8 +335,10 @@ def team_plan(hist, station, partners, smap):
         tw = sum(x for _, x in inl)
         pr = {k: round(sum(x for ro, x in inl if ro == k) / tw, 3) for k in ROLES}
         top = max(pr, key=pr.get)
-        P["inactive"] = dict(role=top, p=pr, n=len(inl), basis=f"{top} in {sum(1 for ro, _ in inl if ro == top)} of {len(inl)} "
-                                                              f"inactive-hub periods ({base})")
+        # few matches, or no job in more than half of them: a guess, and the pages must say so
+        P["inactive"] = dict(role=top, p=pr, n=len(inl), unclear=len(inl) < MIN_OFF or pr[top] <= 0.5,
+                             basis=f"{top} in {sum(1 for ro, _ in inl if ro == top)} of {len(inl)} "
+                                   f"inactive-hub periods ({base})")
     else:
         P["inactive"] = None
     # scoring rates per period (all tracked matches of the team, station-agnostic: fuel is not position-bound)

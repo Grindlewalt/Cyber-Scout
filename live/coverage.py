@@ -14,6 +14,13 @@ Display policy (the strategist reviews, docs/STRATEGIST_REVIEW.md):
   n == 0                        -> hidden ("no verified video")
 Every video number also carries "as of" the last verified match.
 
+Three more rules live here so every page tells the same story:
+  * stops      -- a robot standing still in the field for >= STOP_MIN_S in teleop (robot_stops / team_stops);
+  * dead       -- one stop of >= DEAD_MIN_S with no shot and no intake during it.  "The alliance score dropped too"
+                  is a label on the stop (`corroborated`), never a condition;
+  * shots seen -- the share of the official FUEL the shot tracking saw (fuel_seen_share / shots_tracked): a match
+                  where it saw nothing says nothing about anyone's cycles.
+
 Works on either the pipeline's match JSON (DATA/events/<ev>/matches/<key>.json) or the site's m/<key>.json
 (both have identity.method and tracks[].team / team_conf).
 """
@@ -21,6 +28,10 @@ import glob, json, os, re
 
 VERIFIED_CONF = 0.6
 SHOW_N = 3
+STOP_MIN_S = 15.0        # standing still this long is worth telling a scout about
+DEAD_MIN_S = 30.0        # and this long without a shot or an intake means the robot was not working
+DEAD_TBA_FRAC = 0.85     # "the alliance score dropped too": under 85% of what its three robots normally score
+SHOTS_SEEN_MIN = 0.10    # under a tenth of the official FUEL seen = the shot tracking did not work in that match
 
 
 def is_v2(match):
@@ -70,6 +81,13 @@ def match_order(key):
     return (lvl, int(m.group(2)), int(m.group(3) or 0))
 
 
+def short(key):
+    """Match names as the site writes them: Q12, SF3 (one match per set), F2."""
+    s = str(key or "").split("_")[-1]
+    s = "Q" + s[2:] if s.startswith("qm") else s.upper()
+    return re.sub(r"^F1M(\d+)$", r"F\1", re.sub(r"^(SF\d+)M1$", r"\1", s))
+
+
 GATE = float(os.environ.get("RECON_GATE", "0.2"))
 
 
@@ -117,6 +135,113 @@ def reconcile(match, unattributed_max=None, over_tol=0.03):
                    "scale": round(tba / float(cred), 3) if over and cred else 1.0, "teams": per,
                    "gate": gate}   # per-match gate for team FUEL stats: only "ok" alliance results feed them
     return out
+
+
+# ------------------------------------------------------------------------------------------------- shots seen
+def fuel_seen_share(match):
+    """FUEL the shot tracking saw / official FUEL count, both alliances together; None when either is unknown."""
+    r = (match or {}).get("reconcile") or {}
+    tot = [((r.get(a) or {}).get("total") or {}) for a in ("red", "blue")]
+    tba = sum(t.get("tba") or 0 for t in tot)
+    if not tba or all(t.get("traced_made") is None for t in tot):
+        return None
+    return round(sum(t.get("traced_made") or 0 for t in tot) / float(tba), 3)
+
+
+def shots_tracked(match):
+    """False when the shot tracking saw (next to) nothing in this match: its zeros are not a robot's zeros."""
+    s = fuel_seen_share(match)
+    return s >= SHOTS_SEEN_MIN if s is not None else bool((match or {}).get("shots"))
+
+
+def id_low(match):
+    """Lowest robot ID confidence (0-1) among the match's tracks; None before any robot was identified."""
+    c = [t["team_conf"] for t in (match or {}).get("tracks") or [] if t.get("team_conf") is not None]
+    return round(float(min(c)), 2) if c else None
+
+
+# ------------------------------------------------------------------------------------------------- stops
+def _clock(t, match):
+    """replay seconds from the start of auto -> match clock (the pause before teleop does not count)."""
+    T = float(match.get("t_teleop_start") or 23.5) - 0.5
+    return t if t <= 20.0 else 20.0 if t < T else t - (T - 20.0)
+
+
+def robot_stops(match, k):
+    """Stops >= STOP_MIN_S of the robot on track k of a site m/<key>.json -> [{"t0", "s", "shots", "intakes"}] in play
+    order.  shots / intakes = seen during the stop, None when this match's shots were not tracked.  None (not []) when
+    the file predates the stop list."""
+    an = match.get("analytics") or []
+    rel = ((an[k] if k < len(an) else None) or {}).get("reliability") or {}
+    if rel.get("stops") is None:
+        return None
+    idx = (match["tracks"][k] or {}).get("idx", k)
+    seen = shots_tracked(match)
+    during = lambda rows, a, b: sum(1 for t in rows if a <= _clock(t, match) <= b)
+    sh = [float(s.get("match_t") or 0) for s in match.get("shots") or []
+          if (s.get("shooter") or {}).get("track_idx") == idx and (s.get("shooter") or {}).get("kind", "robot") == "robot"]
+    it = [float(i.get("match_t") or 0) for i in match.get("intakes") or [] if i.get("track_idx") == idx]
+    return [{"t0": s["t0"], "s": s["s"],
+             "shots": during(sh, s["t0"], s["t0"] + s["s"]) if seen else None,
+             "intakes": during(it, s["t0"], s["t0"] + s["s"]) if seen else None}
+            for s in rel["stops"] if (s.get("s") or 0) >= STOP_MIN_S]
+
+
+def is_dead(stops):
+    """One stop >= DEAD_MIN_S with nothing shot and nothing picked up; None when that can't be told."""
+    if stops is None:
+        return None
+    long_ = [s for s in stops if s["s"] >= DEAD_MIN_S]
+    if any(s["shots"] == 0 and s["intakes"] == 0 for s in long_):
+        return True
+    return None if any(s["shots"] is None for s in long_) else False
+
+
+def apply_stops(match):
+    """Put the shared rule's answer into every track's analytics.reliability (stops, dead) of a site match.
+    -> True when something changed."""
+    changed = False
+    for k in range(len(match.get("tracks") or [])):
+        an = match.get("analytics") or []
+        rel = ((an[k] if k < len(an) else None) or {}).get("reliability")
+        st = robot_stops(match, k) if rel else None
+        if st is None:
+            continue
+        dead = is_dead(st)
+        new = {"stops": st, "dead": None if dead is False and rel.get("dead_s") is None else dead}   # hardly seen: can't rule it out
+        if any(x not in rel or rel[x] != v for x, v in new.items()):
+            rel.update(new)
+            changed = True
+    return changed
+
+
+def score_dropped(score, expected):
+    """Did the alliance score well under what its robots normally add up to?  None without an expectation."""
+    return None if score is None or not expected else bool(score < DEAD_TBA_FRAC * expected)
+
+
+def team_stops(rows):
+    """rows: [{"m": "Q12", "stops": robot_stops(..), "corroborated": bool|None}] of one team's verified matches, in play
+    order -> (stops, of): the longest stop of every match that had one, and the number of matches looked at."""
+    out, of = [], 0
+    for r in rows:
+        if r.get("stops") is None:
+            continue
+        of += 1
+        if r["stops"]:
+            s = max(r["stops"], key=lambda x: x["s"])
+            out.append({"m": r["m"], "s": s["s"], "t0": s["t0"], "corroborated": r.get("corroborated"),
+                        "shots": s["shots"], "dead": is_dead(r["stops"])})
+    return out, of
+
+
+def stops_text(stops, of):
+    """"Stopped in 3 of 8 tracked matches: Q2 19 s, Q6 23 s, Q17 140 s" (None when it never stopped)."""
+    if not stops:
+        return None
+    note = lambda s: " while shooting" if s["shots"] and s["shots"] >= 0.4 * s["s"] else ""      # parked, not broken
+    return (f"Stopped in {len(stops)} of {of} tracked match{'es' if of != 1 else ''}: "
+            + ", ".join(f"{s['m']} {s['s']:.0f} s{note(s)}" for s in stops))
 
 
 def load_matches(match_dir):

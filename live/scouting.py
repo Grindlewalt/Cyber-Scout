@@ -130,11 +130,6 @@ def wilson(k, n, z=1.645):
     return [r_(c - h, 3), r_(c + h, 3)]
 
 
-def short_of(key):
-    k = key.split("_")[-1]
-    return k.upper().replace("QM", "Q")
-
-
 def bh_q(ps):
     """Benjamini-Hochberg q-values (list with None passthrough)."""
     idx = [i for i, p in enumerate(ps) if p is not None]
@@ -227,7 +222,7 @@ class Match:
         self.recon = COV.reconcile(d)
         # per-match gate for team FUEL counts: only alliance results within 20% of TBA (coverage.reconcile)
         self.fuel_ok = {al: (self.recon.get(al) or {}).get("gate") == "ok" for al in ("red", "blue")}
-        self.short = d.get("short") or short_of(d["key"])
+        self.short = d.get("short") or COV.short(d["key"])
         self.hz = float(d.get("hz", 10))
         self.t_start = float(d["t_start"])
         self.v0 = self.t_start - 0.5
@@ -1410,7 +1405,6 @@ def build(api_ev, ev=None, out_dir=None, log=print):
 # api/<ev>/scout.json (schema cyber-scout/scout@1, contract in live/strategy/README.md): ONE canonical value per team
 # metric for every page (teams table, team page, spec sheets, compare, picklist, selection).  Video numbers obey the
 # trust rule (coverage.py), are TBA-reconciled and shrunk; climbs come from TBA per robot; ratings from dashboard.json.
-DEAD_MIN_S, DEAD_TBA_FRAC = 30.0, 0.85   # "Dead": stopped >= 30 s AND the alliance scored < 85% of its expected (TBA)
 VH_MULT, VH_ADD = 1.15, 8.0   # "video higher" chip: reconciled video FUEL >= 1.15 x EPA FUEL + 8 (retuned round 3)
 SHRINK_K = 1.0          # pseudo-matches of the event mean in shrunk per-match video values
 ACC_PRIOR = 20.0        # pseudo-shots of the event accuracy
@@ -1477,6 +1471,33 @@ def _sv(v, raw, n, **kw):
          "tier": COV.tier(n)}
     d.update({k: x for k, x in kw.items() if x is not None})
     return d
+
+
+def _credited_acc(matches, tk):
+    """(made, made + missed) credited to a team over the matches whose alliance FUEL was undercounted"""
+    o = Counter(x["o"] for M in matches for k, t in enumerate(M.tracks) if t.team == tk and tk in M.verified
+                and (M.recon.get(t.alliance) or {}).get("gate") == "under" for x in M.launch[k])
+    return o["made"], o["made"] + o["missed"]
+
+
+def fuel_floor(tr):
+    """tr: a team's per-match reconcile rows.  When every match that could be compared with TBA was an undercount
+    (shots missed or not credited to anyone), the plain mean of what was credited is still true as "at least this":
+    -> _sv-shaped {v, raw, n, tier: "grey", lower_bound: true}; None when there is nothing or something else is wrong."""
+    cmp_ = [x for x in tr if x["gate"] != "no_tba"]
+    if not cmp_ or any(x["gate"] != "under" for x in cmp_):
+        return None
+    v = float(np.mean([x["made"] for x in cmp_]))
+    return dict(_sv(v, v, len(cmp_)), tier="grey", lower_bound=True)
+
+
+def _denied(played, n):
+    """scoring a team's defense took away per verified match (defense library: expected - scored while it defended).
+    sig: the interval excludes "no effect"; otherwise it is an estimate to be shown as one.  None below 3 tested."""
+    if not played or (played.get("tested") or 0) < 3 or not n:
+        return None
+    hi = (played.get("ci") or [None, None])[1]
+    return {"v": r_((played.get("denied") or 0) / n, 1), "n": n, "tested": played["tested"], "sig": hi is not None and hi < 1.0}
 
 
 def build_truth(api_ev, ev, matches, specs, teams_meta, data_root=None, log=print, out_dir=None, asof=None, out_path=None):
@@ -1603,22 +1624,21 @@ def build_truth(api_ev, ev, matches, specs, teams_meta, data_root=None, log=prin
             au_v = (au_raw * na + SHRINK_K * ev_auto) / (na + SHRINK_K) if (au_raw is not None and ev_auto is not None) else au_raw
             cy_raw = S["cycle_s"]
             ncy = max(0, len(sp.get("paths") or []))
-            # dead share from verified matches' analytics (only shown at n >= SHOW_N)
-            dead = []
-            for M in matches:
-                for t in M.tracks:
-                    if t.team == tk:
-                        an = (M.d.get("analytics") or [None] * 99)
-                        a = an[t.k] if t.k < len(an) else None
-                        if a and a.get("reliability"):
-                            rl = a["reliability"]
-                            dd = bool(rl.get("dead")) and (rl.get("dead_s") or 0) >= DEAD_MIN_S
-                            if dd:                 # corroborate with TBA: the alliance scored well under expectation
-                                sc_ = ((M.d.get(t.alliance) or {}).get("score"))
-                                exp_ = sum(((rat.get(x) or {}).get("blend") or {}).get("total") or 0
-                                           for x in ((M.d.get(t.alliance) or {}).get("teams") or []))
-                                dd = sc_ is not None and exp_ > 0 and sc_ < DEAD_TBA_FRAC * exp_
-                            dead.append(dd)
+            # stops (coverage.py rule); "the alliance score dropped too" is a label on them, not a condition
+            stop_rows = []
+            for M in sorted((M for M in matches if tk in M.verified), key=lambda M: COV.match_order(M.key)):
+                t = next((t for t in M.tracks if t.team == tk), None)
+                if t is None:
+                    continue
+                al = M.d.get(t.alliance) or {}
+                ex = [((rat.get(x) or {}).get("blend") or {}).get("total") for x in al.get("teams") or []]
+                stop_rows.append({"m": M.short, "stops": COV.robot_stops(M.d, t.k), "corroborated": COV.score_dropped(
+                    al.get("score"), sum(ex) if ex and None not in ex else None)})
+            stops, stops_of = COV.team_stops(stop_rows)
+            dead = [COV.is_dead(x["stops"]) for x in stop_rows]
+            dead = [x for x in dead if x is not None]
+            floor = fuel_floor(tr) if not nf else None
+            um, us = _credited_acc(matches, tk) if floor else (0, 0)
             auto_bad = None
             if row["rating"] and row["rating"]["auto"] is not None and au_raw is not None:
                 # blend auto includes the auto tower (15 pts x P(L1)); compare FUEL with FUEL
@@ -1630,9 +1650,12 @@ def build_truth(api_ev, ev, matches, specs, teams_meta, data_root=None, log=prin
             row["video"] = {
                 "made_pm": (_sv(shr, raw_pm, nf, over=over or None, gates=gates,
                                per_match=[{"m": x["m"], "made": x["made"], "scaled": x["scaled"], "gate": x["gate"],
-                                           "un": x["unattributed"]} for x in tr]) if nf else None),
+                                           "un": x["unattributed"]} for x in tr]) if nf else floor),
                 "fuel_gate": gates,
-                "acc": {"v": r_(acc_v, 3), "raw": r_(acc_raw, 3), "made": S["made"], "shots": mm, "n": nf, "tier": COV.tier(nf)} if nf and mm else None,
+                # an undercount misses shots, it doesn't push accuracy one way: grey and marked, but no "at least"
+                "acc": {"v": r_(acc_v, 3), "raw": r_(acc_raw, 3), "made": S["made"], "shots": mm, "n": nf, "tier": COV.tier(nf)} if nf and mm else
+                {"v": r_(um / us, 3), "raw": r_(um / us, 3), "made": um, "shots": us, "n": floor["n"], "tier": "grey",
+                 "undercount": True} if floor and us else None,
                 "auto_made": None if (auto_bad or not na or au_raw is None) else _sv(au_v, au_raw, na),
                 "cycle_s": _sv(cy_raw, cy_raw, n, volleys=S.get("n_volleys")) if cy_raw is not None else None,
                 "fire": _sv(S["fire_rate"], S["fire_rate"], n) if S["fire_rate"] is not None else None,
@@ -1641,10 +1664,12 @@ def build_truth(api_ev, ev, matches, specs, teams_meta, data_root=None, log=prin
                 "speed_p95": _sv(sp["drive"]["p95_speed"], sp["drive"]["p95_speed"], n) if sp["drive"]["p95_speed"] is not None else None,
                 "trench": sp["lanes"].get("trench_share"), "on_move": S.get("on_move"),
                 "dead": {"v": r_(np.mean(dead), 2), "n": len(dead)} if len(dead) >= COV.SHOW_N else None,
+                "stops": stops, "stops_of": stops_of, "stops_text": COV.stops_text(stops, stops_of),
                 "def_played": ((sp.get("defense") or {}).get("played") or {}).get("n"),
                 "def_received": ((sp.get("defense") or {}).get("received") or {}).get("n"),
                 "def_matches": len(((sp.get("defense") or {}).get("played") or {}).get("matches") or []),
                 "def_secs": ((sp.get("defense") or {}).get("played") or {}).get("secs"),
+                "def_denied_pm": _denied((sp.get("defense") or {}).get("played"), n),
             }
             # video vs model: positive evidence only (critics: every "video says worse" call was attribution loss)
             ep = (rat.get(tk) or {}).get("epa") or {}
@@ -1657,8 +1682,10 @@ def build_truth(api_ev, ev, matches, specs, teams_meta, data_root=None, log=prin
                     row["flags"].append({"k": "video_lower", "text": f"video lower ({raw_pm:.0f} vs {mfuel:.0f}) in {nf} reconciled "
                                          "matches: check the replays -- low video counts were attribution loss every time at 2026wasam"})
             if n and not nf:
-                row["flags"].append({"k": "no_reconciled", "text": f"none of {n} verified matches reconciled with TBA within 20%: "
-                                     "no video FUEL numbers"})
+                row["flags"].append({"k": "no_reconciled", "text": (
+                    f"the video missed or couldn't credit more than 20% of the official FUEL in all {floor['n']} verified matches: "
+                    "FUEL is a minimum") if floor else f"none of {n} verified matches agrees with the official FUEL count within 20%: "
+                    "no video FUEL numbers"})
         teams.append(row)
     out = {"schema": "cyber-scout/scout@1", "event": ev, "generated": int(time.time()),
            "verified_matches": [M.key for M in sorted(matches, key=lambda M: COV.match_order(M.key))],

@@ -755,11 +755,10 @@ PLABEL = {"auto": "Auto", "transition": "Transition", "shift1": "Shift 1", "shif
           "shift4": "Shift 4", "endgame": "Endgame"}      # endgame row = endgame FUEL + climb; split in row["tower"]
 
 
-def period_breakdown(M, red, blue, us, sims=3000, seed=0):
-    """Expected points per period for `us` ('red'|'blue') and the other alliance, from the simulator's per-sim arrays.
+def period_breakdown(S, us):
+    """Expected points per period for `us` ('red'|'blue') and the other alliance, from one simulated match
+    (sim.simulate(..., raw=True)), so the periods + fouls add up to that simulation's score.
     -> dict with win_prob, p_win_auto, periods[] (each: ours, theirs, delta, our_active_p), summary text."""
-    from .sim import simulate
-    S = simulate(M, red, blue, n=sims, seed=seed, raw=True)
     R = S["raw"]
     them = "blue" if us == "red" else "red"
     A, B = R["alliances"][us], R["alliances"][them]
@@ -895,6 +894,7 @@ def build_event_json(data_dir, ev, team=DEFAULT_TEAM, goal="DCMP", sims=800, aso
                      with_matches=True, log=None, seed=0):
     """-> (rankings dict, schedule dict).  ctx = dashboard.Context (built here if None and with_matches)."""
     from . import dashboard as DASH
+    from . import matchday as MD
     from . import rank as RANK
     from .data import load_event
     from .model import fit_event_model
@@ -995,7 +995,6 @@ def build_event_json(data_dir, ev, team=DEFAULT_TEAM, goal="DCMP", sims=800, aso
     sched = {"schema": SCHEMA, "kind": "schedule", "generated": int(time.time()), "event": ev, "team": team, "asof": asof,
              "matches": []}
     pm = {d["key"]: d for d in (per_match or [])}
-    raw_by_key = {}
     for m in V["tba"]:
         us = "red" if team in m["teams"]["red"] else "blue" if team in m["teams"]["blue"] else None
         lbl, short = DASH.label(m)
@@ -1009,18 +1008,20 @@ def build_event_json(data_dir, ev, team=DEFAULT_TEAM, goal="DCMP", sims=800, aso
                              "rp": {"red": m["red"].get("rp"), "blue": m["blue"].get("rp")},
                              "bonus": {"red": m["red"].get("bonus"), "blue": m["blue"].get("bonus")}}
         elif M is not None and not m["time"] is None:
-            S2 = simulate(M, m["teams"]["red"], m["teams"]["blue"], n=1500, seed=seed + 5)
+            # ours: the very simulation the dashboard's plan shows, so both pages say the same numbers
+            S2 = DASH.simulate_plan(M, m, DASH.plan_index(V, team, m["key"]), seed=seed) if us else \
+                simulate(M, m["teams"]["red"], m["teams"]["blue"], n=1500, seed=seed + 5)
             row["pred"] = {"p_red": _r(S2["p_red_win"], 3),
                            "score": {"red": _r(S2["alliances"]["red"]["score"]["mean"]),
                                      "blue": _r(S2["alliances"]["blue"]["score"]["mean"])}}
-            if m["key"] in pm:
+            if m["key"] in pm:                # quals only
                 row["pred"]["rp"] = {c: _r(pm[m["key"]][c]["rp_mean"], 2) for c in ("red", "blue")}
+            if us:
+                row["breakdown"] = period_breakdown(S2, us)
+                if m["key"] in pm:
+                    o = MD.rp_odds(S2["raw"]["alliances"], us, S2["p_red_win"] if us == "red" else 1 - S2["p_red_win"])
+                    row["pred"]["rp"] = {us: o["us"]["rp_mean"], "blue" if us == "red" else "red": o["them"]["rp_mean"]}
         sched["matches"].append(row)
-    if M is not None:
-        ups = [r for r in sched["matches"] if not r["played"] and r["us"]]
-        for r in ups:
-            b = period_breakdown(M, r["red"], r["blue"], r["us"], sims=3000, seed=seed + 11)
-            r["breakdown"] = b
     sched["build_s"] = None
     rk["build_s"] = round(time.time() - t0, 1)
     sched["build_s"] = rk["build_s"]

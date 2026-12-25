@@ -343,7 +343,8 @@ def _robot_out(team, al, station, P, hist_n, rec_actual, stand, scale, spot=None
         base["timeline"] = {k: v for k, v in tlr["timeline"].items() if not k.startswith("_")}
         if base.get("tele") is None:
             base["tele"] = dict(transition=None, cycle=None, inactive=None)
-        base["tele"] = dict(base["tele"], cycles_per_shift=tlr["cycles_per_shift"], path_heat=tlr["path_heat"])
+        base["tele"] = dict(base["tele"], cycles_per_shift=tlr["cycles_per_shift"], cycles_n=tlr["cycles_n"],
+                            path_heat=tlr["path_heat"])
     base["actual"] = _actual_robot(rec_actual, al)
     if base["actual"] is not None:
         base["actual"]["timeline"] = TLM.actual_timeline(rec_actual, al)

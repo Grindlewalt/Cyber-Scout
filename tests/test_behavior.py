@@ -36,6 +36,18 @@ class BehaviorTests(unittest.TestCase):
         self.assertEqual(P["start"]["side"], "L")                       # 2x2 = 4 vs 3
         self.assertIn("weighted x2", P["cycle"]["basis"])
 
+    def test_job_with_hub_off_needs_evidence(self):
+        unclear = lambda h: B.team_plan(h, 1, set(), {})["inactive"]["unclear"]
+        self.assertTrue(unclear([rec(1, 1.0) for _ in range(2)]))        # seen too rarely
+        self.assertFalse(unclear([rec(1, 1.0) for _ in range(3)]))
+        self.assertTrue(unclear([rec(1, 1.0, role=r) for r in ("collect", "collect", "defense", "defense")]))
+
+    def test_untracked_shots_do_not_slow_the_cycle(self):
+        blind = dict(rec(1, 1.0), volleys=0, shots_ok=False)
+        c = B.team_plan([rec(1, 1.0), rec(1, 1.0), blind], 1, set(), {})["cycle"]
+        self.assertAlmostEqual(c["per_min"], 1.5)
+        self.assertEqual((c["per_min_n"], c["n"]), (2, 3))
+
     def test_not_enough(self):
         P = B.team_plan([rec(1, 1.0)], 1, set(), {})
         self.assertFalse(P["enough"])

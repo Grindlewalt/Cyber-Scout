@@ -213,13 +213,18 @@ def _events(sel, w, path, opp_rate=None):
     return out
 
 
+def cycle_matches(hist):
+    """the matches that can say something about cycles: a match where the shot tracking saw nothing can't"""
+    return [r for r in hist if r.get("bursts") is not None and r.get("shots_ok", True)]
+
+
 def cycles_per_shift(hist):
-    """Bursts of hub shots per period from ALL the team's earlier tracked matches (a burst is not position-bound).
-    Shifts count only matches where the hub was active in that shift."""
+    """Bursts of hub shots per period from the team's earlier matches whose shots were tracked (a burst is not
+    position-bound); {} when there is none.  Shifts count only matches where the hub was active in that shift."""
     out = {}
+    hist = cycle_matches(hist)
     for p in CPS_KEYS:
-        rr = [r for r in hist if r.get("bursts") is not None and (not p.startswith("shift") or r["active"].get(p, True))] or \
-             [r for r in hist if r.get("bursts") is not None]
+        rr = [r for r in hist if not p.startswith("shift") or r["active"].get(p, True)] or hist
         if not rr:
             continue
         v = [r["bursts"][p] for r in rr]
@@ -280,7 +285,7 @@ def cluster_median(A, w, win=3):
 
 def team_timeline(hist, station, partners, smap, al, version=VERSION, sel_override=None, prior=None):
     """hist = the team's records from matches BEFORE the target.  Returns None when there is nothing to build from, else
-    dict(timeline, cycles_per_shift, path_heat) in the field frame for alliance `al`.  `timeline["_canon"]` carries
+    dict(timeline, cycles_per_shift, cycles_n (matches behind it / tracked), path_heat) in the field frame for alliance `al`.  `timeline["_canon"]` carries
     the canonical (T,2) path for the evaluator (callers drop it)."""
     if len(hist) < MIN_HIST:
         return None
@@ -351,7 +356,8 @@ def team_timeline(hist, station, partners, smap, al, version=VERSION, sel_overri
     for r, x in zip(sel, w):
         for c in r.get("cycles") or []:
             segs.append(c); sw.append(x)
-    return dict(timeline=tl, cycles_per_shift=cycles_per_shift(hist), path_heat=raster(segs, sw, al))
+    return dict(timeline=tl, cycles_per_shift=cycles_per_shift(hist), cycles_n=dict(n=len(cycle_matches(hist)), of=len(hist)),
+                path_heat=raster(segs, sw, al))
 
 
 def actual_timeline(rec, al):
@@ -381,7 +387,7 @@ def score(tlr, rec):
     e = next((e for e in tlr["timeline"]["events"] if e["kind"] == "first_score"), None)
     fs = abs(e["t"] - rec["ev"]["first_score"]) if e and rec["ev"].get("first_score") is not None else None
     cps = [abs(tlr["cycles_per_shift"][k]["mean"] - rec["bursts"][k]) for k in CPS_KEYS
-           if k in tlr["cycles_per_shift"] and rec["active"].get(k, True)]
+           if rec.get("shots_ok", True) and k in tlr["cycles_per_shift"] and rec["active"].get(k, True)]
     stay = np.hypot(*(path[0] - act).T)[ok]
     return dict(err=d[ok], t=ts, zone=np.array([zone(path[i, 0]) == zone(act[i, 0]) for i in ts], float),
                 fs=fs, cps=cps, stay=stay)

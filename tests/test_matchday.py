@@ -71,7 +71,7 @@ def test_preview_defense_factors_follow_the_library():
 
     def robot(t, a, rr):
         return {"team": t, "number": t[3:], "alliance": a, "expected_fuel": {"total": 35.0, "by_period": bp},
-                "defended": {"rate_retained": rr}, "reliability": {"dead_rate": None},
+                "defended": {"rate_retained": rr}, "reliability": {"stops": [], "stops_of": 0},
                 "climb": {"end": {"L0": 1.0}, "n_obs": 0, "auto_l1": 0, "expected_pts": 0},
                 "data_quality": {"video_weight": 0.9, "n_video_matches": 4},
                 "rating": {"active": {"mean": 20.0, "sd": 4.0}}}

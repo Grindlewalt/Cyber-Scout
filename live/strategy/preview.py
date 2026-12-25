@@ -15,7 +15,7 @@ import numpy as np
 from scipy import stats
 
 from . import matchday as MD
-from .data import COMPONENTS, PERIODS, SHIFTS, load_event
+from .data import COMPONENTS, COV, PERIODS, SHIFTS, load_event
 from .model import fit_event_model, team_theta
 from .sim import simulate
 
@@ -75,9 +75,9 @@ def _robot_entry(M, sim_r, team, alliance, station):
         tot = sim_r["fuel_mean"]
         role = {"v": "scorer" if tot >= 25 else "low-scorer", "scores": None, "basis": "model (no trusted video)"}
     flags = []
-    dead = D.get("dead")
-    if dead and not dead.get("prior_only") and dead["v"] >= 0.15:
-        flags.append(f"dead/disabled in ~{dead['v'] * 100:.0f}% of tracked matches (shrunk; n_eff {dead['n_eff']})")
+    stops, stops_of = D.get("stops") or [], D.get("stops_of") or 0
+    if stops:
+        flags.append(COV.stops_text(stops, stops_of))
     if vw < 0.5:
         flags.append("no trusted video: per-robot split comes from TBA alliance totals only")
     st = D.get("stalls")
@@ -97,7 +97,7 @@ def _robot_entry(M, sim_r, team, alliance, station):
         "climb": {"auto_l1": _r(cl.get("auto_l1"), 3),
                   "end": {f"L{i}": _r(p, 3) for i, p in enumerate(pe)},
                   "expected_pts": sim_r["tower_pts_mean"], "n_obs": n_tba, "obs_end_levels": cl.get("end_obs")},
-        "reliability": {"dead_rate": dead, "stalls_per_match": st, "flags": flags},
+        "reliability": {"stops": stops, "stops_of": stops_of, "stalls_per_match": st, "flags": flags},
         "defended": {"rate_retained": d("rate_retained_defended"), "defended_s_per_match": d("defended_s")},
         "defense": {"defense_s_per_match": d("defense_s"), "contacts_per_match": d("contacts"), "pins_per_match": d("pins")},
         "shooting": {k: d(k) for k in ("fire_rate", "volley_size", "volley_max", "cycle_s", "accuracy", "shot_dist_m",
@@ -193,13 +193,13 @@ def key_factors(M, S, robots, red, blue, lib_teams=None):
                 F.append({"kind": "defense_resistant", "team": r["team"], "weight": 0.3, "basis": "assumption",
                           "text": f"Defence has not slowed {r['number']} so far (retained ~{rr['v'] * 100:.0f}% of "
                                   f"its shot rate, {rr['n_eff']:.1f} weighted defended matches; not placebo-controlled)."})
-    # reliability
+    # reliability: one long stop without a shot, or stopping without a shot again and again
     for r in robots:
-        dr = r["reliability"]["dead_rate"]
-        if dr and not dr.get("prior_only") and dr["v"] >= 0.15:
-            F.append({"kind": "reliability", "team": r["team"], "weight": round(min(1.0, dr["v"] * 2), 2),
-                      "text": f"{r['number']} has been dead/disabled in part of its tracked matches "
-                              f"(shrunk rate {dr['v'] * 100:.0f}%) — plan for it stopping."})
+        stops, of = r["reliability"]["stops"], r["reliability"]["stops_of"]
+        idle = [s for s in stops if s["shots"] == 0]
+        if any(s["dead"] for s in stops) or len(idle) >= 2:
+            F.append({"kind": "reliability", "team": r["team"], "weight": round(min(1.0, 0.3 + len(idle) / max(of, 1)), 2),
+                      "text": f"{r['number']} s{COV.stops_text(stops, of)[1:]}. Have a plan if it stops again."})
     # climbs
     for r in robots:
         cl = r["climb"]
@@ -231,9 +231,10 @@ def key_factors(M, S, robots, red, blue, lib_teams=None):
     return F
 
 
-def build_preview(E, key, asof="prior", sims=8000, seed=0, epa_prior=None, M=None, lib_teams=None):
+def build_preview(E, key, asof="prior", sims=8000, seed=0, epa_prior=None, M=None, lib_teams=None, S=None):
     """epa_prior: epa.pre_event_prior(...) (team-effect prior); M: an already fitted model to reuse (must match `asof`);
-    lib_teams: the defense library's teams[] by team (defense factors only from its `significant` estimates)."""
+    lib_teams: the defense library's teams[] by team (defense factors only from its `significant` estimates);
+    S: the match already simulated with this model, sims and seed (dashboard: its raw draws feed the score too)."""
     m = E["by_key"].get(key)
     if not m:
         raise SystemExit(f"unknown match {key}")
@@ -241,7 +242,7 @@ def build_preview(E, key, asof="prior", sims=8000, seed=0, epa_prior=None, M=Non
     if M is None:
         M = fit_event_model(E, before, use_video=True, epa_prior=epa_prior)
     red, blue = m["teams"]["red"], m["teams"]["blue"]
-    S = simulate(M, red, blue, n=sims, seed=seed)
+    S = S or simulate(M, red, blue, n=sims, seed=seed)
     S["counterfactual_auto"] = {
         "red_wins_auto": simulate(M, red, blue, n=sims // 2, seed=seed + 1, force_red_auto=True)["p_red_win"],
         "blue_wins_auto": simulate(M, red, blue, n=sims // 2, seed=seed + 2, force_red_auto=False)["p_red_win"]}

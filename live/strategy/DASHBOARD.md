@@ -5,8 +5,6 @@
 >   and `schedule[].win_prob` are from the **perspective team's alliance** view. `prediction.score` is keyed by
 >   absolute colour (`red`/`blue`); map Us/Opp with `next_match.alliance`.
 > - `schedule[].analyze_url` is the full hash `"#/<ev>/a/<match_key>"` (null for unplayed matches).
->   `preview_url` is relative to `api/<ev>/`. In snapshots (`dash/<ts>.json`) every `preview_url` is **null**, because
->   the preview files on disk reflect current data, not that asof.
 > - `our_team.levers[]` gained `unit` (`"s"`, `"frac"`, `"balls/s"`, `"balls"`, `"fuel"`), `lower_better`, `desc`,
 >   `gap`, `gap_z`, `gap_pts`, `gap_pts_median`, `percentile`, `n_teams`, `n_eff`, `basis`. `accuracy`, `on_move_rate`
 >   and `climb` are fractions 0–1. `gap_rank` ranks by `gap_pts` (rough points per match gained by matching the event
@@ -28,7 +26,7 @@
 >   that defended in ≥ half their verified matches (library `defenders[].matches` ∩ visible verified matches);
 >   `queue.defenders.if_defended = {defender, target, fuel_lost, win_prob, basis}` and `ignores` (text): the
 >   simulator has no defense, so the card says what a dedicated defender on our top scorer would do to the win %.
->   The library is built from all tracked matches, so in a replay its estimates are not strictly as-of.
+>   The library is built from all tracked matches, so a replay from before its last match does not use it.
 > - `prediction.models_disagree` / `queue.models_disagree` compare the displayed (5%-step) values, ≥ 15 points.
 > - `ratings[].coverage` counts quals only (`of` = quals played), like scout.json; video becomes visible 10 min after
 >   posting, so a replay can show one match fewer than scout.json's played-by-time view.
@@ -40,7 +38,7 @@
 > **Match-day changes (agent M, 2026-10-11; docs/STRATEGIST_REVIEW.md).** All additive except where marked.
 > - `plans[]` (new): one plan per remaining match of `team`, in time order, each the same shape as `next_match` plus
 >   `as_of` = `{"ts", "asof", "quals_played", "last_result": "Q46"}` and `queue` (below). `next_match` is `plans[0]`
->   (same object). Snapshots (`dash/<ts>.json`) keep every plan; their `preview_url` stays null.
+>   (same object). Snapshots (`dash/<ts>.json`) keep every plan.
 > - `plan.defend[]`: `basis` is `"measured"` only with ≥ 2 effective defended matches (was 0.4), otherwise the generic
 >   assumption (75% kept) is used — the per-team "event prior" retention is gone (one defense-effect number).
 >   `where.zone_ours` = zone seen from OUR driver station ("their end, our right trench"). `why` text changed.
@@ -58,7 +56,7 @@
 >            "history": {team: [{"match","alliance_auto"}]} (TBA, last 4), "history_alliance_avg": {"us","them"},
 >            "recent_bias": backtest_asof.auto_bias_recent, "caution"?, "text"},
 >   "defend": null|{"target","defender","when","when_alt","where": null|{"zone_ours","share","field": [u, v]},
->            "denied_fuel" (int), "basis": "measured"|"assumption", "coverage", "goal_note"?, "skip_note"? (< 2 FUEL), "text"},
+>            "denied_fuel" (int), "basis": "measured"|"assumption", "coverage", "goal_note"?, "skip_note"? (strength "skip"), "strength": "order"|"option"|"skip", "text"},
 >   "defenders": {"teams": [{"team","n_video","n_defended","matches","avg_defense_s","tier","label"}], "likely": [team],
 >                 "effect": null|{"retained","sd","n","text"}, "text"},
 >   "rp": {"us","them","shown": ["energized","supercharged"(,"traversal")], "hidden", "hidden_why"},
@@ -95,13 +93,15 @@ counts only 10 min after posting. `null` means everything was used.
             "quals_played": n, "quals_total": n, "playoffs": bool},
   "team": "frc4911",                       // perspective (DASH_TEAM, default frc4911)
   "next_match": null | {                   // next unplayed match for `team` as of `now`
-    "key", "label", "short", "time": <TBA time>, "alliance": "red"|"blue",
+    "key", "label", "short", "time": <scheduled time>, "alliance": "red"|"blue",
     "partners": [team...], "opponents": [team...], "teams": {"red": [..3], "blue": [..3]},
     "prediction": {"win_prob",               // OUR alliance wins (ties count 1/2)
                    "score": {"red": {"mean","lo","hi"}, "blue": {...}},
                    "p_win_auto",               // OUR alliance wins auto
                    "win_prob_if_auto_won", "win_prob_if_auto_lost",   // counterfactual: same robots, auto winner forced
                    "margin_mean",              // ours - theirs
+                   "periods": [{"k": "auto"|"transition"|"s1".."s4"|"endgame", "ours", "theirs", "our_active_p"}],
+                   "periods_unit": "points", "fouls": {"ours","theirs"}, "summary",   // periods + fouls = score
                    "schedule_value_fuel": {"mean","sd"}, "n_sims"},
     "plan": {                                // concrete, ranked recommendations with the numbers behind them
       "defend": [{"target", "when": ["shift2","shift4"],   // THEIR most likely active shifts (= our inactive shifts)
@@ -116,8 +116,15 @@ counts only 10 min after posting. `null` means everything was used.
       "endgame": [{"team", "alliance", "p_climb": {"L1","L2","L3"}, "p_any", "auto_l1", "n_obs", "expected_pts"}],
       "key_factors": [{"kind","weight","text", "team"?, "alliance"?}]   // = preview key_factors
     },
-    "preview_url": "preview/<match>.json" | null     // full live/strategy preview JSON (README.md schema)
+    "start_est": <TBA's predicted start; replay: scheduled time + how late the event runs>,
+    "watch": [{"team", "fuel", "share", "periods": ["auto","s2"], "where", "basis", "text"}],     // opponents, most dangerous first
+    "robots": {<team>: {"fuel", "fuel_sd", "zone",                       // all six; places seen from our driver station
+                        "start": {"text", "n", "of", "at"}, "hub_off": {"text", "n", "unclear"}, "stops": text|null}}
   },
+  "phase": "quals"|"selection"|"playoffs"|"out"|"done",
+  "next_playoff": null | {"set", "label", "time", "feeders": ["winner of playoff 8"],             // our set while its opponent is open
+                          "candidates": [{"alliance": 1..8, "teams"}]},
+  "last_match": null | {"key", "short", "time", "won", "tie", "ours", "theirs", "expected": {"ours","theirs"}, "lines": [up to 4 sentences]},
   "ratings": [{                            // every team at the event, sorted by current rank
     "team", "number", "nickname", "rank": n|null, "record": "W-L-T", "rp", "matches_played",
     "epa": {"total","auto","teleop","endgame","source": "statbotics"|"local"},   // EPA as of `now`
@@ -143,7 +150,7 @@ counts only 10 min after posting. `null` means everything was used.
                 "win_prob",                  // OUR win prob; for played matches the genuine pre-match prediction
                 "result": null|{"red","blue","won": bool,"tie": bool,"rp","bonus": {"energized","supercharged","traversal"}},
                 "bonus_probs": null|{"win","energized","supercharged","traversal","rp_mean"},   // unplayed quals
-                "preview_url", "analyze_url"}],
+                "analyze_url"}],
   "model": {"backtest": {"event", "n", "brier": {"sim_full", "sim_full_no_prior", "epa_pre", "epa", "opr"},
                          "warm": {...}, "early": {...}},
             "epa_source": {"display", "prior", "prior_events", "prior_teams", "statbotics_error"},
@@ -152,7 +159,10 @@ counts only 10 min after posting. `null` means everything was used.
 ```
 
 Replay: `python -m live.strategy.dashboard DATA_DIR [EVENT] --team frc4911 [--asof TS] [--out FILE]`.
-Site: `... --site [--snapshots [--only-missing]] [--previews team|all|none] [--teams all|4911,...]` writes
-`api/<ev>/dashboard.json`, `dashboard.<team>.json`, `preview/<match>.json`. It also writes `dash/<ts>.json` for every
+Every number about one match (win %, score, periods, RP odds; also `schedule.json` pred and breakdown) comes from one
+simulation, `dashboard.simulate_plan`. A replay shows a match still to come at its scheduled time, and a playoff match
+only once its two alliances could be known.
+Site: `... --site [--snapshots [--only-missing]] [--teams all|4911,...]` writes
+`api/<ev>/dashboard.json`, `dashboard.<team>.json`. It also writes `dash/<ts>.json` for every
 30 min of each event day, listed in `dash/index.json` = `[{"ts","label","quals_played"}]`, for the replay slider.
 Python entry point for the worker: `live.strategy.dashboard.site_build(DATA, ev)`.

@@ -1,9 +1,9 @@
 """Strategy dashboard JSON (contract: live/strategy/DASHBOARD.md).  EPA is the prior, Cyber-Scout video the update.
 
     python -m live.strategy.dashboard DATA_DIR [EVENT] [--team frc4911] [--asof TS] [--out FILE]
-    python -m live.strategy.dashboard DATA_DIR [EVENT] --site [--snapshots] [--previews team|all|none]
+    python -m live.strategy.dashboard DATA_DIR [EVENT] --site [--snapshots]
 
---site       write DATA_DIR/site/api/<ev>/dashboard.json (+ dashboard.<team>.json, preview/<match>.json)
+--site       write DATA_DIR/site/api/<ev>/dashboard.json (+ dashboard.<team>.json)
 --snapshots  also write dash/<ts>.json every 30 min across each event day + dash/index.json (replay slider)
 --asof TS    replay: only results posted (TBA post_result_time) before TS; video only VIDEO_LAG s after posting
 --offline    no network (Statbotics / TBA prior events from cache only)
@@ -18,6 +18,7 @@ import datetime
 import json
 import math
 import os
+import shutil
 import sys
 import time
 
@@ -27,7 +28,8 @@ from scipy import stats
 from . import epa as EPA
 from . import matchday as MD
 from . import rank as RANK
-from .data import COMPONENTS, LEN, PERIODS, SHIFTS, WID, load_event, shot_zone
+from .data import COMPONENTS, LEN, PERIODS, PKEY, SHIFTS, WID, load_event, shot_zone
+from .goals import BRACKET, period_breakdown
 from .model import fit_event_model, team_theta
 from .preview import build_preview
 from .sim import simulate
@@ -36,9 +38,10 @@ SCHEMA = "cyber-scout/dashboard@1"
 DEFAULT_TEAM = os.environ.get("DASH_TEAM", "frc4911")
 VIDEO_LAG = 600            # replay: video robot data assumed available 10 min after TBA posts the result
 POST_LAG = 300             # when TBA has no post_result_time: result assumed posted 5 min after the match
-PLAYOFF_VISIBLE = 1500     # replay: a playoff match's alliances count as known 25 min before it is played
+PLAYOFF_VISIBLE = 1500     # replay: the alliances count as known 25 min before the first playoff match
+SAME_DAY = 8 * 3600        # a late schedule is made up overnight
+FINAL = 14                 # the final's place after the 13 double-elimination sets
 SNAP_STEP = 1800
-ENGAGE = 0.7               # fraction of the target's active-shift time a dedicated defender actually affects (a priori)
 CLIMB_MATTERS = 0.05       # climb lever shown only when >= 5% of robot-matches at the event end on the tower
 DISAGREE_RATING = 15.0     # ratings table: blend vs EPA chip when |diff| >= max(15 pts, 1.5 sd)
 GENERIC_RETAINED = 0.75    # shot rate kept while defended when there is no event data at all (a priori)
@@ -72,27 +75,159 @@ def label(m):
 
 
 # ------------------------------------------------------------------------------------------------- as-of view
+def bracket_set(m):
+    """place of a playoff match in the 8-alliance double elimination: its set 1-13, or FINAL."""
+    return FINAL if m["comp_level"] == "f" else m["order"][1]
+
+
+FEEDERS = {s: [(x[0], int(x[1:])) for x in (a, b) if x[0] in "WL"] for s, a, b in BRACKET + [(FINAL, "W11", "W13")]}
+
+
+def sched_time(m):
+    return m.get("sched_time") or m["time"]
+
+
+def _third_final(E, asof=None):
+    """TBA lists a third final before anyone knows there will be one: it exists only when the first two were split."""
+    two = [f for f in E["tba"] if f["comp_level"] == "f" and f["order"][2] < 3]
+    return all(f["played"] and (asof is None or posted(f) <= asof) for f in two) and len({f.get("winner") for f in two}) > 1
+
+
+def _alliances_known(E, asof):
+    """playoff match -> could its two alliances be known at `asof`?  Round one: once the quals are done and the playoffs
+    are about to start.  Later sets: once the sets that feed them are posted."""
+    po = [m for m in E["tba"] if m["comp_level"] != "qm"]
+    ready = all(posted(m) <= asof for m in E["tba"] if m["comp_level"] == "qm") and \
+        asof >= min([sched_time(m) for m in po] or [0]) - PLAYOFF_VISIBLE
+    double = {m["order"][1] for m in po if m["comp_level"] == "sf"} >= {1, 2, 3, 4}
+    done = {}
+    for m in po:                                  # a set is over when all its played matches are posted
+        s = bracket_set(m)
+        done[s] = done.get(s, True) and m["played"] and posted(m) <= asof
+
+    def known(m):
+        if not ready:
+            return False
+        if not double:
+            return asof >= sched_time(m) - PLAYOFF_VISIBLE
+        s = bracket_set(m)
+        if s == FINAL and m["order"][2] >= 3:
+            return _third_final(E, asof)
+        return all(done.get(f) for _, f in FEEDERS.get(s, []))
+    return known
+
+
+def _running_late(tba, now):
+    """[(scheduled time, seconds late)]: how late the last played match started, and how overdue the next one is by now."""
+    last = next((m for m in reversed(tba) if m["played"] and m.get("sched_time")), None)
+    nxt = next((m for m in tba if not m["played"]), None)
+    return [(m["sched_time"], max(0, t - m["sched_time"])) for m, t in ((last, last and last["time"]), (nxt, now))
+            if m and m.get("sched_time")]
+
+
 def asof_view(E, asof, video_lag=VIDEO_LAG):
     """Copy of E where only results posted before `asof` count as played and only their video (after video_lag)
-    exists.  Playoff matches whose alliances could not be known yet are dropped."""
+    exists.  A match still to come then has its scheduled time, not the time it was really played (predicted_time adds
+    how late the event is running that day); playoff matches whose alliances could not be known yet are dropped."""
     if asof is None:
-        return E
+        if _third_final(E):
+            return E
+        tba = [m for m in E["tba"] if m["played"] or m["comp_level"] != "f" or m["order"][2] < 3]
+        return dict(E, tba=tba, by_key={m["key"]: m for m in tba})
     V = dict(E)
     tba = []
-    quals_done = all(posted(m) <= asof for m in E["tba"] if m["comp_level"] == "qm")
+    known = _alliances_known(E, asof)
     for m in E["tba"]:
-        if m["comp_level"] != "qm" and not (quals_done and asof >= m["time"] - PLAYOFF_VISIBLE):
+        if m["comp_level"] != "qm" and not known(m):
             continue
-        if m["played"] and posted(m) > asof:
-            m = {k: v for k, v in m.items() if k not in ("red", "blue", "red_win")}
-            m["played"] = False
+        if not m["played"] or posted(m) > asof:
+            m = {k: v for k, v in m.items() if k not in ("red", "blue", "red_win", "winner", "post_time", "predicted_time")}
+            m["played"], m["time"] = False, sched_time(m)
         tba.append(m)
+    tba.sort(key=lambda m: (m["time"], m["order"]))
+    late = _running_late(tba, asof)
+    for m in tba:
+        if not m["played"]:
+            m["predicted_time"] = m["time"] + max([s for t, s in late if 0 <= m["time"] - t < SAME_DAY] or [0])
     V["tba"] = tba
     V["by_key"] = {m["key"]: m for m in tba}
     vis = {m["key"] for m in tba if m["played"] and posted(m) + video_lag <= asof}
     V["video"] = {"alliance": [b for b in E["video"]["alliance"] if b["match"] in vis],
                   "robot": [r for r in E["video"]["robot"] if r["match"] in vis]}
     return V
+
+
+# ------------------------------------------------------------------------------------------------- the playoffs
+def _sets(V):
+    """{bracket set: {"red", "blue": team lists, "won": colour or None, "m": last match}} from the visible matches."""
+    out, fin = {}, {}
+    for m in sorted((m for m in V["tba"] if m["comp_level"] != "qm" and m["teams"]["red"] and m["teams"]["blue"]),
+                    key=lambda m: m["order"]):
+        s = bracket_set(m)
+        won = None
+        if m["played"]:
+            won = m.get("winner") or {1.0: "red", 0.0: "blue"}.get(m.get("red_win"))
+            if s == FINAL:                        # best of three
+                fin[won] = fin.get(won, 0) + 1
+                won = won if won and fin[won] >= 2 else None
+        out[s] = {"red": m["teams"]["red"], "blue": m["teams"]["blue"], "won": won, "m": m}
+    return out
+
+
+SEEDS = {(s, c): int(x[1:]) for s, a, b in BRACKET for c, x in (("red", a), ("blue", b)) if x[0] == "A"}
+
+
+def _alliance_no(sets, teams):
+    """1-8 for an alliance, from the round-one set it (or two of it: a backup may play) started in."""
+    return next((n for (s, c), n in SEEDS.items() if s in sets and len(set(teams) & set(sets[s][c])) >= 2), None)
+
+
+def _who(sets, src):
+    """alliances that can still come out of ("W"|"L", set) -> [team list]."""
+    how, s = src
+    x = sets.get(s)
+    if x and x["won"]:
+        return [x[x["won"] if how == "W" else ("blue" if x["won"] == "red" else "red")]]
+    if x:
+        return [x["red"], x["blue"]]
+    return [t for f in FEEDERS.get(s, []) for t in _who(sets, f)]
+
+
+def playoff_state(E, V, team, now):
+    """(phase, next_playoff): quals -> selection (quals done, alliances not known yet) -> playoffs -> out (not picked, or
+    knocked out) -> done (we won it, or the event is over).  next_playoff = our next set while its opponent is open."""
+    quals = [m for m in V["tba"] if m["comp_level"] == "qm"]
+    if not quals or any(not m["played"] for m in quals):
+        return "quals", None
+    end = V["info"].get("end_date")
+    over = bool(end) and now > time.mktime(time.strptime(end, "%Y-%m-%d")) + 2 * 86400     # any timezone is past it
+    sets = _sets(V)
+    if not sets:
+        return ("done" if over else "selection"), None
+    if over or (sets.get(FINAL) or {}).get("won"):
+        return "done", None
+    ours = {s: ("red" if team in x["red"] else "blue") for s, x in sets.items() if team in x["red"] + x["blue"]}
+    if not {1, 2, 3, 4} <= set(sets):              # not the 8-alliance bracket: only what the matches say
+        return ("playoffs" if ours else "out"), None
+    if not ours:
+        return "out", None
+    last = max(ours)
+    x = sets[last]
+    if last == FINAL or not x["won"]:
+        return "playoffs", None                     # that match has its own plan
+    src = ("W" if x["won"] == ours[last] else "L", last)
+    nxt = next((s for s in sorted(FEEDERS) if src in FEEDERS[s]), None)
+    if nxt is None:
+        return "out", None
+    if nxt in sets:
+        return "playoffs", None
+    other = next(f for f in FEEDERS[nxt] if f != src)
+    ms = [m for m in E["tba"] if m["comp_level"] != "qm" and bracket_set(m) == nxt]
+    return "playoffs", {
+        "set": nxt, "label": "Final 1" if nxt == FINAL else f"Playoff {nxt}", "time": sched_time(ms[0]) if ms else None,
+        "feeders": [f"{'winner' if other[0] == 'W' else 'loser'} of playoff {other[1]}"],
+        "candidates": sorted(({"alliance": _alliance_no(sets, t), "teams": list(t)} for t in _who(sets, other)),
+                             key=lambda c: c["alliance"] or 99)}
 
 
 # ------------------------------------------------------------------------------------------------- ratings
@@ -185,14 +320,30 @@ def _lib_teams(X):
     return (X.get("lib_teams") or {}) if X is not None and X.get("has_library") else None
 
 
-def next_match_plan(E_v, M, m, team, sims=6000, seed=0, X=None, cov=None, epa_wp=None, auto_bias=None, asof_stamp=None):
-    """plan for one of our matches (any remaining match, not only the next).  X/cov/epa_wp/auto_bias feed the queue
-    card (matchday.queue_card); without them the card is omitted (old behaviour)."""
+def upcoming_of(V, team):
+    """our matches still to play, next first (by when they really start, once TBA predicts that)."""
+    return sorted((m for m in V["tba"] if not m["played"] and team in m["teams"]["red"] + m["teams"]["blue"]),
+                  key=lambda m: (m.get("predicted_time") or m["time"], m["order"]))
+
+
+def plan_index(V, team, key):
+    return [m["key"] for m in upcoming_of(V, team)].index(key)
+
+
+def simulate_plan(M, m, i, seed=0, sims=6000):
+    """THE simulation of our i-th match to come: win chance, score, periods and RP on every page come from these draws
+    (dashboard plan, schedule.json).  The next match gets more of them."""
+    return simulate(M, m["teams"]["red"], m["teams"]["blue"], n=sims if i == 0 else max(2000, sims // 2), seed=seed, raw=True)
+
+
+def next_match_plan(E_v, M, m, team, S, seed=0, X=None, cov=None, epa_wp=None, auto_bias=None, asof_stamp=None):
+    """plan for one of our matches (any remaining match, not only the next).  S = simulate_plan(..): the one simulation
+    behind every number.  X/cov/epa_wp/auto_bias feed the queue card (matchday.queue_card); without them the card is
+    omitted (old behaviour)."""
     us = "red" if team in m["teams"]["red"] else "blue"
     them = "blue" if us == "red" else "red"
-    P = build_preview(E_v, m["key"], asof="prior", sims=sims, seed=seed, M=M, lib_teams=_lib_teams(X))
+    P = build_preview(E_v, m["key"], asof="prior", sims=S["n_sims"], seed=seed, M=M, lib_teams=_lib_teams(X), S=S)
     red, blue = m["teams"]["red"], m["teams"]["blue"]
-    S = simulate(M, red, blue, n=sims, seed=seed + 11, raw=True)
     raw = S["raw"]["alliances"]
     sc = {}
     for a in ("red", "blue"):
@@ -207,7 +358,10 @@ def next_match_plan(E_v, M, m, team, sims=6000, seed=0, X=None, cov=None, epa_wp
     prediction = {"win_prob": flip(p_red), "score": sc, "p_win_auto": _r(p_auto_us, 3),
                   "win_prob_if_auto_won": _r(win_if_won, 3), "win_prob_if_auto_lost": _r(win_if_lost, 3),
                   "margin_mean": _r(S["margin"]["mean"] * (1 if us == "red" else -1), 1),
-                  "schedule_value_fuel": pr["schedule_value_fuel"], "n_sims": sims}
+                  "schedule_value_fuel": pr["schedule_value_fuel"], "n_sims": S["n_sims"]}
+    b = period_breakdown(S, us)                     # periods + fouls add up to the score
+    prediction.update(periods=[{"k": PKEY[r["period"]], "ours": r["ours"], "theirs": r["theirs"], "our_active_p": r["our_active_p"]}
+                               for r in b["periods"]], periods_unit="points", fouls=b["fouls"], summary=b["summary"])
     robots = {r["team"]: r for r in P["robots"]}
     # ---- defence: their active shifts are our inactive shifts
     p_them_auto = 1 - p_auto_us
@@ -225,7 +379,7 @@ def next_match_plan(E_v, M, m, team, sims=6000, seed=0, X=None, cov=None, epa_wp
             ret, basis = GENERIC_RETAINED, "assumption: defended robots keep ~75% of their shot rate"
         r = robots[t]
         act = sum(r["expected_fuel"]["by_period"][s] for s in SHIFTS)
-        gain = act * max(0.0, 1.0 - min(ret, 1.0)) * ENGAGE
+        gain = act * max(0.0, 1.0 - min(ret, 1.0)) * MD.ENGAGE
         tz = r.get("top_zones")
         where = None
         ztxt = "no verified shot locations yet"
@@ -240,7 +394,7 @@ def next_match_plan(E_v, M, m, team, sims=6000, seed=0, X=None, cov=None, epa_wp
             "rate_retained": _r(ret, 2), "basis": "measured" if basis.startswith("measured") else "assumption",
             "why": (f"{_num(t)} is expected to score ~{act:.0f} FUEL in its live shifts ({' + '.join(likely)} "
                     f"in {max(p_them_auto, 1 - p_them_auto) * 100:.0f}% of sims). {basis[0].upper() + basis[1:]}; with "
-                    f"~{ENGAGE * 100:.0f}% engagement that is ~{gain:.0f} FUEL denied. {ztxt[0].upper() + ztxt[1:]}. "
+                    f"~{MD.ENGAGE * 100:.0f}% engagement that is ~{gain:.0f} FUEL denied. {ztxt[0].upper() + ztxt[1:]}. "
                     f"Their live shifts are our inactive shifts, so the defender gives up little counted FUEL.")})
     defend.sort(key=lambda d: -(d["expected_gain_fuel"] or 0))
     top_scorer = max(defend, key=lambda d: d["active_fuel"] or 0)["target"] if defend else None
@@ -280,13 +434,13 @@ def next_match_plan(E_v, M, m, team, sims=6000, seed=0, X=None, cov=None, epa_wp
                         "p_climb": {k: cl["end"][k] for k in ("L1", "L2", "L3")}, "p_any": _r(1 - (cl["end"]["L0"] or 0), 3),
                         "auto_l1": cl["auto_l1"], "n_obs": cl["n_obs"], "expected_pts": cl["expected_pts"]})
     lbl, short = label(m)
-    nm = {"key": m["key"], "label": lbl, "short": short, "time": m["time"], "alliance": us,
+    nm = {"key": m["key"], "label": lbl, "short": short, "time": sched_time(m),
+          "start_est": m.get("predicted_time") or sched_time(m), "alliance": us,
           "partners": [t for t in m["teams"][us] if t != team], "opponents": list(m["teams"][them]),
           "teams": {"red": red, "blue": blue},
-          "prediction": prediction,
+          "prediction": prediction, "watch": MD.watch(P, them, cov), "robots": MD.robot_facts(P, E_v, us, X, cov),
           "plan": {"defend": defend, "suggested_defender": dfd,
-                   "auto": auto, "endgame": endgame, "key_factors": _our_factors(P["key_factors"], set(m["teams"][us]))},
-          "preview_url": f"preview/{m['key']}.json"}
+                   "auto": auto, "endgame": endgame, "key_factors": _our_factors(P["key_factors"], set(m["teams"][us]))}}
     if asof_stamp:
         nm["as_of"] = asof_stamp
     if X is not None:
@@ -295,7 +449,7 @@ def next_match_plan(E_v, M, m, team, sims=6000, seed=0, X=None, cov=None, epa_wp
         prediction["win_prob_epa"] = q["win_prob_epa"]
         prediction["models_disagree"] = q["models_disagree"]
         prediction["rp"] = {"us": q["rp"]["us"], "them": q["rp"]["them"]}
-    return nm, P
+    return nm
 
 
 # ------------------------------------------------------------------------------------------------- our team levers
@@ -436,8 +590,8 @@ class Context:
         return self._bt_rows
 
 
-def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, seed=0, previews=None):
-    """-> (dashboard dict, {match_key: preview dict} for previews requested)."""
+def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, seed=0):
+    """-> dashboard dict."""
     t0 = time.time()
     E = ctx.E
     V = asof_view(E, asof)
@@ -488,25 +642,22 @@ def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, se
     # ---- our next match
     mine = sorted([m for m in V["tba"] if team in m["teams"]["red"] + m["teams"]["blue"]],
                   key=lambda m: (m["time"], m["order"]))
-    upcoming = [m for m in mine if not m["played"]]
-    nxt = None
-    prev_out = {}
+    nxt = last = None
     plans = []
-    X = MD.event_extras(V, cov, {t: set(c["keys_full"]) for t, c in cov.items()}, lib=ctx.library)
+    X = MD.event_extras(V, cov, {t: set(c["keys_full"]) for t, c in cov.items()},
+                        lib=MD.library_asof(ctx.library, V))
     s_epa = MD.epa_sd(bt_rows, asof)
     bt_asof = MD.backtest_asof(bt_rows, asof)
     qp_sorted = sorted(qp, key=lambda m: m["time"])
     stamp = {"ts": int(now), "asof": int(asof) if asof is not None else None, "quals_played": len(qp),
-             "last_result": label(qp_sorted[-1])[1] if qp_sorted else None}
-    for i, um in enumerate(upcoming):
+             "quals_total": len(quals), "last_result": label(qp_sorted[-1])[1] if qp_sorted else None}
+    for i, um in enumerate(upcoming_of(V, team)):
         ce = [sum(cepa.value(t)["total"] for t in um["teams"][a]) for a in ("red", "blue")]
         p_epa_red = float(stats.norm.cdf((ce[0] - ce[1]) / s_epa))
         us_ = "red" if team in um["teams"]["red"] else "blue"
-        pl, P = next_match_plan(V, M, um, team, sims=sims_match if i == 0 else max(2000, sims_match // 2), seed=seed,
-                                X=X, cov=cov, epa_wp=p_epa_red if us_ == "red" else 1 - p_epa_red,
-                                auto_bias=bt_asof.get("auto_bias_recent"), asof_stamp=stamp)
-        plans.append(pl)
-        prev_out[um["key"]] = P
+        plans.append(next_match_plan(V, M, um, team, simulate_plan(M, um, i, seed, sims_match), seed=seed,
+                                     X=X, cov=cov, epa_wp=p_epa_red if us_ == "red" else 1 - p_epa_red,
+                                     auto_bias=bt_asof.get("auto_bias_recent"), asof_stamp=stamp))
     if plans:
         nxt = plans[0]
     # ---- schedule + trend (pre-match win prob for played matches from a fit with only earlier matches)
@@ -518,7 +669,8 @@ def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, se
         lbl, short = label(m)
         if m["played"]:
             Mb = fit_event_model(V, m["time"], use_video=True, epa_prior=ctx.prior)
-            S = simulate(Mb, m["teams"]["red"], m["teams"]["blue"], n=2000, seed=seed + 3)
+            S = simulate(Mb, m["teams"]["red"], m["teams"]["blue"], n=2000, seed=seed + 3, raw=True)
+            last = MD.last_match(m, S, team, V, short)
             wp = S["p_red_win"] if us == "red" else 1 - S["p_red_win"]
             res = {"red": m["red"]["score"], "blue": m["blue"]["score"],
                    "won": m[us]["score"] > m[them]["score"], "tie": m[us]["score"] == m[them]["score"],
@@ -530,12 +682,7 @@ def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, se
                           "fuel_made": _fuel_made(V, m["key"], team, set(cov.get(team, {}).get("keys_full") or [])), "alliance_fuel": m[us]["fuel_count"],
                           "won": res["won"]})
         else:
-            pl = next((p for p in plans if p["key"] == m["key"]), None)
-            if pl:
-                wp = pl["prediction"]["win_prob"]       # one win % per match everywhere
-            else:
-                S = simulate(M, m["teams"]["red"], m["teams"]["blue"], n=2000, seed=seed + 5)
-                wp = S["p_red_win"] if us == "red" else 1 - S["p_red_win"]
+            wp = next(p for p in plans if p["key"] == m["key"])["prediction"]["win_prob"]    # one win % per match everywhere
             res = None
         pm = pm_by_key.get(m["key"])
         if not m["played"]:
@@ -548,7 +695,6 @@ def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, se
                       "bonus_probs": ({k: _r(v, 3) for k, v in pm[us].items() if not isinstance(v, dict)} if pm else None),
                       "bonus_probs_them": ({k: _r(v, 3) for k, v in pm[them].items() if not isinstance(v, dict)}
                                            if pm else None),
-                      "preview_url": f"preview/{m['key']}.json",
                       "analyze_url": f"#/{E['event']}/a/{m['key']}" if m["played"] else None})
     our = {"team": team, "levers": levers(M, team, E["teams"]), "trend": trend,
            "blend": blend_rating(M, team), "projection": proj.get(team)}
@@ -556,6 +702,7 @@ def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, se
     allq = [m for m in E["tba"] if m["comp_level"] == "qm"]
     times = [m["time"] for m in E["tba"] if m.get("time") is not None]    # none yet / an offseason schedule without times
     info = E["info"]
+    phase, next_playoff = playoff_state(E, V, team, now)
     out = {
         "schema": SCHEMA, "generated": int(time.time()),
         "event": {"key": E["event"], "name": info.get("name"), "short_name": info.get("short_name"),
@@ -565,7 +712,7 @@ def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, se
                   "now": int(now), "asof": int(asof) if asof is not None else None,
                   "quals_played": len(qp), "quals_total": len(allq),
                   "playoffs": any(m["comp_level"] != "qm" for m in V["tba"])},
-        "team": team, "next_match": nxt, "plans": plans, "ratings": ratings, "our_team": our, "schedule": sched,
+        "team": team, "phase": phase, "next_playoff": next_playoff, "last_match": last, "next_match": nxt, "plans": plans, "ratings": ratings, "our_team": our, "schedule": sched,
         "model": {"backtest": BACKTEST_REF, "backtest_asof": bt_asof,
                   "epa_source": {"display": "statbotics" if ctx.sb.get("ok") else "local",
                                  "prior": "local (earlier events this season, TBA)" if (ctx.prior or {}).get("sources", {}).get("local_events") else
@@ -584,19 +731,13 @@ def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, se
                       "Rank projection: remaining quals simulated with team strengths drawn once per simulated event; "
                       "RP = 3 win / 1 tie + ENERGIZED (>=100 FUEL) + SUPERCHARGED (>=360 FUEL) + TRAVERSAL (>=50 tower pts); "
                       "TBA tiebreakers avg match pts (no fouls), avg auto FUEL, avg tower pts.",
-                      f"Defence gains assume ~{ENGAGE * 100:.0f}% engagement during the target's active shifts; "
+                      f"Defence gains assume ~{MD.ENGAGE * 100:.0f}% engagement during the target's active shifts; "
                       "rate retained is measured only where the defense library's per-team estimate is significant "
                       "(basis field); otherwise the event-wide effect, an assumption.",
                       "Not modelled in the simulator: defence/congestion interactions, per-team fouls."],
                   "build_s": None}}
     out["model"]["build_s"] = round(time.time() - t0, 2)
-    if previews:
-        for m in mine if previews == "team" else [m for m in V["tba"]]:
-            if m["key"] in prev_out:
-                continue
-            prev_out[m["key"]] = build_preview(V, m["key"], asof="prior", sims=4000, seed=seed,
-                                               epa_prior=ctx.prior, lib_teams=_lib_teams(X))
-    return out, prev_out
+    return out
 
 
 # ------------------------------------------------------------------------------------------------- snapshots
@@ -641,11 +782,10 @@ def _dump(obj, path):
     return os.path.getsize(path)
 
 
-def site_build(data_dir, event, team=DEFAULT_TEAM, out_dir=None, previews="team", snapshots=False, offline=False,
-               log=None):
-    """Entry point for the worker's build_site(): writes dashboard.json, dashboard.<team>.json, preview/<match>.json
-    (and, with snapshots=True, any missing dash/<ts>.json + dash/index.json).  Progress goes to stderr."""
-    argv = [data_dir, event, "--team", team, "--site", "--previews", previews]
+def site_build(data_dir, event, team=DEFAULT_TEAM, out_dir=None, snapshots=False, offline=False, log=None):
+    """Entry point for the worker's build_site(): writes dashboard.json, dashboard.<team>.json (and, with
+    snapshots=True, any missing dash/<ts>.json + dash/index.json).  Progress goes to stderr."""
+    argv = [data_dir, event, "--team", team, "--site"]
     if out_dir:
         argv += ["--out-dir", out_dir]
     if snapshots:
@@ -668,7 +808,6 @@ def main(argv=None):
     ap.add_argument("--snapshots", action="store_true")
     ap.add_argument("--only-missing", action="store_true", help="snapshots: skip dash/<ts>.json files that exist "
                     "(past snapshots only change when video is reprocessed); the last one is always rebuilt")
-    ap.add_argument("--previews", choices=["none", "team", "all"], default=None)
     ap.add_argument("--sims-rank", type=int, default=2000)
     ap.add_argument("--sims-match", type=int, default=6000)
     ap.add_argument("--offline", action="store_true")
@@ -681,7 +820,7 @@ def main(argv=None):
     ev = ctx.E["event"]
     team = a.team if a.team.startswith("frc") else f"frc{a.team}"
     if not a.site and not a.snapshots:
-        D, _ = build(ctx, team, a.asof, a.sims_rank, a.sims_match)
+        D = build(ctx, team, a.asof, a.sims_rank, a.sims_match)
         s = json.dumps(D, separators=(",", ":"), default=float)
         if a.out:
             open(a.out, "w").write(s)
@@ -691,21 +830,19 @@ def main(argv=None):
         return
     out_dir = a.out_dir or os.path.join(ctx.data_dir, "site", "api", ev)
     if a.site:
-        previews = a.previews or "team"
-        D, P = build(ctx, team, a.asof, a.sims_rank, a.sims_match, previews=None if previews == "none" else previews)
+        D = build(ctx, team, a.asof, a.sims_rank, a.sims_match)
         n1 = _dump(D, os.path.join(out_dir, "dashboard.json"))
         _dump(D, os.path.join(out_dir, f"dashboard.{team}.json"))
-        for k, p in P.items():
-            _dump(p, os.path.join(out_dir, "preview", f"{k}.json"))
+        shutil.rmtree(os.path.join(out_dir, "preview"), ignore_errors=True)     # written until 2026-12, read by no page
         extra = []
         if a.teams:
             extra = ctx.E["teams"] if a.teams == "all" else [t if t.startswith("frc") else f"frc{t}" for t in a.teams.split(",")]
         for t in extra:
             if t == team:
                 continue
-            Dt, _ = build(ctx, t, a.asof, a.sims_rank, a.sims_match)
+            Dt = build(ctx, t, a.asof, a.sims_rank, a.sims_match)
             _dump(Dt, os.path.join(out_dir, f"dashboard.{t}.json"))
-        print(f"dashboard.json {n1 / 1024:.0f} KB, {len(P)} previews, {len(extra)} extra perspectives "
+        print(f"dashboard.json {n1 / 1024:.0f} KB, {len(extra)} extra perspectives "
               f"({time.time() - T0:.1f}s)", file=sys.stderr)
     if a.snapshots:
         ts_list, tz = snapshot_times(ctx.E)
@@ -723,13 +860,7 @@ def main(argv=None):
                     continue
                 except Exception:
                     pass
-            D, _ = build(ctx, team, ts, a.sims_rank, a.sims_match, seed=0)
-            for r in D["schedule"]:
-                r["preview_url"] = None        # previews on disk reflect current data, not this asof
-            for pl in D.get("plans") or []:
-                pl["preview_url"] = None       # the plan itself (stamped as_of) is the snapshot's record
-            if D["next_match"]:
-                D["next_match"]["preview_url"] = None
+            D = build(ctx, team, ts, a.sims_rank, a.sims_match, seed=0)
             n = _dump(D, fp)
             lbl = datetime.datetime.fromtimestamp(ts, tz).strftime("%a %H:%M")
             index.append({"ts": ts, "label": lbl, "quals_played": D["event"]["quals_played"]})

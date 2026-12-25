@@ -25,7 +25,7 @@ from collections import Counter, defaultdict
 
 import numpy as np
 
-from .data import COMPONENTS, PERIODS, SHIFTS, PERIOD_T, shot_zone
+from .data import COMPONENTS, COV, PERIODS, SHIFTS, PERIOD_T, match_num, shot_zone
 
 DEFAULT_ALLIANCE = {"auto": 25.0, "trans": 8.0, "active": 70.0, "endgame": 40.0}   # pre-event guess (no data)
 LAM_GRID = np.exp(np.linspace(math.log(0.02), math.log(20.0), 41))
@@ -534,7 +534,6 @@ DESC = {   # name -> extractor on a robot-match record
     "pins": lambda r: _an(r, "defense", "pins"),
     "defended_s": lambda r: _an(r, "defended", "time_s"),
     "congestion": lambda r: _an(r, "congestion"),
-    "dead": lambda r: (None if _an(r, "reliability", "dead") is None else float(bool(_an(r, "reliability", "dead")))),
     "stalls": lambda r: _an(r, "reliability", "stalls"),
     "auto_made": lambda r: _an(r, "auto", "made"),
     "first_shot_teleop": lambda r: _an(r, "scoring", "first_shot_teleop"),
@@ -564,6 +563,7 @@ def _fit_descriptive(E, keys, teams):
         d["zones"] = _zones(R)
         d["by_period_made"] = _by_period(R)
         d["role"] = _role(R)
+        d["stops"], d["stops_of"] = _stops(R)
         out["team"][t] = d
     out["event_hub_state"] = _hub_state(recs)
     return out
@@ -635,6 +635,12 @@ def _by_period(R):
     tot = sum(s.values())
     return {"per_match": {p: round(s[p] / W, 2) for p in PERIODS},
             "share": {p: round(s[p] / tot, 3) for p in PERIODS} if tot else None, "w_sum": round(W, 2)}
+
+
+def _stops(R):
+    """the team's stops in verified matches (live/coverage.py rule), in play order: facts, never a shrunk rate"""
+    R = sorted((r for r in R if r.get("verified")), key=lambda r: (r["time"], match_num(r["match"])))
+    return COV.team_stops([{"m": COV.short(r["match"]), "stops": _an(r, "reliability", "stops")} for r in R])
 
 
 def _role(R):

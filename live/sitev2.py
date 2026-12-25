@@ -74,7 +74,11 @@ def web_track_analytics(a):
                     "arrive_t": eg.get("arrival_s"), "duration_s": eg.get("climb_duration_proxy_s"),
                     "stop_scoring_t": eg.get("last_shot_s") or eg.get("left_scoring_area_s"),
                     "points": eg.get("climb_points")},
-        "reliability": {"dead_s": re.get("dead_s"), "dead": re.get("dead_flag"), "stalls": re.get("n_stalls_5_15s"),
+        # stops: every stand-still >= 15 s in teleop; shots / intakes during it and the "dead" verdict are the shared rule's
+        # (coverage.apply_stops, in verified_team_files): it needs the match's shots, which this function doesn't see
+        "reliability": {"dead_s": re.get("dead_s"), "dead": None, "stalls": re.get("n_stalls_5_15s"),
+                        "stops": [{"t0": r["t0"], "s": r["dur"]} for r in re.get("stationary_runs_ge15s") or []
+                                  if r.get("kind") == "dead"] if re else None,
                         "low_coverage": re.get("low_coverage_flag")},
         "congestion": st.get("congestion_frac"), "role": st.get("role"), "role_basis": st.get("role_basis"),
         "coverage": {"feed_ok": _g(a, "coverage", "feed_ok"), "observed": re.get("observed_frac")},
@@ -135,7 +139,9 @@ def web_team_analytics(agg, per_match_web, id_conf=1.0):
                     "attempt_rate": round(sum(1 for x in per_match_web if x["endgame"]["attempted"]) / nm, 2),
                     "arrive_t": L("endgame.arrival_s"), "duration_s": L("endgame.climb_duration_proxy_s"),
                     "stop_scoring_t": L("endgame.left_scoring_area_s"), "n": len(per_match_web)},
-        "reliability": {"dead_matches": agg.get("dead_matches"), "n": agg.get("n_matches"),
+        "reliability": {"dead_matches": sum(1 for x in per_match_web if (x.get("reliability") or {}).get("dead")),
+                        "stopped_matches": sum(1 for x in per_match_web if (x.get("reliability") or {}).get("stops")),
+                        "n": agg.get("n_matches"),
                         "mean_dead_s": L("reliability.dead_s"), "low_coverage_matches": agg.get("low_coverage_matches")},
         # teleop shifts 1-4 split by whether the team's own hub was active (analytics._hub_phases)
         "hub": {ph: {**{k: L(f"strategy.hub_{ph}.{k}") for k in ("observed_s", "shots_pm", "made_pm", "passes_pm",
@@ -177,10 +183,34 @@ def _imp():
     return AN, COV
 
 
+def patch_reliability(tf, ms):
+    """t/<team>.json matches[].analytics.reliability := the match file's (stops / dead by the shared rule)."""
+    for m in tf.get("matches") or []:
+        d = ms.get(m.get("match"))
+        k = next((i for i, t in enumerate((d or {}).get("tracks") or []) if t.get("team") == tf.get("key")), None)
+        an = (d or {}).get("analytics") or []
+        if m.get("analytics") and k is not None and k < len(an) and an[k]:
+            m["analytics"]["reliability"] = an[k].get("reliability")
+
+
+def patch_event_matches(evj, ms):
+    """event.json matches[]: id_low (lowest robot ID confidence) and fuel_seen_share (FUEL seen / official), when known."""
+    _, COV = _imp()
+    for r in evj.get("matches") or []:
+        d = ms.get(r.get("key"))
+        for k, v in (("id_low", COV.id_low(d)), ("fuel_seen_share", COV.fuel_seen_share(d))):
+            if v is None:
+                r.pop(k, None)
+            else:
+                r[k] = v
+
+
 def verified_team_files(DATA, ev, log=print):
     """Rewrite site/api/<ev>/t/<team>.json aggregates from VERIFIED matches only (trust rule in live/coverage.py: v2 tracker
     and team_conf >= 0.6).  Unverified matches stay in `matches[]` (flag verified: false, replay links) but feed nothing:
     analytics, shots_map, intakes_map, heat, autos and routines are rebuilt from the verified ones; event.json teams[].q too.
+    Also finishes what needs the whole match file: stops / dead per robot (m/<key>.json, t/<team>.json) and event.json
+    matches[] id_low / fuel_seen_share.
     Pure post-processing of the files build_site wrote (+ DATA/events/<ev>/analytics/<k>.json for the raw per-track metrics)."""
     import json
     import os
@@ -201,6 +231,8 @@ def verified_team_files(DATA, ev, log=print):
         if fn.endswith(".json") and not fn.endswith(".fuel.json"):
             d = rd(os.path.join(mdir, fn))
             if d and d.get("key"):
+                if COV.apply_stops(d):
+                    wr(os.path.join(mdir, fn), d)
                 ms[d["key"]] = d
     ver = {k: COV.verified_teams(d) for k, d in ms.items()}
     raw = {}
@@ -260,6 +292,7 @@ def verified_team_files(DATA, ev, log=print):
         tf["verified_n"] = len(shorts)
         for m in tf.get("matches") or []:
             m["verified"] = m.get("match") in set(keys)
+        patch_reliability(tf, ms)
         tf["id_conf"] = round(float(np.mean(confs)), 2) if confs else None
         tf["team_conf"] = tf["id_conf"]
         tf["analytics"] = None
@@ -305,6 +338,7 @@ def verified_team_files(DATA, ev, log=print):
             tf = teams.get(t.get("key"))
             if tf:
                 t["q"], t["id_conf"], t["verified_n"] = tf["q"], tf["id_conf"], tf["verified_n"]
+        patch_event_matches(evj, ms)
         wr(evp, evj)
     log(f"sitev2: {len(teams)} team files rebuilt from verified matches only")
     return len(teams)
