@@ -1577,7 +1577,7 @@ if [ "$USE_IMAGES" = 1 ] && [ "$DOCKER_OK" = 1 ] && [ "$DRY" = 0 ]; then
   done
 fi
 if [ "$WITH_WORKER" = 0 ]; then
-  info "starting only: $SERVICES (no worker: matches aren't processed; a plain 'docker compose up -d' starts everything)"
+  info "starting only: $SERVICES (no worker: matches aren't processed; $([ "$NATIVE" = 1 ] && echo "run this again without --no-worker to add it" || echo "a plain 'docker compose up -d' starts everything"))"
 fi
 # shellcheck disable=SC2086  # word splitting of the service lists is intended
 if [ -n "$BUILD" ]; then

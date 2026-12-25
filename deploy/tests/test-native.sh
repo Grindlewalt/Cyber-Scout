@@ -13,7 +13,8 @@ XDG_RUNTIME_DIR="/run/user/$(id -u)"; export XDG_RUNTIME_DIR
 pass() { printf 'ok    %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*"; fails=$((fails + 1)); }
 is() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: got '$2', wanted '$3'"; fi; }
-has() { local n="$1" o="$2" p; shift 2; for p in "$@"; do grep -qE -- "$p" <<<"$o" || { fail "$n: lacks /$p/"; tail -n 30 <<<"$o"; return; }; done; pass "$n"; }
+has() { local n="$1" o p; o="$2"$'\n'"$(tr -s ' \n' '  ' <<<"$2")"; shift 2;         # (also as one line: the plan wraps its text)
+  for p in "$@"; do grep -qE -- "$p" <<<"$o" || { fail "$n: lacks /$p/"; tail -n 30 <<<"$o"; return; }; done; pass "$n"; }
 end() { rc=$?; if [ "$rc" != 0 ] || [ "$fails" != 0 ]; then echo "--- install.log"; tail -n 60 "$D/install.log" 2>/dev/null || true
   echo "--- services"; systemctl --user --no-pager -n 25 status "$NAME-*" 2>/dev/null || true; fi; rm -rf "$W"; }
 trap end EXIT
@@ -21,18 +22,20 @@ code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 pid() { systemctl --user show -p MainPID --value "$NAME-$1.service"; }
 inst() { bash "$ROOT/deploy/install.sh" --yes --dir "$D" --prefix "$NAME" "$@" 2>&1; }
 cs() { bash "$D/app/deploy/cyber-scout" "$@" 2>&1; }
+post() {  # post PATH JSON, as web/setup.js does it: with the token from the cookie
+  curl -s -b "$W/jar" -c "$W/jar" -o /dev/null "$URL/app/v1/session"
+  curl -s -b "$W/jar" -c "$W/jar" -H "X-CSRF-Token: $(awk '$6 == "cs_csrf" {print $7}' "$W/jar")" -H 'Content-Type: application/json' -d "$2" "$URL/app/v1$1"
+}
+sign_in() { rm -f "$W/jar"; touch "$W/jar"; post /auth/login "{\"username\": \"coach\", \"password\": \"$1\"}" >/dev/null; }
 sign_up() {  # the first admin, as web/setup.js makes it; the cookies stay in $W/jar
-  curl -s -c "$W/jar" -o /dev/null "$URL/app/v1/session"
-  local t; t="$(awk '$6 == "cs_csrf" {print $7}' "$W/jar")"
-  curl -s -b "$W/jar" -c "$W/jar" -H "X-CSRF-Token: $t" -H 'Content-Type: application/json' \
-    -d "{\"setup_code\": \"$(cat "$D/data/setup-code.txt")\", \"username\": \"coach\", \"password\": \"correct horse 1\"}" "$URL/app/v1/setup"
+  touch "$W/jar"; post /setup "{\"setup_code\": \"$(cat "$D/data/setup-code.txt")\", \"username\": \"coach\", \"password\": \"correct horse 1\"}"
 }
 
 if [ "${1:-fresh}" = switch ]; then
   out="$(inst --port "$P" --source "$ROOT" --no-worker --cpu)" || { echo "$out"; fail "the Docker install"; exit 1; }
   has "a server in Docker" "$out" "Cyber-Scout is running"; has "an account there" "$(sign_up)" '"username": *"coach"'
   out="$(inst --native --no-worker)" || { echo "$out"; fail "the switch to --native"; exit 1; }
-  has "the same server without Docker" "$out" "Its Docker" "removing its Docker containers done" "Cyber-Scout is running"
+  has "the same server without Docker" "$out" "Its Docker containers are removed" "removing its Docker containers done" "Cyber-Scout is running"
   is "no container is left" "$(docker ps -aq --filter "label=com.docker.compose.project=$NAME" | wc -l)" 0
   [ ! -e "$D/docker-compose.yml" ] && pass "nobody can start the containers by mistake" || fail "docker-compose.yml is still there"
   is "still signed in" "$(code -b "$W/jar" "$URL/app/v1/auth/check")" 204
@@ -85,7 +88,9 @@ print(subprocess.run([os.environ['YTDLP'], '--version'], capture_output=True, te
 print(subprocess.run(['ffprobe', '-version'], capture_output=True, text=True).stdout[:7])")" "imports ok $D/data/media" "^20[0-9.]+ deno 2" "^ffprobe"
 out="$(cs doctor || true)"; echo "$out" | sed 's/^/      /'
 has "doctor" "$out" "ok +web is running" "ok +worker is running" "ok +the app answers" "no graphics card is used" "robot detector .* is missing" "1 to fix"
-has "accounts from the command line" "$(cs password)" "coach +admin"; has "a new password" "$(cs password coach)" "[A-Za-z0-9]{8,}"
+has "accounts from the command line" "$(cs password)" "coach +admin"; out="$(cs password coach)"; has "a new password" "$out" "new password for coach: [^ ]{8,}"
+is "it signs that person out everywhere" "$(code -b "$W/jar" "$URL/app/v1/auth/check")" 401
+sign_in "$(sed -n 's/^new password for coach: \([^ ]*\).*/\1/p' <<<"$out")"; is "and works" "$(code -b "$W/jar" "$URL/app/v1/auth/check")" 204
 has "the log" "$(timeout 4 bash "$D/app/deploy/cyber-scout" logs api 2>&1 || true)" "Uvicorn running|Application startup complete"
 has "a backup" "$(cs backup)" "Backup .*tar.gz"; b="$(ls "$D"/backups/cyber-scout-*.tar.gz)"
 w1="$(pid worker)"; a1="$(pid api)"; kill -9 "$a1"; sleep 9
