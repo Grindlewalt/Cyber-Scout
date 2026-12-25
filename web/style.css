@@ -90,7 +90,6 @@ body.bare .shell { grid-template-columns: minmax(0, 1fr); }  /* sidebar is displ
 .sb-item:hover { background: color-mix(in srgb, var(--plate-ink) 8%, transparent); color: var(--plate-ink); }
 .sb-item[aria-current="page"] { background: var(--plate-2); color: var(--plate-ink); font-weight: 600; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--plate-ink) 10%, transparent); }
 .sb-item[aria-current="page"] svg { color: var(--plate-accent); }
-.sb-item .rp { margin-left: auto; font-size: 11px; font-weight: 700; color: var(--caution); }
 /* Manage: plain items in the sidebar and the Command rail; one button with a list under it in the Top bar (app.js wireManage) */
 .sb-mbtn { display: none; font-family: inherit; background: none; border: 0; cursor: pointer; } .sb-mitems { display: contents; }
 @media (min-width: 761px) and (max-height: 900px) { html[data-style]:not([data-layout="topbar"]) .sidebar { gap: var(--sp-3); } html[data-style]:not([data-layout="topbar"]):not([data-layout="command"]) .sb-item { min-height: 31px; padding-top: 4px; padding-bottom: 4px; }
@@ -250,11 +249,7 @@ a.team, td a, .tm a { text-decoration-color: transparent; } a.team:hover, td a:h
 /* status tags: small, square-shouldered, outlined. Rounded pills are only for selectable filter chips. */
 .pill { display: inline-block; padding: 0 6px; border-radius: var(--r-tag); font-size: var(--fs-cap); line-height: 18px; border: 1px solid var(--line-strong); color: var(--ink-2); white-space: nowrap; }
 .pill.done { color: var(--ink); }
-.pill.processing { color: var(--ink); border-style: dashed; }
 .pill.no_video { color: var(--caution); border-color: var(--caution-line); background: var(--caution-tint); }
-.pill.failed, .pill.error { color: var(--bad); border-color: currentColor; }
-.conf { display: inline-block; width: 34px; height: 6px; border-radius: 3px; background: var(--surface-3); vertical-align: middle; overflow: hidden; }
-.conf > i { display: block; height: 100%; }
 .score { font-family: var(--font-num); font-stretch: var(--num-stretch); font-weight: 700; font-variant-numeric: tabular-nums; }
 .win { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 2px; }
 button { background: var(--surface); color: var(--ink); border: 1px solid var(--line-strong); border-radius: var(--r-s); padding: 6px var(--sp-3);
@@ -267,7 +262,6 @@ button.on { border-color: var(--accent); background: var(--accent-tint); color: 
 button.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
 button.primary:hover { background: color-mix(in srgb, var(--accent-fill) 88%, var(--ink)); border-color: transparent; }
 button.danger { color: var(--bad); }
-button.icon { display: inline-grid; place-items: center; width: 32px; padding: 0; } button.icon svg { width: 16px; height: 16px; }
 .mv-sm svg { width: 14px; height: 14px; vertical-align: -2px; }
 select { background: var(--surface); color: var(--ink); border: 1px solid var(--line-strong); border-radius: var(--r-s); padding: 6px var(--sp-2); font: inherit; font-size: var(--fs-foot); max-width: 100%; min-height: 32px; }
 .note { font-size: var(--fs-foot); color: var(--ink-2); margin-top: var(--sp-2); line-height: 1.5; }
@@ -415,25 +409,16 @@ canvas.field { width: 100%; display: block; border-radius: 8px; background: var(
 /* ============================================================== team page and shared scouting widgets */
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: var(--sp-4) var(--sp-5); }
 .tile { border-top: 1px solid var(--line); padding: var(--sp-2) 0 0; min-width: 0; }
-.tile b { display: block; font-family: var(--font-num); font-stretch: var(--num-stretch); font-size: var(--fs-t2); font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; } .tile b small { font-size: var(--fs-cap); color: var(--ink-2); font-weight: 500; }
-.tile span { color: var(--ink-2); font-size: var(--fs-cap); display: block; }
-.tile em { font-style: normal; font-size: var(--fs-cap); color: var(--ink-2); display: flex; align-items: center; gap: 6px; margin-top: 2px; }
 .spark { flex: none; }
 .bars { display: flex; flex-direction: column; gap: 6px; }
 .barrow { display: grid; grid-template-columns: 70px 1fr 64px; gap: 8px; align-items: center; font-size: var(--fs-foot); }
 .bl { color: var(--ink-2); } .bv { text-align: right; font-variant-numeric: tabular-nums; }
 .bt { height: 10px; background: var(--surface-3); border-radius: 5px; overflow: hidden; display: block; }
 .bt i { display: block; height: 10px; border-radius: 5px; }
-.pill.role { color: var(--ink); border-color: var(--line-strong); }
 tr.sel td { background: var(--sel); } 
-/* do-not-pick rows: muted ink (readable, not faded below contrast) and the team struck through */
-tr.dnp td { color: var(--ink-2); } tr.dnp .team { text-decoration: line-through; text-decoration-color: var(--bad); text-decoration-thickness: 2px; }
-#star.on, button.star.on { color: var(--caution); border-color: var(--caution-line); background: var(--caution-tint); }
-#star { display: inline-flex; align-items: center; gap: 6px; } #star svg { width: 16px; height: 16px; }
-span#star { padding: 5px 10px; border: 1px solid; border-radius: var(--r-s); font-size: var(--fs-foot); font-weight: 500; align-self: flex-start; }
+button.star.on { color: var(--caution); border-color: var(--caution-line); background: var(--caution-tint); }
 button.star { width: 30px; height: 30px; padding: 0; min-height: 0; display: inline-flex; align-items: center; justify-content: center; border-color: transparent; background: none; color: var(--ink-3); } button.star svg { width: 17px; height: 17px; }
 button.star:hover { background: var(--hover); color: var(--ink); border-color: transparent; }
-button.star[data-n].on { color: var(--bad); background: none; border-color: transparent; } button.star[data-s].on { background: none; border-color: transparent; }
 table.mini td { padding: 3px 4px; font-size: var(--fs-foot); }
 @media (max-width: 900px) { h1 { font-size: 21px; } }
 @media (max-width: 520px) { .controls { gap: 6px; } .tiles { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); } }
@@ -459,7 +444,6 @@ table.mini { font-size: var(--fs-foot); } table.mini th, table.mini td { padding
 .usrow td { background: var(--sel); font-weight: 600; } .usrow td:first-child { box-shadow: inset 3px 0 var(--accent); }
 .nextrow td { background: var(--sel); }
 table.rate { font-size: var(--fs-foot); } table.rate th, table.rate td { padding: 5px 7px; } table.rate th.sorted { color: var(--ink); }
-table.rate tr.grp th { cursor: default; border-bottom: 0; padding-bottom: 0; text-align: center; top: 0; }
 table.rate .bld { font-weight: 650; } table.rate .g2:not(.bld) { color: var(--ink-2); }
 table.rate th.g2:not(.bld), table.rate td.g2:not(.bld) { border-left: 1px solid var(--line); }
 table.rate .tm { position: sticky; left: 0; background: var(--surface); z-index: 1; max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
@@ -1063,10 +1047,6 @@ table.vp-grid tr.vp-sec th { position: static; text-align: left; padding: var(--
 .shotlegend > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .shotlegend i { width: 10px; height: 10px; margin: 0; border-radius: 50%; display: inline-block; flex: none; box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 22%, transparent); }
 .chip .chipn { margin-left: 4px; font-variant-numeric: tabular-nums; opacity: .7; }
-.pill.hp { color: var(--ink); white-space: normal; }
-.pill.hp.on { border-color: color-mix(in srgb, var(--good) 60%, transparent); background: color-mix(in srgb, var(--good) 12%, transparent); }
-.pill.hp.off { border-style: dashed; }
-.pill.hp.thin { color: var(--ink-3); background: none; border-color: var(--line); }
 .pill.thin { color: var(--caution); border-color: var(--caution-line); background: var(--caution-tint); }
 .hubph { display: grid; gap: var(--sp-2); }
 .hp-row { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-s); background: var(--surface-2); border-left: 3px solid var(--good); }
@@ -1075,7 +1055,6 @@ table.vp-grid tr.vp-sec th { position: static; text-align: left; padding: var(--
 .hp-d { margin-top: 3px; font-size: var(--fs-foot); line-height: 1.5; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .hp-d > span { white-space: nowrap; } .hp-n { color: var(--ink-3); }
 .hp-row.thin { border-left-style: dashed; } .hp-row.thin .hp-h b, .hp-row.thin .hp-d { color: var(--ink-3); }
-@media (min-width: 700px) { .chipbar.sep > .chips + .chips { padding-left: 14px; border-left: 1px solid var(--line); } }
 
 /* ============================================================== shared pieces (what they are for: top of this file) */
 .phone-only, .print-only { display: none !important; }
@@ -1084,9 +1063,9 @@ table.vp-grid tr.vp-sec th { position: static; text-align: left; padding: var(--
   body.listpage #app .dtop:not(:has(> div:not(:first-child))) { margin: 0; min-height: 0; padding: 0; }
   body.listpage main { padding-top: var(--sp-3); }
   /* list pages on a phone: each kind of control is one row (it scrolls inside itself), so the list starts under 250 px */
-  body.listpage #app :is(.chips, .sc .filters) { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; } body.listpage #app :is(.chips, .sc .filters) > * { flex: none; }
+  body.listpage #app .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; } body.listpage #app .chips > * { flex: none; }
   body.listpage .tm-ctl { flex-wrap: nowrap; margin: var(--sp-2) 0; }
-  body.listpage .tm-ctl .tm-q { flex: 1 1 0; min-width: 0; } body.listpage .tm-ctl .tm-n { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  body.listpage .tm-ctl .tm-q { flex: 1 1 0; min-width: 0; }
   body.listpage .dash.sc { gap: var(--sp-2); } body.listpage .dash.sc > .sc-banner { margin: 0; padding: 0; }
   body.listpage .dx { gap: 8px; } 
   /* picklist: the order chips, the list, then the rest of the order card */
@@ -1118,7 +1097,7 @@ table.vp-grid tr.vp-sec th { position: static; text-align: left; padding: var(--
 .fold.card { padding-top: var(--sp-2); padding-bottom: var(--sp-2); }
 @media (pointer: coarse) { .actrow > :is(button, a), .fold > summary { min-height: 44px; } }
 .term { white-space: nowrap; }
-.cs-nbready { margin-top: var(--sp-4); text-align: left; } .cs-nbready:empty { display: none; }
+.cs-nbready { margin-bottom: var(--sp-4); } .cs-nbready:empty { display: none; }
 /* a scout's first look (app.js firstLook): one line above the dashboard */
 #csnew { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0 var(--sp-3); max-width: calc(1320px - 2 * var(--gut)); margin: var(--sp-3) var(--gut) 0; padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4); border-radius: var(--r-m); background: var(--accent-tint); border: 1px solid var(--accent-line); }
 body:has(#csnew) #csvenue:not(:has(.cx-prog)) { display: none; }      /* one thing at a time */
@@ -1170,7 +1149,7 @@ body.bare .jp-btn { display: none; }
   @page { margin: 10mm; }
   html, body { background: #fff !important; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .print-only { display: block !important; } .no-print, .sidebar, .toolbar, .tabbar, .foot, .skip, .toasts, #gnotice, #readytop, #csnew, .hlp, .fx-t, .qchips, .actrow, .chips, .filters, .controls, .grip, .pl-ro, .tm-q, dialog, main :is(input[type=search], select) { display: none !important; }
+  .print-only { display: block !important; } .no-print, .sidebar, .toolbar, .tabbar, .foot, .skip, .toasts, #gnotice, #readytop, #csnew, .hlp, .fx-t, .qchips, .actrow, .chips, .controls, .grip, .pl-ro, .tm-q, dialog, main :is(input[type=search], select) { display: none !important; }
   .shell { display: block !important; } main, main#app { padding: 0 !important; margin: 0 !important; max-width: none !important; min-height: 0 !important; }
   body.listpage #app h1 { position: static !important; width: auto; height: auto; clip: auto; }
   /* a list of ~30 teams on one page: a bit smaller, tighter rows (the brief has its own size) */

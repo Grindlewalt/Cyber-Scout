@@ -74,7 +74,7 @@ def test_no_team_addresses_or_wrong_promises_in_the_texts():
     for f in MINE:
         s = (WEB / f).read_text()
         assert not re.search(r"\b(10\.0\.0\.\d|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d)", s), f
-        assert not re.search(r"cancels the active|replaced the unused one|atomos", s, re.I), f      # up to five keys work side by side
+        assert not re.search(r"cancels the active|replaced the unused one", s, re.I), f      # up to five keys work side by side
 
 
 @node

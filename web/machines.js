@@ -192,7 +192,7 @@
     await load();
     if (!here()) return;
     if (!D) {
-      $app.innerHTML = `<div class="empty err"><b>${off === "old" ? "This server can't show its machines yet" : off === "no" ? "You can't see the machines" : "The server can't be reached"}</b>${off === "old" ? "It runs an older version: an admin can update it in Admin, Status." : off === "no" ? "Ask an admin for access." : "This page is live only, so there is no saved copy of it."}<div class="controls"><button type="button" class="primary" data-again>Try again</button></div></div>`;
+      $app.innerHTML = `<div class="empty err"><b>${off === "old" ? "This server can't show its machines yet" : off === "no" ? "You can't see the machines" : "The server can't be reached"}</b>${off === "old" ? "It runs an older version: an admin can update it in Admin, Status." : off === "no" ? "Ask an admin for access." : "This page is live only, so there is no saved copy of it."}<div class="acts"><button type="button" class="primary" data-again>Try again</button></div></div>`;
       $app.querySelector("[data-again]").onclick = () => route(false); return;
     }
     const client = CS.sync && CS.sync.mode === "client" && CS.thisComputer;
@@ -297,7 +297,7 @@
   // what to do about a state, where the machine itself can't be told from here
   function advice(m) {
     if (m.state === "offline" && m.kind === "client" && !m.waiting_key) return "Is it awake, plugged in and on the Wi-Fi? It carries on by itself once it can reach the server. Its match goes to another machine after 10 minutes.";
-    if (m.state === "attention" && m.kind === "client") return "On that computer: open Cyber-Scout, then This device, Help with matches.";
+    if (m.state === "attention" && m.kind === "client") return "On that computer: open Cyber-Scout, then This device. “Help with this computer” says what is missing.";
     if (m.state === "attention" && m.kind === "gpu") return "It starts again by itself after a while. Its log says what went wrong.";
     if (m.state === "offline" && m.kind !== "client") return `On the server, run <span class="code">cyber-scout doctor</span>: it says what is wrong and how to fix it.`;
     return "";
@@ -335,8 +335,14 @@
   const NEEDS = `<p>Any laptop or PC on Mac, Windows or Linux. With a good graphics card it tracks matches; without one it can still record the livestream. It works by itself, and you can keep using the computer.</p>`;
   async function lineFor(key) {
     const [url, ad] = await Promise.all([CS.shareUrl(`machines/key/${key}`), CS.addresses()]);
-    const server = url.split("/#")[0], dl = ad && ad.downloads && ad.downloads.url;
-    return { url, server, lines: dl ? CS.installLines(dl, key, { server, process: true }) : null };
+    const server = url.split("/#")[0]; let dl = ad && ad.downloads && ad.downloads.url, gone = false;
+    // signed out (the usual case for the link): nobody says where the files are, so look where this page comes from. The key isn't sent
+    if (!dl && !ad && CS.sync && CS.sync.mode === "client") dl = `${server}/downloads`;
+    else if (!dl && !ad) {
+      try { const r = await fetch("downloads/VERSION", { cache: "no-store", credentials: "omit" }); if (r.ok && !/html/.test(r.headers.get("content-type") || "")) dl = `${server}/downloads`; else gone = r.status >= 500; }
+      catch (e) { gone = true; }
+    }
+    return { url, server, gone, lines: dl ? CS.installLines(dl, key, { server, process: true }) : null };
   }
   const NOFILES = `<p class="ad-warn">${CS.icon("warn")}<span>This server doesn't have the program for laptops yet. On the server, run <span class="code">cyber-scout clients</span>, then try again.</span></p>`;
 
@@ -385,17 +391,28 @@
   }
 
   // ---------------------------------------------------------------- the link of "Add a machine", opened on that computer
-  async function keyPage(key) {
-    const here = CS.here(), ok = /^M(-[0-9A-Z]{4}){4}$/i.test(key || "");
-    crumbs([["Machines", "#/machines"], ["Add this computer"]]); $updated.textContent = "";
+  // Works without an account: whoever sits at that computer rarely has one. The key only ends up in the line to paste.
+  // other: the server the key is for when it isn't this one. A link must not make this page show a line that runs a script from
+  // somewhere else, so it leads there instead.
+  async function keyPage(key, other) {
+    const here = CS.here(), ok = /^M(-[0-9A-Z]{4}){4}$/i.test(key || ""), me = !!CS.user;
+    crumbs([...(me ? [["Machines", "#/machines"]] : []), ["Add this computer"]]); $updated.textContent = "";
+    if (ok && other) {
+      $app.innerHTML = `<div class="card adddev" style="max-width:640px"><h1>Let this computer help with matches</h1><p>This key is for another Cyber-Scout server: <b>${esc(CS.sync.host(other))}</b>. Go on there if that is your team's.</p>
+        <div class="ad-b"><a class="cmp-btn" href="${esc(`${other}/#/machines/key/${key.toUpperCase()}`)}">Open it there</a></div></div>`;
+      return;
+    }
     const r = ok ? await lineFor(key.toUpperCase()) : null; if (!here()) return;
-    const phone = /Android|iPhone|iPad/.test(navigator.userAgent);
+    const phone = /Android|iPhone|iPad/.test(navigator.userAgent), say = t => `<p class="ad-warn">${CS.icon("warn")}<span>${t}</span></p>`;
     $app.innerHTML = `<div class="card adddev" style="max-width:640px"><h1>Let this computer help with matches</h1>${!ok ? `<p>This link isn't complete. Ask for a new one.</p>`
-      : `${phone ? `<p class="ad-warn">${CS.icon("warn")}<span>This is for a laptop or PC. Open the link there.</span></p><div class="ad-b" style="margin-bottom:var(--sp-3)"><button type="button" class="primary" data-share>Send the link</button></div>` : ""}${r.lines ? `<div data-lines></div><p class="ad-foot">It installs itself, starts when the computer starts, and stops taking matches when you pause it. The line works once. To take it off again, open Cyber-Scout on that computer: This device, Uninstall.</p>` : NOFILES}`}
-      <p style="margin-top:var(--sp-3)"><a href="#/machines">See all machines</a></p></div>`;
+      : `${phone ? `${say("This is for a laptop or PC. Open the link there.")}<div class="ad-b" style="margin-bottom:var(--sp-3)"><button type="button" class="primary" data-share>Send the link</button></div>` : ""}${r.lines ? `<div data-lines></div><p class="ad-foot">It installs itself, starts when the computer starts, and stops taking matches when you pause it. The line works once. To take it off again, open Cyber-Scout on that computer: This device, Uninstall.</p>`
+        : r.gone ? say("The server can't be reached, so its line isn't here yet. Check the network, then open the link again.") : admin() ? NOFILES : say("This server doesn't have the program for laptops yet. Tell the admin who sent you the link.")}`}
+      ${me ? `<p style="margin-top:var(--sp-3)"><a href="#/machines">See all machines</a></p>` : ""}</div>`;
     if (r && r.lines) CS.installPick($app.querySelector("[data-lines]"), r.lines, { lead: "<p>Paste one line. It sets itself up and takes matches by itself; you can keep using the computer.</p>" });
     const sh = $app.querySelector("[data-share]"); if (sh) sh.onclick = e => CS.share({ title: "Let this computer help with matches", hash: `machines/key/${key}` }, e.currentTarget);
   }
+  /** sync.js: a machine key opened or pasted on the Connect page */
+  CS.machineLine = (key, other) => keyPage(key, other);
 
   // ---------------------------------------------------------------- the live log of the server's own machines (admin.js)
   async function logPage(role) {

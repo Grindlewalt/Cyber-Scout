@@ -25,7 +25,7 @@
       b.textContent = c.n; b.setAttribute("aria-label", `${c.n} waiting`); a.title = `Check robots (${c.n} waiting)`;
     });
   }
-  CS.nav({ key: "fixes", href: ev => `#/${ev}/fixes`, minRole: "strategist", badge: pendingBadge });
+  CS.nav({ key: "fixes", href: ev => `#/${ev}/fixes`, minRole: "scout", badge: pendingBadge });
 
   const css = document.createElement("style");
   css.textContent = `
@@ -39,7 +39,7 @@
   .al-x { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px var(--sp-4); margin: 0 0 var(--sp-4); font-size: var(--fs-foot); } .al-x dt { color: var(--ink-2); } .al-x dd { margin: 0; overflow-wrap: anywhere; }
   .fxq { list-style: none; margin: 0; padding: 0; } .fxq li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); padding: var(--sp-3) 0; border-bottom: 1px solid var(--line); } .fxq li:last-child { border-bottom: 0; } .fxq li > div:first-child { flex: 1 1 230px; min-width: 0; line-height: 1.45; } .fxq small { display: block; font-size: var(--fs-foot); color: var(--ink-2); }
   @media (max-width: 560px) { .fxq li[data-id] > div:first-child { flex-basis: 100%; } }
-  @media (pointer: coarse) { .al-b button, .al-b .mc-opt { min-height: 44px; } .al-b .mc-opt { width: 40px; } .al-f select, .fxq button, .fxq .cmp-btn, .al-s button { min-height: 44px; } }`;
+  @media (pointer: coarse) { .al-b button, .al-b .mc-opt { min-height: 44px; } .al-b .mc-opt { width: 40px; } .al-f select, .fxq button, .fxq .cmp-btn, .al-s button { min-height: 44px; } .al-f summary { padding: 13px 0; } }`;
   document.head.appendChild(css);
 
   const FAMILIES = [["changes", "Changes"], ["", "Everything"], ["picklist", "Picklists"], ["note", "Notes"], ["override", "Robot corrections"], ["machines", "Machines"], ["processing", "Tracking and recording"],

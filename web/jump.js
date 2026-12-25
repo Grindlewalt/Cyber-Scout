@@ -18,10 +18,12 @@
     { label: "My account", icon: "account", href: () => "#/account", k: "password username name sign out log out logout login profile", show: () => !!CS.user },
     { label: "Add another device", icon: "device", href: () => "#/account", k: "invite phone laptop tablet qr code key link install client app offline", show: () => !!CS.user && !!CS.addDevice },
     { label: "Teammates", icon: "teams", href: () => "#/admin/users", k: "admin add people users accounts invites roles reset password qr code key link sign in", admin: true },
+    { label: "Invite someone", icon: "key", href: () => "#/admin/users", k: "admin new teammate link qr code connection key add person user", admin: true },
     { label: "Competitions", icon: "schedule", href: () => "#/admin/events", k: "admin add events follow", admin: true },
     { label: "Server settings", icon: "admin", href: () => "#/admin/settings", k: "admin tba api key team number goal pause address https port env", admin: true },
+    { label: "Server status", icon: "admin", href: () => "#/admin", k: "admin health working checks disk storage space backup recorder tracker", admin: true },
     { label: "Updates", icon: "admin", href: () => "#/admin/updates", k: "admin upgrade new version release roll back", admin: true },
-    { label: "Worker log", icon: "machines", href: () => "#/machines/log/worker", k: "admin logs errors broken stuck", admin: true },
+    { label: "Server log", icon: "machines", href: () => "#/machines/log/worker", k: "admin logs errors broken stuck worker tracker recorder", admin: true },
   ];
 
   // ---------------------------------------------------------------- what there is to find
@@ -58,7 +60,7 @@
   function cmpHref(D, key) {
     let l = []; try { l = [...((CS.compare && CS.compare.get(D.ev)) || [])]; } catch (e) { }
     l = l.filter(k => k !== key); if (!l.length && D.us && D.us !== key) l = [D.us];
-    return `#/${D.ev}/selection/compare/${[...l.slice(-2), key].map(tn).join(",")}`;
+    return `#/${D.ev}/selection/compare/${[...l.slice(-3), key].map(tn).join(",")}`;
   }
   const side = (l, c, us) => `<span class="t ${c}">${l.map(t => t === us ? `<b>${tn(t)}</b>` : tn(t)).join(" ")}</span>`;
   function matchItem(D, m) {

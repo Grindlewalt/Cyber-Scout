@@ -13,7 +13,7 @@
   const n0 = v => v == null ? "–" : String(Math.round(v));
   const cap = s => s ? s[0].toUpperCase() + s.slice(1) : "";
   const good = v => v == null || v < 0 ? null : v;
-  const wp5 = p => p == null ? "–" : p < 0.05 ? "<5%" : p > 0.95 ? ">95%" : Math.round(p * 20) * 5 + "%";       // (like the brief: the model is not finer than 5%)
+  const wp5 = p => CS.say.wp5(p);
   const other = a => a === "red" ? "blue" : "red";
   const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
   const clock = ts => ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "no time yet";
@@ -33,7 +33,8 @@
   function matchesAt(sc, evj, dj, asof) {
     const er = by(evj && evj.matches), dr = by(dj && dj.schedule), pl = by(dj && (dj.plans || (dj.next_match ? [dj.next_match] : [])));
     // replay: who plays whom in the playoffs is news too, until our own schedule or 25 minutes before the match shows it
-    return (sc.matches || []).filter(m => !(asof && m.comp_level !== "qm" && m.time - 1500 > asof && !dr[m.key])).map(m => {
+    const have = new Set((sc.matches || []).map(m => m.key)), more = ((evj && evj.matches) || []).filter(e => !have.has(e.key) && e.red && e.red.teams && e.blue).map(e => CS.matchRow(e, sc.team));
+    return [...(sc.matches || []), ...more].sort((a, b) => more.length ? (a.time || 9e9) - (b.time || 9e9) : 0).filter(m => !(asof && m.comp_level !== "qm" && m.time - 1500 > asof && !dr[m.key])).map(m => {
       const e = er[m.key] || null, d = dr[m.key], time = (d && d.time) || m.time || null;
       // the result: from the schedule, our own schedule or the video list, whichever has it (they are made at different times)
       const x = e && e.red && e.blue && good(e.red.score) != null && good(e.blue.score) != null ? { red: e.red.score, blue: e.blue.score, winner: e.winner } : null, o = d && d.played && d.result, u = m.us, v = u === "red" ? "blue" : "red";
@@ -58,7 +59,7 @@
     if (offline()) return { text: "It wasn't tracked yet when this copy was saved." };
     if (failed && row.state !== "error") return { text: "Tracking it failed, so there are no robot numbers.", ...m };
     if (pr && pr.paused) return { text: "It waits: tracking is paused on the server until an admin turns it back on.", ...m };
-    if (CS.workerDown && CS.workerDown(pr)) return { text: "It waits: the server's worker isn't running.", ...m };
+    if (CS.workerDown && CS.workerDown(pr)) return { text: "It waits: this server's tracker isn't running.", ...m };
     if (((evj && evj.queue && evj.queue.tracking) || []).includes(row.key)) return { text: "It's being tracked right now. The robots show up here when it's done.", ...m };
     if (w === "setup" || (evj && evj.queue && evj.queue.setup)) return { text: "It waits for the camera set-up of this competition.", ...(CS.can("admin") ? { href: `#/${row.key.split("_")[0]}/sources`, label: "Set up the video" } : {}) };
     if (row.state === "error") return { text: "Tracking it failed once; it is tried again.", ...m };
@@ -134,7 +135,7 @@
     out.push(`Robots tracked on video in <b>${n} of ${done.length}</b> played matches.`);
     if (n && few > n / 2) out.push("In most of them the video saw under half of the FUEL that scored, so shot counts here are too low.");
     if (un.length && !offline()) {
-      const pr = CS.processing, q = evj.queue || {}, now = (Array.isArray(q.tracking) ? q.tracking : []).map(shortKey), stop = pr && pr.paused ? "tracking is paused on the server" : CS.workerDown && CS.workerDown(pr) ? "the server's worker isn't running" : "";
+      const pr = CS.processing, q = evj.queue || {}, now = (Array.isArray(q.tracking) ? q.tracking : []).map(shortKey), stop = pr && pr.paused ? "tracking is paused on the server" : CS.workerDown && CS.workerDown(pr) ? "this server's tracker isn't running" : "";
       if (stop) out.push(`${un.length === 1 ? "The other one waits" : `The other ${un.length} wait`}: ${stop}.`);
       else {
         if (now.length) out.push(`Tracking ${H(now.join(" and "))} now.`);
@@ -262,9 +263,9 @@
 .gm-w { padding: 7px 10px; border-radius: var(--r-p); background: var(--caution-tint); border: 1px solid var(--caution-line); font-size: var(--fs-foot); line-height: 1.45; } .gm-w.plain { background: var(--surface-2); border-color: var(--line); color: var(--ink-2); }
 .gm-vid video, .gm-vid iframe { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: var(--r-p); background: #000; display: block; } .gm-vid .play { width: 100%; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; gap: 8px; background: var(--surface-3); font-weight: 600; }
 .gm-ft { font-size: var(--fs-foot); color: var(--ink-2); display: flex; flex-wrap: wrap; gap: 4px 16px; } .gm-fold { padding-block: 4px !important; } .gm-fold .br-in { border: 0; }
-.gm-fx { display: grid; gap: 14px; } .gm-fx > * { min-width: 0; }
-@container (min-width: 860px) { .gm-g.two { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; } .gm-fx.two { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; } }
-@media (pointer: coarse) { .gm-top :is(a, button) { min-height: 44px; } .gm-r .go { width: 44px; height: 44px; } .gm-r .who a { padding: 9px 8px 9px 0; margin: -7px 0; } .gm-r p a { display: inline-block; padding: 6px 0; margin: 0; } .gm-ft a { display: inline-block; padding: 12px 0; margin: -12px 0; } }
+.gm-fx { display: grid; gap: 14px; } .gm-fx > * { min-width: 0; } .gm-p { order: -1; }
+@container (min-width: 860px) { .gm-g.two { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; } .gm-fx.two { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; } .gm-fx.two .gm-p { order: 0; } }
+@media (pointer: coarse) { .gm-top :is(a, button) { min-height: 44px; } .gm-r .go { width: 44px; height: 44px; } .gm-r .who a { padding: 9px 8px 9px 0; margin: -7px 0; } .gm-r p a { position: relative; display: inline-block; padding: 6px 0; margin: 0; } .gm-r p a::after { content: ""; position: absolute; inset: -7px -4px; } .gm-ft a { display: inline-block; padding: 12px 0; margin: -12px 0; } }
 @media (max-width: 760px) { .gm-top button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); } .gm-top button { width: 44px; padding: 0; } }`;
     document.head.appendChild(st);
   }
@@ -277,7 +278,7 @@
     return `<section class="card gm-res" aria-label="Result"><div class="gm-h ${us || ""}"><b>${H(m.short)}</b>${us ? `<span>We were ${us.toUpperCase()}${b.station ? `, station ${b.station}` : ""}</span>` : ""}<time>${H(fmtDay(m.time))}</time></div>
       <div class="gm-in"><div class="gm-sc">${box("red")}${box("blue")}</div>
         <p class="gm-say">${won}${gap && W !== "tie" ? ` by ${gap}` : ""}. <small>${H(rps)}${rps ? "." : ""}${r.stream ? " Read off the livestream; not official yet." : ""}</small></p>
-        ${(b.lessons || []).length ? `<h3>Against the plan</h3><ul class="gm-les">${b.lessons.map(x => `<li>${H(x)}</li>`).join("")}</ul>` : us ? `<p class="small muted">${offline() ? "The plan from before this match isn't saved on this device." : "The server has no plan from before this match to compare it with."}</p>` : ""}
+        ${(b.lessons || []).length ? `<h3>Against the plan</h3><ul class="gm-les">${b.lessons.map(x => `<li>${H(x)}</li>`).join("")}</ul>` : us && b.late ? `<p class="small muted" role="status">Looking for the plan from before this match…</p>` : us ? `<p class="small muted">${offline() ? "The plan from before this match isn't saved on this device." : "The server has no plan from before this match to compare it with."}</p>` : ""}
         ${canWatch ? `<div class="actrow"><a class="cmp-btn primary" href="#/${b.ev}/m/${H(b.key)}">${CS.icon("play")}Watch the replay</a></div>` : ""}</div></section>`;
   }
   /** the six robots in the order the coach reads them: ours first (red first when it isn't our match) */
@@ -335,9 +336,11 @@
     const here = CS.here(); mcss();
     crumbs([[ev, `#/${ev}`], ["Schedule", `#/${ev}/schedule`], [shortKey(key)]]); $updated.textContent = "";
     let D, b, m, d = null, gone = null;
+    // the plan from before a match and the starting spots aren't kept on the device: the page doesn't wait for them, it is drawn again when they come
+    let drawn = false; const follow = x => x.late && x.late.then(() => { if (drawn && here() && b === x && !x.missing) { paintTop(); rest(); } }, () => { });
     async function load() {
       D = await read(ev);
-      b = await CS.matchBrief(ev, key, { asof: D.asof, ...(D.dj ? { d: D.dj } : {}) });
+      b = await CS.matchBrief(ev, key, { asof: D.asof, ...(D.dj ? { d: D.dj } : {}) }); follow(b);
       m = D.ms.find(x => x.key === key) || null;
       if (m && m.res && !b.result && D.asof) m.res = null;              // (the brief is stricter in a replay)
     }
@@ -351,7 +354,7 @@
       ${D.asof ? replayBar(D.asof) : ""}<div class="gm-g"><div class="gm-a" id="gmA"></div><div class="gm-b" id="gmB"><section id="gmNotes"></section></div></div><div id="gmRest" class="gm-g"></div>`;
     $app.replaceChildren(root); wireNow(ev, root);
     const $ = id => document.getElementById(id), grid = root.querySelector(".gm-g"), usual = {};
-    if (b.missing) { grid.innerHTML = `<div class="empty"><b>${H(b.short)}</b>${H(b.missing)}<div class="acts"><a class="cmp-btn" href="#/${ev}/schedule">Open the schedule</a></div></div>`; return; }
+    if (b.missing || !m) { grid.innerHTML = `<div class="empty"><b>${H(b.short)}</b>${H(b.missing || "This match isn't on the schedule.")}<div class="acts"><a class="cmp-btn" href="#/${ev}/schedule">Open the schedule</a></div></div>`; return; }
 
     // ---- the answer first: the brief before the match, the result after it
     function paintTop() {
@@ -406,7 +409,7 @@
         x.addEventListener("toggle", go); go();
       }
     }
-    paintTop(); rest();
+    paintTop(); rest(); drawn = true;
     if (CS.notes) CS.notes.mount($("gmNotes"), ev, { match: key, teams: [...m.red, ...m.blue] }); else $("gmB").remove();
     robots();
 

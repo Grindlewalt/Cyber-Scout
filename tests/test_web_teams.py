@@ -53,15 +53,15 @@ def stop(m, s, shots=0):
 
 
 def test_stops_say_unknown_not_never():
-    out = run("""const S = CS.teams.stops, v = x => { const r = S({ video: x }); return r && [r.k, r.n, r.text]; };
+    out = run("""const S = robotStops, v = x => { const r = S({ video: x }); return r && [r.k, r.n, r.text]; };
       return { none: S(null), novideo: v({}), old: v({ dead: { v: 0, n: 8 } }), never: v({ stops_of: 8, stops: [] }),
         three: v({ stops_of: 8, stops: [{ m: 'Q2', s: 18.8, t0: 1, shots: 1 }, { m: 'Q6', s: 23.3, t0: 1, shots: 0 }, { m: 'Q6', s: 16, t0: 9, shots: 0 }, { m: 'Q9', s: 9, t0: 1, shots: 0 }] }),
         shooting: v({ stops_of: 4, stops: [{ m: 'Q2', s: 20, t0: 1, shots: 30 }] }) };""")
     assert out["none"] is None and out["novideo"] is None
     assert out["old"] is None                                            # its "dead" count is 0 for a robot that stood still for two minutes
-    assert out["never"] == [0, 8, "Never stopped in 8 matches on video"]
-    assert out["three"] == [2, 8, "Stopped in 2 of 8: Q2 19 s, Q6 23 s, Q6 16 s"]          # matches are counted once; under 15 s isn't a stop
-    assert out["shooting"][2] == "Stopped in 1 of 4: Q2 20 s while shooting"
+    assert out["never"] == [0, 8, "Never stopped for 15 s in 8 tracked matches"]
+    assert out["three"] == [2, 8, "Stopped in 2 of 8 tracked matches: Q2 19 s, Q6 23 s, Q6 16 s"]          # matches are counted once; under 15 s isn't a stop
+    assert out["shooting"][2] == "Stopped in 1 of 4 tracked matches: Q2 20 s while shooting"
 
 
 def test_orders_put_teams_without_a_number_last():
@@ -91,8 +91,8 @@ def test_the_spreadsheet_leaves_unknown_cells_empty():
     head, one, two = run(f"const D = await CS.teams.data('{EV}'); return CS.teams.sheet(D, D.rows);", site(teams))
     assert len(head) == len(one) == len(two) and len(set(head)) == len(head)
     a, b = dict(zip(head, one)), dict(zip(head, two))
-    assert a["made"] == 0 and a["made, n"] == 4 and a["FUEL made is a minimum"] == "yes" and a["Stops"] == "Q1 40 s"
-    assert b["made"] is None and b["made, n"] is None and b["Stops"] == "" and b["stops, matches"] is None
+    assert a["made"] == 0 and a["made, from matches"] == 4 and a["FUEL made is a minimum"] == "yes" and a["Stops"] == "Q1 40 s"
+    assert b["made"] is None and b["made, from matches"] is None and b["Stops"] == "" and b["stops, matches"] is None
 
 
 def test_a_teams_matches_as_rows_say_what_the_page_says():
@@ -100,7 +100,7 @@ def test_a_teams_matches_as_rows_say_what_the_page_says():
     ms = [{"key": f"{EV}_qm{i}", "short": f"Q{i}", "red": ["frc1"], "blue": ["frc2"], "played": True, "result": {"red": 9, "blue": 3, "winner": "red"}} for i in range(1, 7)]
     out = run("""const C = { tk: 'frc1', R: { number: 1 }, list: IN_MS, all: [1, 2, 3, 4, 5].map(i => ({ match: 'E_qm' + i, analytics: AN[i] })), keys: new Set(['E_qm1', 'E_qm2', 'E_qm3', 'E_qm4']),
         missed: k => ({ E_qm2: 'half', E_qm3: 'all' })[k] || '', sc: SC };
-      const rows = teamMatchCsv(C), old = teamMatchCsv({ ...C, sc: { video: { dead: { v: 0, n: 5 } } } }); return [rows, old.map(r => r[17])];"""
+      const rows = teamMatchCsv(C), old = teamMatchCsv({ ...C, sc: { video: { dead: { v: 0, n: 5 } } } }); return [rows, old.map(r => r[rows[0].indexOf('Stopped s')])];"""
               .replace("IN_MS", json.dumps(ms).replace(EV, "E")).replace("AN[i]", f"({json.dumps({4: an(reliability={'low_coverage': True})})})[i] || {json.dumps(an())}")
               .replace("SC }", json.dumps({"video": {"stops_of": 4, "stops": [stop("Q1", 40)]}}) + " }"))
     (head, *rows), old = out
@@ -116,3 +116,25 @@ def test_every_section_name_is_an_address():
     out = run("return teamSections();")
     assert out[0] == "matches" and {"scoring", "auto", "defense", "reliability", "notes", "numbers"} <= set(out)
     assert all(s.isalnum() and s.islower() for s in out)                                      # the router only lets such addresses through
+
+
+def test_a_robot_is_credited_only_with_the_shots_we_are_sure_of():
+    """5941 in Q12: 64 FUEL made on its track, 5 of them surely its own; every page shows 5"""
+    shot = lambda m, o, p="auto": {"m": m, "o": o, "p": p}
+    an = {"scoring": {"made": 64, "missed": 10, "attempts": 74, "passes": 2, "accuracy": .86, "cycle_s": 4, "fire_rate": 9, "by_period": {"auto": {"a": 8, "m": 5}, "shift1": {"a": 66, "m": 59}}}, "auto": {"made": 9, "shots": 12}}
+    good = {"scoring": {"made": 4, "missed": 0, "attempts": 4, "passes": 0, "accuracy": 1, "cycle_s": 4}, "auto": {"made": 0, "shots": 0}}
+    f = {"shots_map": [shot("Q12", "made")] * 5 + [shot("Q12", "missed")] * 3 + [shot("Q12", "pass")] + [shot("Q15", "made", "shift1")] * 4,
+         "matches": [{"match": f"{EV}_qm12", "short": "Q12", "analytics": an}, {"match": f"{EV}_qm15", "short": "Q15", "analytics": good}, {"match": f"{EV}_qm20", "short": "Q20", "verified": False, "analytics": good},
+                     {"match": f"{EV}_qm21", "short": "Q21", "analytics": {"scoring": {"made": 30, "attempts": 40, "credited": {"made": 7, "missed": 1, "attempts": 8, "passes": 0, "accuracy": .875, "by_period": {}}}, "auto": {"made": 3, "shots": 3}}}]}
+    a, b, c, d = run(f"return (await getTeam('{EV}', 'frc1')).matches.map(m => m.analytics);", {f"{EV}/t/frc1.json": f})
+    s = a["scoring"]
+    assert (s["made"], s["missed"], s["attempts"], s["passes"], s["unsure"], a["auto"]["made"]) == (5, 3, 8, 1, 59, 5) and s["accuracy"] == .625
+    assert s["cycle_s"] is None and s["fire_rate"] is None                                          # worked out from shots that may be another robot's
+    assert (b["scoring"]["made"], b["scoring"]["unsure"], b["scoring"]["cycle_s"]) == (4, 0, 4) and c["scoring"]["made"] == 4 and "unsure" not in c["scoring"]
+    assert (d["scoring"]["made"], d["scoring"]["unsure"], d["auto"]["made"]) == (7, 23, 0)           # the server's own credited count wins
+
+
+def test_old_advice_is_said_in_todays_words():
+    out = run("""return ["Returns to its zone mostly via the trench on the driver's right (26/72 own-side crossings) - a place to meet it.", "Starts most volleys from a stop (17% moving, n=57)."].map(adviceText);""")
+    assert out == ["Returns to its zone mostly through the trench on the driver's right (26 of 72 times): a place to meet it.", "Starts most volleys from a stop (17% of 57 were on the move)."]
+    assert run("return " + json.dumps(out) + ".map(adviceText);") == out

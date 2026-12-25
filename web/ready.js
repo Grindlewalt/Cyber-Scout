@@ -87,11 +87,16 @@
   // ---------------------------------------------------------------- drawing
   const rows = cs => cs.map(c => `<li>${node(c.state)}<div class="t"><b>${esc(c.label)}</b><span>${esc(c.detail)}</span></div>${
     local(c.href) && st(c.state) !== "ok" && admin() ? `<a href="${esc(c.href)}" data-k="${esc(c.key)}" aria-label="Open: ${esc(c.label)}">Open</a>` : ""}</li>`).join("");
-  const kind = r => r.checks.some(c => c.state === "bad") ? "bad" : r.next ? "warn" : (r.ready ?? r.ok) ? "ok" : "waiting";
+  const has = (r, s) => r.checks.filter(c => c.state === s), WELL = /^Everything is working\b/;       // (the server's sentence when nothing is wrong)
+  /** the sign belongs to the sentence next to it: with nothing wrong and something still coming, the sentence is about that */
+  const comes = r => has(r, "waiting").length > 0 && (r.ready == null ? !WELL.test(r.headline) : !r.ready);
+  const kind = r => has(r, "bad").length ? "bad" : comes(r) ? "waiting" : r.next || (r.ready == null && has(r, "warn").length) ? "warn" : (r.ready ?? r.ok) ? "ok" : "waiting";
   function top(r) {
-    const k = kind(r), n = r.next, a = n && admin() && local(n.href);
-    const sub = !n ? "" : k === "warn" ? n.detail : n.detail + (admin() || /an admin/i.test(n.detail) ? "" : " An admin can fix this.");
-    return `<div class="rdy-top">${node(k)}<div class="rdy-tx"><b>${esc(r.headline)}</b>${sub ? `<span>${esc(sub)}</span>` : ""}</div>${
+    const k = kind(r), w = has(r, "warn"), n = r.next || (k === "warn" ? w[0] : null), a = n && admin() && local(n.href);
+    const sub = !n ? "" : k !== "bad" ? n.detail : n.detail + (admin() || /an admin/i.test(n.detail) ? "" : " An admin can fix this.");
+    // "Everything is working." next to a warning sign says two things at once
+    const head = k === "warn" && WELL.test(r.headline) ? `Working, with ${w.length === 1 ? "one thing" : `${w.length} things`} worth a look.` : r.headline;
+    return `<div class="rdy-top">${node(k)}<div class="rdy-tx"><b>${esc(head)}</b>${sub ? `<span>${esc(sub)}</span>` : ""}</div>${
       a ? `<a class="cmp-btn${k === "bad" ? " primary" : ""}" href="${esc(n.href)}"><span class="w">${esc(n.action || "Open")}</span>${CS.icon("down", "go")}</a>` : ""}</div>`;
   }
   /** replace a part only when it changed: focus, the open list and screen readers stay where they are */

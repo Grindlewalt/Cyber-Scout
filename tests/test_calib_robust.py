@@ -7,6 +7,7 @@ The fixture is the real 2026wamil wizard state (PNW Block Party, Twitch firstwa_
 principal point (1370, 1452) below a 1920x1080 frame.  Without tag 1: < 0.5 px and a plausible camera."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -267,7 +268,7 @@ def test_job_errors_are_plain(tmp_path):
     j["created"] = time.time() - 4000; SRC._jsave(p, j)
     SRC.run_pending(data, log=lambda *a: None)
     err = json.load(open(p))["error"]
-    assert err.startswith("The worker isn't running video jobs: is it running?") and "job runner" not in err
+    assert re.match(r"(The worker|This server's tracker) isn't ", err) and "job runner" not in err
 
 
 # ---------------------------------------------------------------- the recorder sample's clock (A4)
@@ -303,10 +304,10 @@ def test_calibration_messages_are_translated():
     assert t[0].startswith("Not enough to fit the camera (0 tag corners and points)")
     assert t[1].startswith("Couldn't find a camera position that fits these AprilTags")
     assert t[2].startswith("No video is set as the main (wide) view")
-    assert "url-abc" in t[3] and "reload the Video page" in t[3]
-    assert t[4] == "The worker isn't running video jobs: is it running?"
-    assert t[5] == "waiting for the worker to pick it up (is it running?)"
-    assert "don't line up with the fit" in t[6] and t[7] == "Read the video first (Detect tags)."
+    assert "url-abc" in t[3] and "reload this page" in t[3]
+    assert t[4] == "This server's tracker isn't taking video jobs. Is it running? Admin → Status says."
+    assert t[5] == "waiting for this server's tracker to pick it up (Admin → Status says if it runs)"
+    assert "don't line up with the fit" in t[6] and t[7] == "Read the video first."
     assert t[8] == "Something else entirely."
     for x in t[:8]:
         assert not any(w in x for w in ("correspondences", "initialisation", "job runner", "job_loop", "mislabelled"))

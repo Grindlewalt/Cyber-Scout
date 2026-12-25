@@ -15,7 +15,7 @@ US, RED, BLUE = "frc4911", ["frc4911", "frc2", "frc3"], ["frc4", "frc5", "frc6"]
 
 def js(expr, **data):
     body = f"(() => {{ const I = {json.dumps(data)}; const P = CS.scheduleParts; {expr} }})()"
-    r = subprocess.run([NODE, str(ROOT / "tests/fixtures/web_shell.cjs"), str(ROOT / "web"), body], input=json.dumps({"files": ["app.js", "schedule.js"]}), capture_output=True, text=True, timeout=60)
+    r = subprocess.run([NODE, str(ROOT / "tests/fixtures/web_shell.cjs"), str(ROOT / "web"), body], input=json.dumps({"files": ["app.js", "quant.js", "brief.js", "schedule.js"]}), capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
 
@@ -52,6 +52,15 @@ def test_a_result_shows_whichever_file_has_it_first():
     assert js("return P.matchesAt(I.sc, null, null, null).map(x => [x.res, x.tracked]);", sc={"matches": [a]}) == [[None, False]]
 
 
+def test_a_match_only_the_event_file_has_is_on_the_schedule():
+    """a playoff match is in event.json before schedule.json is made again"""
+    q, sf = m(1, 0, WON), m(1, 9000, None, us="red", level="sf")
+    e = {**ev_row(sf, "pending", 200, 100), "short": "SF1", "label": "Playoff Match 1", "level": "sf", "time": sf["time"]}
+    r = js("return P.matchesAt({matches: I.ms, team: 'frc4911'}, {matches: I.ev}, null, I.asof);", ms=[q], ev=[ev_row(q, "done", 120, 80), e], asof=None)
+    assert [(x["short"], x["label"], x["us"]) for x in r] == [("Q1", "Match 1", "red"), ("SF1", "Playoff 1", "red")] and (r[1]["res"]["red"], r[1]["res"]["blue"]) == (200, 100)
+    assert len(js("return P.matchesAt({matches: I.ms, team: 'frc4911'}, {matches: I.ev}, null, I.asof);", ms=[q], ev=[e], asof=T0 + 600)) == 1                 # a replay doesn't give the bracket away
+
+
 def test_search_by_match_number_and_team():
     l = [m(1, 0), m(12, 10, us=None), m(4, 20)]
     find = lambda q: js("const l = P.matchesAt(I.sc, null, null, null), f = P.search(l, I.q, I.ev); return f && [f.list.map(x => x.short), f.team];", sc={"matches": l}, q=q, ev={"teams": [{"key": "frc7", "nickname": "Bears"}]})
@@ -86,7 +95,7 @@ def test_how_far_to_trust_the_counts():
 
 @pytest.mark.parametrize("pr, offline, row, says", [
     ({"paused": True}, False, {"state": "waiting"}, "paused"),
-    ({"paused": False, "worker_down": {"never": True}}, False, {"state": "waiting"}, "worker isn't running"),
+    ({"paused": False, "worker_down": {"never": True}}, False, {"state": "waiting"}, "tracker isn't running"),
     ({"paused": False, "worker_down": None}, False, {"state": "waiting"}, "waits its turn"),
     ({"paused": False, "worker_down": None}, False, {"state": "waiting", "tracking_now": True}, "tracked right now"),
     ({"paused": False, "worker_down": None}, False, {"state": "waiting", "wait": "setup"}, "camera set-up"),

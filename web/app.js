@@ -143,11 +143,6 @@ async function api(p) {
 // (wireHelp below); title keeps the mouse hover. The chips that stand alone (coverage, flags, ID %) are also buttons for
 // the keyboard (Tab, Enter); numbers in table cells stay out of the Tab order (the page's "?" explains them).
 const tipA = (tip, key) => ` data-tip="${esc(tip)}" title="${esc(tip)}"${key ? ' role="button" tabindex="0" aria-expanded="false"' : ""}`;
-function confBar(c, what = "team label confidence") {
-  if (c == null) return "";
-  const col = c > 0.7 ? "var(--good)" : c > 0.35 ? "var(--warn)" : "var(--bad)";
-  return `<span class="conf"${tipA(`${what[0].toUpperCase() + what.slice(1)} ${Math.round(c * 100)}%.${what === "team label confidence" ? " " + ID_CAL : ""}`)}><i style="width:${Math.round(c * 100)}%;background:${col}"></i></span>`;
-}
 // ---- identity helpers (tracker v2)
 const IDC = { hi: 0.8, mid: 0.5, low: 0.6 };      // label tiers; low = team-level "flag this match" threshold
 const tconf = t => t.team_conf != null ? t.team_conf : t.id_conf;
@@ -172,13 +167,6 @@ function covPill(c, opts = {}) {
   const ks = (c.keys || []).map(shortKey).join(", ");
   return `<span class="sc-cov ${c.tier}"${tipA(`Verified video matches (v2 tracker, identity ≥ 60%): ${ks}${c.of ? ` of ${c.of} played` : ""}.${c.tier === "grey" ? " Fewer than 3: treat video numbers as anecdotes." : ""}`, true)}>${opts.short ? `${c.n}${c.of ? "/" + c.of : ""}` : `video ${c.n}${c.of ? "/" + c.of : ""} · last ${shortKey(c.last)}`}</span>`;
 }
-/** canonical metric {v, raw, n, tier, lower_bound?} -> html.  f: "1" | "0" | "p" | "2" */
-function svHtml(m, f = "1", unit = "") {
-  if (!m || m.v == null || !m.n) return `<span class="muted">–</span>`;
-  const fm = v => v == null ? "–" : f === "p" ? Math.round(v * 100) + "%" : f === "0" ? String(Math.round(v)) : f === "2" ? Number(v).toFixed(2) : Number(v).toFixed(1);
-  const tip = `shrunk value ${fm(m.v)}; raw ${fm(m.raw)} over n=${m.n} verified match${m.n === 1 ? "" : "es"}${m.gates ? ` (FUEL from alliance results within 20% of TBA: ${Object.entries(m.gates).map(([k, v]) => `${v} ${k}`).join(", ")})` : ""}${m.lower_bound ? "; ≥ = more than 20% of the alliance FUEL was not credited to any robot, so this is a floor" : ""}${m.over ? "; credited FUEL exceeded the TBA count and was scaled down" : ""}`;
-  return `<span class="sc-v ${m.tier || ""}"${tipA(tip[0].toUpperCase() + tip.slice(1) + ".")}>${m.lower_bound ? "≥" : ""}${fm(m.v)}${unit}<small>n=${m.n}</small></span>`;
-}
 const FLAG_TXT = { auto_not_tracked: ["auto not tracked", "warn"], video_higher: ["video higher", "good"], video_lower: ["video lower?", "grey"], lower_bound: ["≥ floor", "grey"], over: ["scaled to TBA", "grey"], no_reconciled: ["video doesn't match the score", "grey"] };
 function flagChips(row, only) {
   return (row && row.flags || []).filter(f => !only || only.includes(f.k)).map(f => `<span class="sc-flag ${(FLAG_TXT[f.k] || [])[1] || ""}"${tipA(f.text || (FLAG_TXT[f.k] || [f.k])[0], true)}>${esc((FLAG_TXT[f.k] || [f.k])[0])}</span>`).join(" ");
@@ -189,7 +177,6 @@ function latestLabel(ev) {
   const c = EVK.test(ev || "") ? CS.compInfo(ev) : null;
   return c && compStatus(c) === "done" ? "End-of-event data" : "Latest data";
 }
-CS.latestLabel = latestLabel;
 /** Pages that show the latest data have nothing to say about it normally: the toolbar's data chip does (CS.dataChip). Only when
  *  the Dashboard is set to a past moment, a line says that this page isn't. */
 function dataBanner() {
@@ -339,7 +326,7 @@ CS.dataChip = (ev, el, o = {}) => {
     b.innerHTML = `<i aria-hidden="true"></i><b>${word}</b><span>${vid}</span>`;
     b.setAttribute("aria-label", `${word} data, ${vid}. About this data`); b.title = "About this data";
     p.innerHTML = `<b>${over ? "End-of-event data" : live ? "Live data" : "Latest data"}</b><span class="hl">${over ? "The competition is over: these are its final numbers." : live ? "New results show up here by themselves." : "Everything posted so far, not a replay time."}${e.updated ? ` Updated ${esc(CS.fmtWhen(e.updated, { day: true }))}.` : ""}</span>
-      ${stopped && !over ? `<span class="hl"><b>Not updating:</b> ${down ? "the server's worker isn't running" : "processing is paused on the server"}, so nothing new is added until that's fixed.</span>` : ""}
+      ${stopped && !over ? `<span class="hl"><b>Not updating:</b> ${down ? "this server's tracker isn't running" : "processing is paused on the server"}, so nothing new is added until that's fixed.</span>` : ""}
       <span class="hl">${played || tracked ? `Robot video: ${tracked} of ${Math.max(played, tracked)} played matches are tracked. Scores and ranks come from The Blue Alliance for every match.` : "No match has been played yet."}</span><span class="hl" data-ver hidden></span>${o.extra || ""}<span class="hl"><a href="#/words">What the words mean</a></span>`;
     if (o.onFill) o.onFill(p);
   };
@@ -484,25 +471,13 @@ async function home() {
   if (pick) { location.replace("#/" + pick.key); return; }
   const admin = CS.platform && CS.user && CS.can("admin");
   $app.innerHTML = `<div class="empty"><b>No competitions yet</b>${admin ? "Add the competition you want to scout: Cyber-Scout tracks its matches as they're played."
-    : "A competition appears here once an admin adds it (and the worker has synced it)."}${admin ? `<div class="acts"><button type="button" class="primary" id="addcomp">Add competition…</button></div>` : ""}</div>`;
+    : "A competition appears here once an admin adds it."}${admin ? `<div class="acts"><button type="button" class="primary" id="addcomp">Add competition…</button></div>` : ""}</div>`;
   const b = document.getElementById("addcomp"); if (b) b.onclick = () => openComps(null, true);
 }
 
 function sessionStorageGet(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
 function sessionStorageSet(k, v) { try { sessionStorage.setItem(k, v); } catch (e) { } }
 
-const STATE_LABEL = { done: "tracked", pending: "waiting", no_video: "no video yet", processing: "processing", error: "retrying", failed: "failed", live: "stream result",
-                      waiting_live: "waiting for stream clip" };
-const WAITING = new Set(["pending", "no_video", "waiting_live", "error"]);
-function statusPill(m) {
-  if (m.state === "done" && m.feed_ok != null && m.feed_ok < 0.9)
-    return `<span class="pill no_video"${tipA("The field camera was missing from the broadcast for part of this match.", true)}>partial footage (${Math.round(m.feed_ok * 100)}%)</span>`;
-  if (m.state === "live" && m.live) return `<span class="pill live"${m.live.tracking_note ? tipA(m.live.tracking_note, true) : ""}>${CS.liveTracking(m.live, false).toLowerCase() || "stream result"}</span>`;
-  // while processing is paused nothing is "waiting": it won't be tracked until an admin turns processing back on
-  if (WAITING.has(m.state) && CS.processing && CS.processing.paused)
-    return `<span class="pill no_video"${tipA("Not tracked: processing is paused on the server. " + (m.state_note || ""), true)}>not tracked (paused)</span>`;
-  return `<span class="pill ${m.state}"${m.state_note ? tipA(m.state_note, true) : ""}>${STATE_LABEL[m.state] || esc(m.state)}</span>`;
-}
 // ------------------------------------------------------------------ match page
 // One match page: the viewer in player.js (video / field / overlay, one View menu) with the Teams panel and Robots summary.
 // #/<ev>/a/<key> is the same page (kept for old links and the defense library's ?t=<video s>).
@@ -568,7 +543,7 @@ CS.nav({ key: "machines", href: () => "#/machines", show: () => !!CS.globalRoute
 // their scripts load when opened (CS.need); the scripts register the same keys again, with the badge
 CS.nav({ key: "admin", href: () => "#/admin", roles: ["admin"] });
 CS.nav({ key: "activity", href: () => "#/activity", roles: ["admin"] });
-CS.nav({ key: "fixes", href: ev => `#/${ev}/fixes`, minRole: "strategist" });
+CS.nav({ key: "fixes", href: ev => `#/${ev}/fixes`, minRole: "scout" });
 CS.nav({ key: "sources", href: ev => `#/${ev}/sources`, roles: ["admin"] });
 if (LAZY.admin) lazyRoute(CS.globalRoutes, "admin", "admin");
 if (LAZY.activity) { lazyRoute(CS.globalRoutes, "activity", "activity"); lazyRoute(CS.globalRoutes, "fixes", "fixes"); lazyRoute(CS.routes, "fixes", "fixes"); }
@@ -587,7 +562,7 @@ const lsSet2 = (s, k, v) => { try { v == null ? s.removeItem(k) : s.setItem(k, v
 CS.asofGet = ev => lsGet2(sessionStorage, "cs:asof:" + ev) || null;
 CS.asofSet = (ev, ts) => lsSet2(sessionStorage, "cs:asof:" + ev, ts || null);
 // ------------------------------------------------------------------ competitions: the switcher
-// Every followed event is a separate competition: its own teams, matches, scoring, picklists, notes, identity fixes and
+// Every followed event is a separate competition: its own teams, matches, scoring, picklists, notes, robot corrections and
 // video setup (all under #/<ev>/... and app/v1/events/<ev>/...). Accounts, roles, team number and theme are shared.
 // List: app/v1/events when signed in (dates, place, progress, needs_setup), else the site's api/events.json.
 // The last one picked is remembered per device (localStorage cs:lastev); with none: live now > next upcoming > most recent.
@@ -656,7 +631,6 @@ function compHref(ev2) {
   const k = activeKey(p), it = CS.navItems.find(i => !i.global && i.key === (k === "odds" && CS.hasOdds && !CS.hasOdds(ev2) ? "picklist" : k));
   return it ? it.href(ev2, null) : `#/${ev2}`;
 }
-CS.compHref = compHref;
 /** which nav key a hash belongs to: a team page -> Teams, a match, its replay or its brief -> Schedule, Selection's pages by name */
 function activeKey(p) {
   if (!p.length) return null;
@@ -780,9 +754,9 @@ const workerDown = p => !p ? null : p.worker_down !== undefined ? p.worker_down
 CS.workerDown = workerDown;
 const sinceTxt = ts => { const s = Date.now() / 1000 - ts; return s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} min ago` : CS.fmtWhen(ts); };
 const downSig = x => { const d = workerDown(x); return d ? (d.never ? "never" : "down") + (d.docker ? ":" + d.docker.state : "") : ""; };
-/** "last checked in 12 min ago" / "hasn't checked in since the server started, 15 min ago" */
-const downWhen = d => d.never ? `hasn't checked in since the server started ${esc(sinceTxt(Date.now() / 1000 - (d.quiet_s || 0)))}`
-  : `last checked in ${esc(sinceTxt(d.since))}`;
+/** "last reported 12 min ago" / "hasn't reported since the server started 15 min ago" */
+const downWhen = d => d.never ? `hasn't reported since the server started ${esc(sinceTxt(Date.now() / 1000 - (d.quiet_s || 0)))}`
+  : `last reported ${esc(sinceTxt(d.since))}`;
 /** what to check when the worker isn't running and the updater can't tell us why (no updater, or it runs normally) */
 const CMD = x => `<span class="code">${x}</span>`;
 const DOWN_FIX = `On the server, in a terminal: ${CMD("cyber-scout doctor")} checks everything and says how to fix it.`;
@@ -800,8 +774,7 @@ CS.setProcessing = p => {
   renderNotice();
   if (ch) dispatchEvent(new CustomEvent("cs:processing", { detail: v }));
 };
-const PAUSE_HOW = "To turn it back on: <a href=\"#/admin/settings\">Admin → Settings</a> → Processing → <b>Resume processing</b>. The worker picks it up within about 30 seconds, no restart needed. Video page jobs still run while it's paused.";
-CS.PAUSE_HOW = PAUSE_HOW;
+const PAUSE_HOW = "To turn it back on: open <a href=\"#/machines\">Machines</a> and press <b>Resume processing</b>. It starts within half a minute, nothing has to be restarted. Video setup works while it's paused.";
 let stallSaid = false;                                                  // the page itself says why nothing is built (compNotBuilt)
 function renderNotice() {
   let el = document.getElementById("gnotice");
@@ -811,7 +784,7 @@ function renderNotice() {
   // (a competition that is over gets nothing new: only the people who can fix it hear that the server stands still)
   const over = !admin && compStatus(CS.compInfo(shellEv)) === "done";
   if (CS.platform && CS.user && pr && !over && !stallSaid && !["login", "setup", "connect"].includes(p0)) {
-    const seen = pr.worker_seen ? `<span class="hl">The worker last checked in ${esc(sinceTxt(pr.worker_seen))}.</span>` : "";
+    const seen = pr.worker_seen ? `<span class="hl">The server's tracker last reported ${esc(sinceTxt(pr.worker_seen))}.</span>` : "";
     const down = workerDown(pr);
     if (down) { sig = downSig(pr); html = downNotice(down, admin); }
     else if (pr.paused) { sig = "paused";
@@ -830,12 +803,11 @@ function renderNotice() {
   if (x) x.parentNode.onclick = e => { if (!e.target.closest("a, button")) x.parentNode.classList.toggle("open"); };
   document.querySelectorAll(".hlp").forEach(w => w.refill && w.refill());                   // the data chip says it too
 }
-CS.renderNotice = renderNotice;
 /** the "worker isn't running" notice: what it means, and for admins Docker's reason + the fix (or what to check) */
 function downNotice(d, admin) {
-  if (!admin) return `<b>The server isn't taking in new data right now:</b> its worker ${d.never ? "hasn't started" : `stopped ${esc(sinceTxt(d.since))}`}, so schedules, results and video stay as they are. Ask an admin to check the server.`;
+  if (!admin) return `<b>The server isn't taking in new data right now:</b> its tracker ${d.never ? "hasn't started" : `stopped ${esc(sinceTxt(d.since))}`}, so schedules, results and video stay as they are. Ask an admin to check the server.`;
   const dk = d.docker, pb = dk && dk.problem;
-  const lead = `<b>The worker isn't running</b> (it ${downWhen(d)}). No new results, video or tracking until it does. <a href="#/machines/log/worker">See its log</a>.`;
+  const lead = `<b>This server's tracker isn't running</b> (it ${downWhen(d)}). No new results, video or tracking until it does. <a href="#/machines/log/worker">See its log</a>.`;
   if (pb) return `${lead}<div class="gn-why"><b>Why:</b> ${esc(pb.why)}</div><div class="gn-why"><b>Fix:</b> ${esc(pb.fix)}</div>${dk.error || dk.log ? `<details class="gn-raw"><summary>What Docker said</summary><span class="code">${esc(dk.error || dk.log)}</span></details>` : ""}`;
   return `${lead}${dk && dk.state === "running" ? " Docker says its container is running, so it's stuck or can't write to the data folder." : ""} ${DOWN_FIX} ${CS.help(DOWN_HOW, "What to check")}`;
 }
@@ -995,7 +967,6 @@ function openComps(trigger, addMode) {
   const cur = d.querySelector(".cmp-row.on") || d.querySelector(".cmp-row"); if (cur) cur.focus();
   if (!addMode) loadComps(true).then(() => { if (d.open && d.dataset.mode === "list") { const f = document.activeElement && document.activeElement.dataset.ev; drawCompList(); const n = f && d.querySelector(`.cmp-row[data-ev="${f}"]`); if (n) n.focus(); } renderComp(shellEv); });
 }
-CS.openComps = openComps;
 const DLG_HEAD = (title, back) => `<div class="cmp-h">${back ? `<button type="button" class="tb-btn" data-back aria-label="Back to competitions" title="Back">${CS.icon("chevL")}</button>` : ""}<h2 id="cmph">${title}</h2>
   <button type="button" class="tb-btn" data-x aria-label="Close" title="Close">${CS.icon("close")}</button></div>`;
 function drawCompList() {
@@ -1064,7 +1035,7 @@ function drawCompAdded(ev) {
   loadComps(true).then(() => renderComp(shellEv));
   d.innerHTML = `<div class="cmp-in">${DLG_HEAD("Competition added", true)}<div class="cmp-body">
     <p><b>Now following ${n}.</b> ${CS.processing && CS.processing.paused ? `Processing is paused on the server, so its schedule, rankings and predictions appear once an admin turns processing back on. ${CS.help(PAUSE_HOW, "How to turn processing back on")}`
-      : "Its schedule, rankings and predictions appear within a few minutes (the worker's next pass, once The Blue Alliance lists its teams)."}</p>
+      : "Its schedule, rankings and predictions appear within a few minutes, once The Blue Alliance lists its teams."}</p>
     <p class="cmp-note"><b>Next: its video.</b> Paste the event's stream or video link (YouTube or Twitch). Robots are tracked once its cameras are set up; each competition has its own.</p>
     <div class="cmp-go"><a class="cmp-btn primary" href="#/${k}/sources" data-ev="${k}">${CS.icon("video")}Set up video</a>
       <a class="cmp-btn" href="#/${k}" data-ev="${k}">Open its dashboard</a><button type="button" class="cmp-btn" data-add>Add another</button></div></div></div>`;
@@ -1095,10 +1066,10 @@ async function firstLook(p, ev) {
 /** why nothing new is being built right now, as a sentence for empty states ("" when the worker is running normally) */
 function buildStall(admin) {
   const pr = CS.processing;
-  if (pr && pr.paused) return `Processing is paused on the server, so the worker isn't building pages right now. ${admin ? `Turn it back on to build them. ${CS.help(PAUSE_HOW, "How to turn processing back on")}` : "Ask an admin to turn processing back on."}`;
+  if (pr && pr.paused) return `Processing is paused on the server, so no pages are built right now. ${admin ? `Turn it back on to build them. ${CS.help(PAUSE_HOW, "How to turn processing back on")}` : "Ask an admin to turn processing back on."}`;
   if (pr && pr.reason === "no_key") return admin ? `The server has no TBA key yet: <a href="#/admin/settings">set it in Admin → Settings</a>.` : "The server isn't set up yet (no TBA key): ask an admin.";
   const down = workerDown(pr);
-  if (down) return `The worker isn't running (it ${downWhen(down)}), so nothing new is built. ${admin ? `<a href="#/machines/log/worker">See its log</a>. ${down.docker && down.docker.problem ? esc(down.docker.problem.why) + " " + esc(down.docker.problem.fix) : `${DOWN_FIX} ${CS.help(DOWN_HOW, "What to check")}`}` : "Ask an admin to check the server."}`;
+  if (down) return `This server's tracker isn't running (it ${downWhen(down)}), so nothing new is built. ${admin ? `<a href="#/machines/log/worker">See its log</a>. ${down.docker && down.docker.problem ? esc(down.docker.problem.why) + " " + esc(down.docker.problem.fix) : `${DOWN_FIX} ${CS.help(DOWN_HOW, "What to check")}`}` : "Ask an admin to check the server."}`;
   return "";
 }
 CS.buildStall = buildStall;
@@ -1119,9 +1090,10 @@ async function compNotBuilt(ev, p) {
   const c = CS.compInfo(ev), admin = CS.platform && CS.user && CS.can("admin"), lab = p ? pageLabel(p) : "";
   crumbs(lab && lab !== "Dashboard" ? [[c ? c.name : ev, `#/${ev}`], [lab]] : [[c ? c.name : ev]]); $updated.textContent = "";
   const stall = c ? buildStall(admin) : "";
-  $app.innerHTML = `<div class="empty cs-notbuilt"><b>${c ? `${esc(c.name)} isn't ready yet` : `No competition “${esc(ev)}” here`}</b>${c ? `${stall || "The worker builds a competition's pages on its next pass (every few minutes) once The Blue Alliance lists its teams."}`
+  // what is left to do comes first (ready.js), with its button; the box under it says what this page is waiting for
+  $app.innerHTML = `${c && CS.readyStrip ? '<div class="cs-nbready"></div>' : ""}<div class="empty cs-notbuilt"><b>${c ? `${esc(c.name)} isn't ready yet` : `No competition “${esc(ev)}” here`}</b>${c ? `${stall || "The server builds its pages by itself, usually within a few minutes, once The Blue Alliance lists its teams."}`
     : "Cyber-Scout doesn't follow it, or the link has a typo. Pick a competition from the menu."}
-    <div class="acts">${c ? "" : `<button type="button" class="primary" id="nbcomps">Choose a competition</button>`}<button type="button" id="routeretry">Try again</button></div></div>${c && CS.readyStrip ? '<div class="cs-nbready"></div>' : ""}`;
+    <div class="acts">${c ? "" : `<button type="button" class="primary" id="nbcomps">Choose a competition</button>`}<button type="button" id="routeretry">Try again</button></div></div>`;
   const rs = $app.querySelector(".cs-nbready"); if (rs) CS.readyStrip(rs, ev, { full: true });
   document.getElementById("routeretry").onclick = () => route(false); if (!c) document.getElementById("nbcomps").onclick = e => openComps(e.currentTarget);
   stallSaid = !!stall; renderNotice(); cleanup.push(() => { stallSaid = false; });
@@ -1279,7 +1251,7 @@ function routeOk(p) {
     case "t": return TEAM_OK.test(a || "") && (!b || /^[a-z0-9_]{1,24}$/.test(b));
     case "teams": return !a || (TEAM_OK.test(a) && (!b || /^[a-z0-9_]{1,24}$/.test(b)));
     case "dash": return !a || ((a === "live" || TS_OK.test(a)) && (!b || MKEY_OK.test(b)));
-    case "selection": return !a || TS_OK.test(a) || (SEL_TABS.has(a) && (!b || (a === "compare" ? /^(frc)?\d{1,5}(,(frc)?\d{1,5}){0,2}$/.test(b)
+    case "selection": return !a || TS_OK.test(a) || (SEL_TABS.has(a) && (!b || (a === "compare" ? /^(frc)?\d{1,5}(,(frc)?\d{1,5}){0,3}$/.test(b)
       : a === "defense" ? b === "defenders" || b === "team" || TEAM_OK.test(b) : TS_OK.test(b))));
     case "schedule": return !a || MKEY_OK.test(a);
     default: return !!CS.routes[s] || !!NAV_ITEMS[s];                 // (listed but not loaded: "didn't finish loading" below, not "no such page")
@@ -1425,7 +1397,7 @@ async function route(scroll = true) {
           <div class="acts"><button type="button" class="primary" id="routereload">Reload</button></div></div>`
         : !missing ? `<div class="empty err" role="alert"><b>Couldn't load this page</b>The server didn't answer as expected (${esc(e.message)}). Check the connection, then try again.
           <div class="acts"><button type="button" id="routeretry">Try again</button></div></div>`
-        : `<div class="empty"><b>${esc(lab || "This page")} isn't built for ${esc(compName(ev))} yet</b>${stall || (activeKey(p) === "odds" ? "Alliance-selection odds appear once the worker has enough of the schedule and results to project the rankings." : "The worker writes this page on its next pass once there's data for it.")}
+        : `<div class="empty"><b>${esc(lab || "This page")} isn't built for ${esc(compName(ev))} yet</b>${stall || (activeKey(p) === "odds" ? "Alliance-selection odds appear once there is enough of the schedule and results to project the rankings." : "The server makes this page by itself once there's data for it.")}
           <div class="acts"><button type="button" id="routeretry">Try again</button></div></div>`;
     }
     const rb = document.getElementById("routeretry"); if (rb) rb.onclick = () => route(false);
@@ -1434,8 +1406,8 @@ async function route(scroll = true) {
   me.root = $app.firstElementChild;
   done();
 }
-/** the pages the navigation lists (not one team, match or defender): on phones their heading is only the toolbar's title */
-const isList = p => { const k = activeKey(p); return ["teams", "schedule"].includes(k) ? p.length === 2 : p[2] === "defense" ? !p[3] : ["rankings", "picklist", "compare", "odds", "defense", "notes"].includes(k); };
+/** the pages the navigation lists (not one team or match; how to defend a team is one too): on phones their heading is only the toolbar's title */
+const isList = p => { const k = activeKey(p); return ["teams", "schedule"].includes(k) ? p.length === 2 : ["rankings", "picklist", "compare", "odds", "defense", "notes"].includes(k); };
 window.addEventListener("hashchange", () => route());
 // boot as soon as the DOM and all page scripts are in (not window "load", which also waits for fonts / images), and
 // start the URL's main JSON right away so it downloads while setup.js checks the session (saves a round trip).
@@ -1446,7 +1418,10 @@ function prefetch(p) {
   if (p[1] === "brief") { const t = [p[2], p[3]].find(x => TS_OK.test(x || "")) || CS.asofGet(ev); want.push(t ? `${ev}/dash/${t}.json` : `${ev}/dashboard.json`, `${ev}/schedule.json`); }
   else if (!p[1] || p[1] === "dash") want.push(ok(k) && k !== "live" ? `${ev}/dash/${k}.json` : `${ev}/dashboard.json`);
   else if ((p[1] === "m" || p[1] === "a") && ok(k)) want.push(`${ev}/m/${k}.json`);
-  else if (p[1] === "match") want.push(`${ev}/schedule.json`);
+  else if (p[1] === "match" && ok(k)) {
+    want.push(`${ev}/schedule.json`, `${ev}/dashboard.json`);
+    api(want[0]).then(e => { const m = (e.matches || []).find(x => x.key === k); if (m && m.state === "done") return api(`${ev}/m/${k}.json`); }).catch(() => { });      // (only a tracked match has the file)
+  }
   else if (p[1] === "t" && ok(k)) want.push(`${ev}/t/${k}.json`, `${ev}/scout.json`);
   else if (p[1] === "teams") want.push(`${ev}/scout.json`, `${ev}/dashboard.json`);
   else if (p[1] === "selection") {

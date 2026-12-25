@@ -125,7 +125,7 @@ def test_setup_media_waits_for_enough_recording(env):
     p, kind = SRC.setup_media(EV, s, build=False)
     assert kind == "clip" and p.endswith("tba-qm33.mp4")
     per = SRC.get(SRC.load(env["evd"]), "tba-uploads-wide")
-    assert SRC.setup_ready(EV, per)[0] is None and "Auto-calibrate" in SRC.setup_ready(EV, per)[1]
+    assert SRC.setup_ready(EV, per)[0] is None and "by hand" in SRC.setup_ready(EV, per)[1]
 
 
 # ---------------------------------------------------------------- the job (fake dynpose.auto_setup)

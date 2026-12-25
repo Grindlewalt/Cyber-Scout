@@ -6,9 +6,8 @@
 //   CS.teams.numbers(D, R, groups?)       html: every number we have on a team, what it rests on and where it ranks. The team page,
 //                                         the panel under a robot on the match field and the paper version all print this one list
 //   CS.teams.sheet(D, rows)               every team and number as spreadsheet rows (empty = not known)
-//   CS.teams.stops(scoutRow)              when it stood still: {k, n, list, text} or null when nobody knows
 //   CS.teamGlance(el, ev, team) -> Promise<bool>   the numbers that matter most, for a small space
-// Uses globals from app.js / quant.js: api, esc, pct, crumbs, cleanup, $app, $updated, has, fmtV, spark, teamCtx, teamBlocks, ...
+// Uses globals from app.js / quant.js: api, esc, pct, crumbs, cleanup, $app, $updated, has, fmtV, spark, robotStops, teamCtx, teamBlocks, ...
 (function () {
   const H = s => esc(s), TEAM_RE = /^frc\d{1,5}$/, base = () => `#/${CS.curEv()}`;
   const CSS = `
@@ -65,19 +64,10 @@
   .fp-stack { display: flex; height: 14px; border-radius: 7px; overflow: hidden; background: var(--surface-3); margin: 6px 0; } .fp-stack i { display: block; }
   .fp-title h1 small a { display: inline-block; padding-block: 14px; margin-block: -14px; }
   @media (max-width: 760px) { .tm { gap: var(--sp-2); } .tm-ctl .tm-q { max-width: none; } .tm .qchips { margin: 0; } .tm > .actrow { margin-top: var(--sp-2); } .fp-head { padding: var(--sp-4); } .fp-val { font-size: 40px; } }
-  @media (pointer: coarse) { .tm-ctl .csin { min-height: 44px; } .tm .qchips > .chip { min-height: 44px; } .tm-tb td { height: 56px; } .fp-rk li { min-height: 44px; } .fp-rk a { line-height: 44px; } }
+  @media (pointer: coarse) { .tm-ctl .csin { min-height: 44px; } .tm .qchips > .chip { min-height: 44px; } .tm-tb td { height: 56px; } .tm-tb .tm-go { min-height: 44px; min-width: 44px; margin-block: -9px; align-items: center; vertical-align: middle; } .fp-rk li { min-height: 44px; } .fp-rk a { line-height: 44px; } }
   @media (prefers-reduced-motion: reduce) { .tm-more svg { transition: none; } }
   `;
   function css() { if (!document.getElementById("tm-css")) { const s = document.createElement("style"); s.id = "tm-css"; s.textContent = CSS; document.head.appendChild(s); } }
-
-  // ---------------------------------------------------------------- when it stood still
-  /** scout.json video.stops -> {k matches of n, list [{m, s, t0, still}], text}; null = unknown (no video, or data from before the stops were listed), which is not "never" */
-  function stops(sc) {
-    const v = (sc && sc.video) || {}, n = v.stops_of;
-    if (!n || !Array.isArray(v.stops)) return null;        // older data only has "dead", which is 0 for a robot that stood still for two minutes: it can't say "never"
-    const list = v.stops.filter(x => x.s >= 15).map(x => ({ m: shortKey(x.m), s: x.s, t0: x.t0, still: x.shots >= .4 * x.s })), k = new Set(list.map(x => x.m)).size;
-    return { k, n, list, idle: list.filter(x => !x.still).reduce((a, x) => a + x.s, 0), text: k ? `Stopped in ${k} of ${n}: ${list.map(x => `${x.m} ${Math.round(x.s)} s${x.still ? " while shooting" : ""}`).join(", ")}` : `Never stopped in ${n} matches on video` };
-  }
 
   // ---------------------------------------------------------------- every number we have on a team
   // get(R) -> {v, n?, tier?, lower_bound?, text?} | null; how = what it means (the shared words where there are some: CS.terms);
@@ -100,7 +90,7 @@
     { id: "cycle", g: "scoring", ...W("cycle"), f: "1", unit: "s", lower: true, get: V("cycle_s"), pm: a => a.scoring.cycle_s, pmLabel: "Cycle time in seconds", show: ["paths"] },
     { id: "fire", g: "scoring", label: "Fire rate", f: "1", unit: "a second", get: V("fire"), pm: a => a.scoring.fire_rate, pmLabel: "FUEL a second", how: "How fast it shoots inside a volley of 3 or more FUEL." },
     { id: "hopper", g: "scoring", label: "Biggest volleys", f: "0", unit: "FUEL", get: V("hopper"), pm: a => a.scoring.volley_max, pmLabel: "Biggest volley", how: "Nine out of ten of its volleys are smaller than this, so it is roughly what the robot can carry. The average volley is smaller." },
-    { id: "shotmap", g: "scoring", label: "Shots seen", f: "0", get: R => { const a = R.sc && R.sc.video && R.sc.video.acc; return a && a.shots != null ? { v: a.shots, n: a.n, tier: a.tier } : null; }, show: ["shots", "paths"], how: "How many shots we saw on video, and where they came from." },
+    { id: "shotmap", g: "scoring", label: "Shots counted for accuracy", f: "0", get: R => { const a = R.sc && R.sc.video && R.sc.video.acc; return a && a.shots != null ? { v: a.shots, n: a.n, tier: a.tier } : null; }, show: ["shots", "paths"], how: "How many shots its accuracy is worked out from: only matches where the video caught nearly all of the alliance's FUEL count. The map below shows every shot we are sure it took." },
     { id: "auto_made", g: "auto", label: "FUEL made in auto", f: "0", unit: "FUEL", get: V("auto_made"), pm: a => a.auto.made, pmLabel: "FUEL made in auto", show: ["autos"], no: off, how: "FUEL it made in auto per match, counted from video. Left out when the official score shows the video missed it." },
     { id: "intakes", g: "collect", label: "Pick-ups per match", f: "0", get: R => R.q && R.q.intakes != null ? { v: R.q.intakes, n: vn(R) || null } : null, pm: a => a.collection.intakes, pmLabel: "Pick-ups", show: ["intake"], how: "How often it picked FUEL up from the floor in a match, seen on video." },
     { id: "speed", g: "move", label: "Top speed", f: "1", unit: "m/s", get: V("speed_p95"), pm: a => a.movement.p95_speed, pmLabel: "Top speed in m/s", show: ["heat"], how: "How fast it drives when it is going fast (only 5% of its driving is faster)." },
@@ -110,7 +100,7 @@
       note: R => R.sc && R.sc.video.def_secs ? `${Math.round(R.sc.video.def_secs)} s in all` : "", how: "In how many of its matches on video it stayed close to an opponent in that opponent's scoring area for 2 seconds or more. How much that cost the opponent is an assumption, not measured." },
     { id: "def_recv", g: "def", label: "Times defended", f: "0", even: true, get: V("def_received"), show: ["defend"], how: "How often an opponent was seen defending it, and what helped." },
     { id: "climb", g: "end", ...W("climb"), f: "p", get: R => { const c = R.sc && R.sc.climb; return c && c.rate != null && c.n ? { v: c.rate, n: c.n } : null; }, src: "quals", show: ["climb"], pm: a => a.endgame.level, pmLabel: "Climb level", pf: "0" },
-    { id: "stops", g: "rel", ...W("stops"), f: "p", lower: true, get: R => { const s = stops(R.sc); return s ? { v: s.k / s.n, n: s.n, text: `${s.k} of ${s.n}`, tie: s.idle / 1e6 } : null; }, unit: "matches", note: R => { const s = stops(R.sc); return s && s.list.length ? s.list.map(x => `${x.m} ${Math.round(x.s)} s`).join(", ") : ""; },
+    { id: "stops", g: "rel", ...W("stops"), f: "p", lower: true, get: R => { const s = robotStops(R.sc); return s ? { v: s.k / s.n, n: s.n, text: `${s.k} of ${s.n}`, tie: s.idle / 1e6 } : null; }, unit: "matches", note: R => { const s = robotStops(R.sc); return s && s.list.length ? s.list.map(x => `${x.m} ${Math.round(x.s)} s`).join(", ") : ""; },
       pm: a => (a.reliability.stops || []).reduce((s, x) => s + (x.s >= 15 ? x.s : 0), 0), pmLabel: "Seconds standing still", pf: "0", show: ["stops"] },
   ];
   const FBY = Object.fromEntries(FIELDS.map(f => [f.id, f])); FBY.dead = FBY.stops;
@@ -128,12 +118,13 @@
     const l = dist(D, F), me = l.find(x => x.R === R); if (!me || F.even || l.length < 4 || l.filter(x => x.v === me.v).length > l.length / 2) return null;
     return { at: 1 + l.filter(x => F.lower ? x.v < me.v : x.v > me.v).length, of: l.length };
   }
+  const inN = n => `${n} ${n === 1 ? "match" : "matches"}`;
   const valTxt = (F, m) => !m || !has(m.v) || m.n === 0 ? "–" : (m.lower_bound ? "≥" : "") + (m.text || fmtV(m.v, F.f));
   const valHtml = (F, m) => { const t = valTxt(F, m); return t === "–" ? `<span class="muted">–</span>` : `${t}${has(m.sd) ? `<small>± ${fmtV(m.sd, "0")}</small>` : ""}${F.unit ? `<small>${F.unit}</small>` : ""}`; };
   /** the small line under a number: what it rests on (the honesty label) */
   function noteTxt(F, R, m) {
     if (num0(m) == null) return { t: (F.no && F.no(R)) || (F.g === "rating" || F.src ? "no results yet" : vn(R) ? "too little on video" : "no video yet"), grey: true };
-    const own = F.note ? F.note(R) : "", n = m.n == null || m.text ? "" : `n=${m.n}${F.src ? " " + F.src : ""}`;
+    const own = F.note ? F.note(R) : "", n = m.n == null || m.text ? "" : inN(m.n) + (F.src ? ", " + F.src : "");
     return { t: [n, m.lower_bound && "at least, some FUEL was missed", m.undercount && "of the shots the video could credit", thin(m) && m.n < 3 && "a hint, not a fact", own].filter(Boolean).join(", "), grey: thin(m) };
   }
   function numRow(D, R, F) {
@@ -166,13 +157,13 @@
 
   // ---- the orders of the list, named by the question they answer. v(R) = what it sorts by (null goes last), dir 1 = lowest first,
   // hero(R) = how that reads at the end of a row, how = the line behind the "?"
-  const fv = id => R => num0(FBY[id].get(R)), fh = id => R => { const m = FBY[id].get(R), t = valTxt(FBY[id], m); return t === "–" ? "–" : `${t}${m.text ? "" : m.n != null ? `<small>n=${m.n}</small>` : ""}`; };
+  const fv = id => R => num0(FBY[id].get(R)), fh = id => R => { const m = FBY[id].get(R), t = valTxt(FBY[id], m); return t === "–" ? "–" : `${t}${m.text ? "" : m.n != null ? `<small>${inN(m.n)}</small>` : ""}`; };
   const ORDERS = {
     rating: { q: "Best overall", h: "Our rating", dir: -1, v: fv("rating"), hero: R => R.blend && has(R.blend.total) ? `${fmtV(R.blend.total, "0")}<small>± ${fmtV(R.blend.sd, "0")}</small>` : "–", how: () => CS.terms.rating.how },
     auto: { q: "Best auto", h: "Auto points", dir: -1, v: fv("auto"), hero: R => R.blend && has(R.blend.auto) ? fmtV(R.blend.auto, "0") : "–", how: () => FBY.auto.how },
     made: { q: "Most FUEL", h: "FUEL a match", dir: -1, v: fv("made"), hero: fh("made"), how: () => CS.terms.made.how },
     def_played: { q: "Defense", h: "Played defense", dir: -1, v: fv("def_played"), hero: fh("def_played"), how: () => "In how many of its matches on video the team played defense. It says how often, not how well." },
-    stops: { q: "Most reliable", h: "Matches it stopped in", dir: 1, v: R => { const s = stops(R.sc); return s && s.n >= 3 ? s.k / s.n + s.idle / 1e6 : null; }, hero: fh("stops"), how: () => CS.terms.stops.how + " Teams with fewer than 3 matches on video come last." },
+    stops: { q: "Most reliable", h: "Matches it stopped in", dir: 1, v: R => { const s = robotStops(R.sc); return s && s.n >= 3 ? s.k / s.n + s.idle / 1e6 : null; }, hero: fh("stops"), how: () => CS.terms.stops.how + " Teams with fewer than 3 matches on video come last." },
     climb: { q: "Climbs", h: "Climbed", dir: -1, v: fv("climb"), hero: fh("climb"), how: () => CS.terms.climb.how, on: D => ((D.sd || {}).event_stats || {}).climb_matters === true },
     video: { q: "Least video", h: "Matches on video", dir: 1, v: R => R.coverage ? R.coverage.n / Math.max(1, R.coverage.of || R.played || 1) + R.coverage.n / 1e3 : 0, hero: R => R.coverage ? `${R.coverage.n || 0}${R.coverage.of ? ` of ${R.coverage.of}` : ""}` : "0", how: () => CS.terms.coverage.how + " The teams on top are the ones to watch from the stands." },
     rank: { q: "Event rank", h: "Rank", dir: 1, v: R => R.rank, hero: R => R.rank != null ? `${ord(R.rank)}${R.record ? `<small>${H(R.record)}</small>` : ""}` : "–", how: () => FBY.rank.how },
@@ -188,7 +179,7 @@
   }
   /** the teams in the order the list has now, or in the order called `by` */
   const order = (D, by) => { const st = by ? { sort: by, dir: ORDERS[by].dir } : state(D.ev), O = ORDERS[st.sort]; return { rows: sorted(D, st), label: (O.q || O.h).replace(/^[A-Z](?=[a-z])/, c => c.toLowerCase()) + (st.dir === O.dir ? "" : ", last first") }; };
-  CS.teams = { data: teamsData, order, numbers, stops, sheet, fields: FIELDS };
+  CS.teams = { data: teamsData, order, numbers, sheet, fields: FIELDS };
 
   /** the numbers that matter most in a small space (under a robot on the match field) */
   const GLANCE = ["rating", "auto_made", "made", "cycle", "hopper", "def_played", "def_recv", "stops"];
@@ -202,9 +193,9 @@
   // ---------------------------------------------------------------- the list
   /** the one thing to know about a team next to its numbers, unless the order already says it */
   function tagOf(D, R, sort) {
-    const s = stops(R.sc), d = FBY.def_played.get(R), t = R.sc && R.sc.trend && R.sc.trend.tba;
+    const s = robotStops(R.sc), d = FBY.def_played.get(R), t = R.sc && R.sc.trend && R.sc.trend.tba;
     if (sort !== "stops" && s && s.k && s.idle && s.k / s.n >= .2) return `<span class="tm-t warn">Stopped ${s.k} of ${s.n}</span>`;
-    if (sort !== "def_played" && d && d.n >= 3 && d.v >= .25) return `<span class="tm-t">Defends ${d.text}</span>`;
+    if (sort !== "def_played" && d && d.n >= 3 && d.v >= .25) return `<span class="tm-t">Defends in ${d.text}</span>`;
     if (t && t.verdict === "up") return `<span class="tm-t">Getting better</span>`; if (t && t.verdict === "down") return `<span class="tm-t warn">Getting worse</span>`;
     const best = [["auto", "auto"], ["teleop", "teleop"]].map(([id, w]) => { const p = place(D, FBY[id], R); return p && p.at <= 5 && id !== sort ? { at: p.at, w } : null; }).filter(Boolean).sort((a, b) => a.at - b.at)[0];
     return best ? `<span class="tm-t">${best.at === 1 ? "Best" : ord(best.at) + " best"} ${best.w}</span>` : "";
@@ -216,10 +207,12 @@
   }
   const marks = (D, R) => `<span class="tm-marks" data-mk="${H(R.key)}">${marksHtml(D, R)}</span>`;
   const part = (R, k) => R.blend && has(R.blend[k]) ? fmtV(R.blend[k], "0") : "–";
+  /** "video 8/11": in a row without a column head the short chip has to say what it counts */
+  const videoChip = R => covPill(R.coverage, { short: true }).replace(/>(\d+(\/\d+)?)<\/span>$/, ">video $1</span>");
   function narrowRow(D, R, i, st) {
     const open = st.open === R.key, ev = D.ev, s = st.sort;
     return `<article class="tm-item${R.key === D.team ? " us" : ""}${open ? " open" : ""}" data-t="${H(R.key)}"><div class="tm-row"><span class="tm-pos">${i + 1}</span><span class="tm-who"><a class="tm-go tm-num" href="#/${ev}/t/${H(R.key)}">${R.number}</a><span class="tm-nick">${H(R.nickname)}</span>${marks(D, R)}</span><span class="tm-hero">${ORDERS[s].hero(R)}</span>
-      <span class="tm-line">${s === "rating" ? "" : `<span>Rating <b>${part(R, "total")}</b>${R.blend && has(R.blend.sd) ? ` ± ${fmtV(R.blend.sd, "0")}` : ""}</span>`}${s === "auto" ? "" : `<span>Auto <b>${part(R, "auto")}</b></span>`}${s === "teleop" ? "" : `<span>Teleop <b>${part(R, "teleop")}</b></span>`}${s === "video" ? "" : covPill(R.coverage, { short: true })}${tagOf(D, R, s)}</span>
+      <span class="tm-line">${s === "rating" ? "" : `<span>Rating <b>${part(R, "total")}</b>${R.blend && has(R.blend.sd) ? ` ± ${fmtV(R.blend.sd, "0")}` : ""}</span>`}${s === "auto" ? "" : `<span>Auto <b>${part(R, "auto")}</b></span>`}${s === "teleop" ? "" : `<span>Teleop <b>${part(R, "teleop")}</b></span>`}${s === "video" ? "" : videoChip(R)}${tagOf(D, R, s)}</span>
       <button type="button" class="tm-more" aria-expanded="${open}" aria-label="Star, compare and more for ${R.number}">${CS.icon("down")}</button>${s === "rating" ? bar(D, R) : ""}</div></article>`;
   }
   const bar = (D, R) => { const b = R.blend || {}, w = x => 100 * Math.max(0, x || 0) / D.best; return `<span class="tm-bar"${tipA(`${part(R, "auto")} points in auto, ${part(R, "teleop")} in teleop. The bar's length compares teams.`)}><i class="a" style="width:${w(b.auto)}%"></i><i class="t" style="width:${w(b.teleop)}%"></i></span>`; };
@@ -227,7 +220,7 @@
   function tableHtml(D, rows, st, o = {}) {
     const cell = (k, R) => { if (k === "video") return covPill(R.coverage, { short: true }); if (k === "auto" || k === "teleop") return part(R, k);
       if (k === "rating") return `<span class="tm-rt"><b>${part(R, "total")}</b><small>± ${fmtV((R.blend || {}).sd, "0")}</small></span>${bar(D, R)}`;
-      const m = FBY[k].get(R), t = valTxt(FBY[k], m); return t === "–" ? `<span class="muted">–</span>` : `<span class="${k === "stops" && m.v ? "bad" : thin(m) || m.lower_bound || (m.text && !m.v) ? "grey" : ""}">${t}</span>${m.n != null && !m.text ? `<small class="n">n=${m.n}</small>` : ""}`; };
+      const m = FBY[k].get(R), t = valTxt(FBY[k], m); return t === "–" ? `<span class="muted">–</span>` : `<span class="${k === "stops" && m.v ? "bad" : thin(m) || m.lower_bound || (m.text && !m.v) ? "grey" : ""}">${t}</span>${m.n != null && !m.text ? `<small class="n">${inN(m.n)}</small>` : ""}`; };
     const th = ([k, t, pri]) => `<th class="${k === "rating" ? "" : "num"}${st.sort === k ? " on" : ""}" data-k="${k}" data-pri="${pri}">${t}${st.sort === k ? (st.dir > 0 ? " ▲" : " ▼") : ""}</th>`;
     return `<div class="tablewrap"><table class="tm-tb"><thead><tr><th class="num" data-pri="1000"><span class="vh">Place</span></th><th data-k="number" data-pri="950">Team${st.sort === "number" ? (st.dir > 0 ? " ▲" : " ▼") : ""}</th>${COLS.map(th).join("")}${o.paper ? "" : `<th data-pri="880"><span class="vh">Star, do not pick, compare</span></th>`}</tr></thead><tbody>${rows.map((R, i) => `<tr data-t="${H(R.key)}" class="${R.key === D.team ? "us" : ""}${st.open === R.key && !o.paper ? " at" : ""}"><td class="num tm-pos">${i + 1}</td>
       <td class="c-team" data-label="${R.number}"><a class="tm-go" href="#/${D.ev}/t/${H(R.key)}"><b class="tm-num">${R.number}</b></a> ${marks(D, R)}<small>${R.rank != null ? `${ord(R.rank)}${R.record ? ", " + H(R.record) : ""} · ` : ""}${H(R.nickname)}</small></td>${COLS.map(([k]) => `<td class="${k === "rating" ? "" : "num"}${st.sort === k ? " on" : ""}">${cell(k, R)}</td>`).join("")}${o.paper ? "" : `<td class="c-act"></td>`}</tr>`).join("")}</tbody></table></div>`;
@@ -235,8 +228,8 @@
   /** every team and every number as rows for a spreadsheet; a number we don't trust or don't have stays empty */
   function sheet(D, rows) {
     const P = CS.picksNow ? CS.picksNow(D.ev) : null, on = (s, R) => P && P[s] && P[s].has(R.key) ? "yes" : "", fs = FIELDS.filter(F => !["rank", "shotmap", "auto", "teleop"].includes(F.id)), pc = F => F.f === "p" && !["def_played", "stops"].includes(F.id);
-    return [["Team", "Name", "Rank", "Record", "Rating ±", "Auto points", "Teleop points", "Matches on video", "Matches played", ...fs.flatMap(F => [F.label + (F.id === "def_played" || F.id === "stops" ? ", matches" : pc(F) ? " %" : ""), ...(F.g === "rating" ? [] : [F.label + ", n"])]), "FUEL made is a minimum", "Seconds defending", "Stops", "Trend", "Star", "Do not pick", "Notes", "Careful"],
-      ...rows.map(R => { const v = (R.sc && R.sc.video) || {}, s = stops(R.sc), t = R.sc && R.sc.trend && R.sc.trend.tba, b = R.blend || {}, r1 = x => has(x) ? Math.round(x * 10) / 10 : null;
+    return [["Team", "Name", "Rank", "Record", "Rating ±", "Auto points", "Teleop points", "Matches on video", "Matches played", ...fs.flatMap(F => [F.label + (F.id === "def_played" || F.id === "stops" ? ", matches" : pc(F) ? " %" : ""), ...(F.g === "rating" ? [] : [F.label + ", from matches"])]), "FUEL made is a minimum", "Seconds defending", "Stops", "Trend", "Star", "Do not pick", "Notes", "Careful"],
+      ...rows.map(R => { const v = (R.sc && R.sc.video) || {}, s = robotStops(R.sc), t = R.sc && R.sc.trend && R.sc.trend.tba, b = R.blend || {}, r1 = x => has(x) ? Math.round(x * 10) / 10 : null;
         return [R.number, R.nickname, R.rank, R.record, r1(b.sd), r1(b.auto), r1(b.teleop), (R.coverage && R.coverage.n) || 0, (R.coverage && R.coverage.of) ?? R.played, ...fs.flatMap(F => { const m = F.get(R), ok = num0(m) != null, x = !ok ? null : F.id === "stops" || F.id === "def_played" ? +m.text.split(" ")[0] : pc(F) ? Math.round(m.v * 100) : Math.round(m.v * 100) / 100; return F.g === "rating" ? [x] : [x, ok ? m.n : null]; }),
           v.made_pm && v.made_pm.lower_bound ? "yes" : "", v.def_secs, s ? s.list.map(x => `${x.m} ${Math.round(x.s)} s`).join(", ") : "", t ? { up: "getting better", down: "getting worse", flat: "no clear trend" }[t.verdict] || "" : "", on("stars", R), on("dnp", R), notesOf(D.ev, R.key).length, ((R.sc && R.sc.flags) || []).map(f => f.text).join(" ")]; })];
   }
@@ -315,7 +308,7 @@
     if (["rating", "epa"].includes(F.id) && o && has(o.auto)) out.push([`Where the points come from`, bar([["Auto", o.auto, "var(--caution)"], ["Teleop", o.teleop, "var(--accent-fill)"], ...(o.endgame >= .5 ? [["Endgame", o.endgame, "var(--good)"]] : [])], r0)]);
     if (F.id === "rating" && w) out.push(["What it is built from", bar([["Earlier events", w.prior, "var(--ink-3)"], ["Results here", w.tba, "var(--accent-fill)"], ["Video", w.video, "var(--good)"]], pct)]);
     if (["rating", "auto", "teleop", "epa", "opr"].includes(F.id) && tr && tr.length > 2) out.push(["Our rating over the event", `${spark(tr.map(x => x[1]), { w: 260, h: 54, color: "var(--accent)" })}<div class="tp-leg"><span>${r0(tr[0][1])} at the start, ${r0(tr[tr.length - 1][1])} now</span></div>`]);
-    if (F.id === "rank") out.push(["The ranking", `<dl class="fp-kv"><dt>Record</dt><dd>${H(R.record || "–")}</dd><dt>Ranking points</dt><dd>${R.rp != null ? r0(R.rp) : "–"}${R.played ? ` in ${R.played} matches` : ""}</dd>${p && p.matches_total > p.matches_played ? `<dt>Likely finish</dt><dd>${ord(Math.round(p.rank_p10))} to ${ord(Math.round(p.rank_p90))}</dd><dt>In the top 8</dt><dd>${pct(p.p_top8)} of simulations</dd>` : ""}</dl>`]);
+    if (F.id === "rank") out.push(["The ranking", `<dl class="fp-kv"><dt>Record</dt><dd>${H(R.record || "–")}</dd><dt>Ranking points</dt><dd>${R.rp != null ? r0(R.rp) : "–"}${R.played ? ` in ${R.played} matches` : ""}</dd>${p && p.matches_total > p.matches_played ? `<dt>Likely finish</dt><dd>${ord(Math.round(p.rank_p10))} to ${ord(Math.round(p.rank_p90))}</dd><dt>In the top 8</dt><dd>${CS.say.wp5(p.p_top8)} of simulations</dd>` : ""}</dl>`]);
     return out.map(([t, h]) => `<section class="card"><h2>${t}</h2>${h}</section>`).join("");
   }
   async function fieldPage(ev, tk, fid) {

@@ -34,8 +34,17 @@ def test_a_bare_key_is_for_the_server_one_is_at():
 
 
 def test_what_is_not_an_invite_says_what_it_is():
-    m, addr, cut, nothing = parse([f"cyberscout:{SRV}#M-{KEY}", SRV, f"cyberscout:{SRV}#7KQ2-M9XA", ""], HERE)
-    assert "machine key" in m["error"] and "server address" in addr["error"] and "isn't complete" in cut["error"] and "error" in nothing
+    addr, cut, nothing = parse([SRV, f"cyberscout:{SRV}#7KQ2-M9XA", ""], HERE)
+    assert "server address" in addr["error"] and "isn't complete" in cut["error"] and "error" in nothing
+
+
+def test_a_machine_key_is_never_a_sign_in_and_keeps_its_own_server():
+    got = parse([f"M-{KEY}", f"m-{KEY.lower()}", f"cyberscout:{SRV}#M-{KEY}", f"{SRV}/#/connect?k=M-{KEY}",
+                 f"curl -fsSL {SRV}/downloads/get-client.sh | bash -s -- --server {SRV} --key M-{KEY}"], HERE)
+    assert all("error" in g and "key" not in g for g in got)          # (an error is what stops the sign-in; .machine shows the install line)
+    assert {g["machine"].replace("-", "") for g in got} == {"M" + KEY.replace("-", "")}
+    assert [g["server"] for g in got[:3]] == [HERE, HERE, SRV]        # a bare key belongs to the server one is at, not to an address made of the key
+    assert "machine" not in parse([f"cyberscout:{SRV}#{KEY}"], HERE)[0]
 
 
 def test_only_web_addresses_can_be_the_server():

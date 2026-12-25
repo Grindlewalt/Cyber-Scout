@@ -4,9 +4,9 @@
 //                   Cyber-Scout Client), else "browser". setup.js waits for it before checking the session.
 //   reads           api() reports every answer (CS.sync.seen / lost): the service worker (sw.js, browser mode only) marks
 //                   answers it served from its cache, which drives the connection pill and the toolbar's "Saved copy · as of".
-//                   CS.app GETs of scouting data (competitions, notes, picklists, identity fixes) fall back to a copy in
+//                   CS.app GETs of scouting data (competitions, notes, picklists, robot corrections) fall back to a copy in
 //                   IndexedDB when the server is slow (4 s) or unreachable.
-//   writes          browser mode: notes, picklist and identity-fix writes carry an Idempotency-Key and are written to an
+//   writes          browser mode: notes, picklist and robot-correction writes carry an Idempotency-Key and are written to an
 //                   IndexedDB outbox before they are sent, so closing the page on a dead link loses nothing. No answer in 2 s:
 //                   the page goes on with {queued:true}. The rest is sent in order later (Background Sync where supported, else
 //                   online / focus / visibility), back-off on failure, 409 picklist conflicts offer "keep mine / take theirs".
@@ -184,14 +184,30 @@
     if (m && at(best)) noteAsOf(at(best));
     return best.json();
   };
-  S.signedOut = () => {      // browser mode, Sign out: forget the user, drop what was kept without asking (events someone saved stay)
+  S.signedOut = all => {      // browser mode, Sign out: forget the user, drop what was kept without asking (events someone saved stay, unless `all`)
     S.forget();
-    for (const r of Object.values(SAVED)) if (r.tier === "core") { delete SAVED[r.ev]; caches.delete(EVP + r.ev).catch(() => { }); kvSet("files:" + r.ev, undefined); }
+    for (const r of Object.values(SAVED)) if (all || r.tier === "core") { delete SAVED[r.ev]; caches.delete(EVP + r.ev).catch(() => { }); kvSet("files:" + r.ev, undefined); }
     kvSet("saved", SAVED); coreTry = 0;
     idb("reads", "readwrite", s => s.clear()).catch(() => { });
     if (SW_OK && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: "clear-data" });
     const n = document.getElementById("csnew"), a = document.getElementById("app"); if (n) n.remove();      // no answer from the server: the page of the account that just left goes at once
     if (a && lsGet(BYE)) a.innerHTML = `<div class="empty" role="status"><b>Signed out on this device</b>The server can't be reached right now. You can sign in again when it's back.</div>`;
+  };
+  /** an admin closed the account this device was signed in to (the session check says `ended: "disabled"`): no team data stays here,
+   *  a competition saved by hand included. Changes that still waited stay in the outbox, as after Sign out (they go out only under
+   *  that account). In the Client the server's answer has done the same to its own copy already. */
+  S.closed = async () => {
+    const had = !!lsGet("cs:sync:user");
+    if (S.mode === "browser") {
+      for (let i = 0; !SAVED_READY && i < 40; i++) await sleep(50);
+      if (JOB) { JOB.ac.abort(); for (let i = 0; JOB && i < 60; i++) await sleep(50); }
+      S.signedOut(true);
+      await idb("kv", "readwrite", s => s.delete(IDBKeyRange.bound("files:", "files;"))).catch(() => { });      // (what a stopped save had got)
+      if (CACHE_OK) for (const k of await caches.keys()) if (k === "cs-data" || k === "cs-posters" || k.startsWith(EVP)) await caches.delete(k).catch(() => { });
+    } else { S.forget(); await idb("reads", "readwrite", s => s.clear()).catch(() => { }); await refresh(); }
+    try { for (const k of Object.keys(localStorage)) if (/^(cs:(note|odds|recent)|cyberscout:(picks|cmp):)/.test(k) && !/^cyberscout:picks:unsaved:/.test(k)) localStorage.removeItem(k); } catch (e) { }
+    if (CS.apiFresh) CS.apiFresh();
+    if (had) toast(`An admin closed this account, so its copy of the data is gone from this ${DEV}.`, { kind: "warn", ms: 20000 });
   };
 
   // ================================================================ connection state (browser mode)
@@ -308,7 +324,7 @@
     return `<b>This page isn't saved on this device</b>${navigator.onLine === false || NET.state === "offline" ? "This device has no connection" : "The Cyber-Scout server can't be reached"}, and this page wasn't opened or saved while it could be. ${CACHE_OK
       ? `The main pages of a competition are kept by themselves. For match replays and plans too, use “Save this event on this ${DEV}” in the connection menu while you're online.` : "A browser only keeps pages on an https address."}`;
   };
-  /** one phrasing per mode for "your change is queued" (toasts, notes, identity fixes; CLIENT-28) */
+  /** one phrasing per mode for "your change is queued" (toasts, notes, robot corrections; CLIENT-28) */
   S.queuedMsg = () => S.mode === "client" ? "Saved on this computer. It's sent when the server is back." : "Saved on this device. It's sent when the connection to the server is back.";
   /** how the last CS.app read of `path` was answered: {at (ms), saved: true when it came from the copy on this device} */
   const RINFO = new Map();
@@ -607,9 +623,9 @@
     if (/^notes\/\d+$/.test(p)) return it.method === "PATCH" ? { t: "Note edit", x: b.text } : { t: "Delete a note" };
     if (/^notes\/\d+\/restore$/.test(p)) return { t: "Restore a note" };
     if (/^picklists\//.test(sub)) return { t: "Picklist", x: b.data ? [plural((b.data.stars || []).length, "star"), `${(b.data.dnp || []).length} do-not-pick`, (b.data.taken || []).length ? `${b.data.taken.length} taken` : "", Object.keys(b.data.tiers || {}).length ? `${plural(Object.keys(b.data.tiers).length, "first or second pick")}` : ""].filter(Boolean).join(", ") : "" };
-    if (/^overrides\//.test(sub)) return { t: `${it.method === "DELETE" ? "Clear identity fixes" : "Identity fix"} · ${match(decodeURIComponent(sub.split("/")[1]))}`,
+    if (/^overrides\//.test(sub)) return { t: `${it.method === "DELETE" ? "Clear robot corrections" : "Robot correction"} · ${match(decodeURIComponent(sub.split("/")[1]))}`,
       x: it.method === "DELETE" ? "" : ["red", "blue"].map(a => b[a] && Object.keys(b[a]).length ? `${a}: ` + Object.entries(b[a]).map(([i, t]) => `robot #${i} → ${num(t)}`).join(", ") : "").filter(Boolean).join("; ") };
-    if (/^override-requests\//.test(sub)) return { t: /approve$/.test(sub) ? "Approve an identity fix" : "Reject an identity fix" };
+    if (/^override-requests\//.test(sub)) return { t: /approve$/.test(sub) ? "Approve a robot correction" : "Reject a robot correction" };
     return { t: `${it.method} ${p}` };
   }
 
@@ -1365,7 +1381,7 @@
     if (S.mode === "client") return clientSettings(el);
     if (CS.comps) Promise.resolve(CS.comps()).then(() => paint(), () => { });       // competition names, not raw keys
     el.innerHTML = `<fieldset class="st-sec" id="offline"><legend><h2>Offline</h2></legend>
-      <p class="st-why">${CACHE_OK ? `The main pages of a competition are kept on this ${DEV} by themselves and still open when the connection drops. Save the whole event before you go to the venue.` : ""} Notes, picklist changes and identity fixes made offline are sent when the connection is back.</p>
+      <p class="st-why">${CACHE_OK ? `The main pages of a competition are kept on this ${DEV} by themselves and still open when the connection drops. Save the whole event before you go to the venue.` : ""} Notes, picklist changes and robot corrections made offline are sent when the connection is back.</p>
       <div class="card cx-card"></div></fieldset>`;
     const c = el.querySelector(".cx-card"); c.onclick = e => panelClick(e, c);
     live(c, () => { if (c.contains(document.activeElement) && document.activeElement.tagName !== "BUTTON") return; c.innerHTML = browserPanel(); storageLine(); });
@@ -1617,7 +1633,10 @@
     const s = String(k || "").toUpperCase().replace(/[\s-]+/g, "").replace(/O/g, "0").replace(/[IL]/g, "1");
     return s.length === 16 && [...s].every(c => KEY_ABC.includes(c)) ? s.replace(/(.{4})(?=.)/g, "$1-") : null;
   }
-  /** a pasted connection key -> {server, key, bare} or {error} (a sentence; may quote what was pasted: escape it) */
+  /** "…#m-7kq2m9xap4hdw8ne" -> "M-7KQ2-M9XA-P4HD-W8NE" (Machines → Add a machine) */
+  const machineKey = t => { const m = /M-?((?:[0-9A-Z]{4}-?){3}[0-9A-Z]{4})$/i.exec(t), k = m && normKey(m[1]); return k ? "M-" + k : null; };
+  /** a pasted connection key -> {server, key, bare} or {error} (a sentence; may quote what was pasted: escape it); a machine key
+   *  -> {error, machine, server}: a browser shows its install line instead (connectBrowser) */
   function parseConn(text, current) {
     let t = String(text || "").trim();
     const inLine = /cyberscout:[^\s'"`]+/i.exec(t); if (inLine) t = inLine[0];
@@ -1625,7 +1644,7 @@
     const inv = /(https?:\/\/[^\s#'"<>]+)#\/?connect\?(?:[^\s#]*&)?k=([^&\s'"<>]+)/i.exec(t);        // the invite link itself
     if (inv) { let k = inv[2]; try { k = decodeURIComponent(k); } catch (e) { } t = `${inv[1]}#${k.split("#").pop()}`; }
     if (!t) return { error: "Paste the link or connection key your admin gave you." };
-    if (/(^|[#=\s])M-?([0-9A-Z]{4}-?){3}[0-9A-Z]{4}$/i.test(t) && !normKey(t.split("#").pop())) return { error: "That's a machine key: it lets a computer help with tracking, but nobody signs in with it. Run its install line on that computer (Machines page)." };
+    if (/(^|[#=\s])M-?([0-9A-Z]{4}-?){3}[0-9A-Z]{4}$/i.test(t) && !normKey(t.split("#").pop())) return { error: "That's a machine key: it lets a computer help with tracking, but nobody signs in with it. Run its install line on that computer (Machines page).", machine: machineKey(t), server: normServer(((/^(?:cyberscout:(?:\/\/)?)?([^\s;]+)#/i.exec(t) || /\bserver=([^\s;]+)/i.exec(t)) || [])[1]) || current || null };
     let srv = null, key = null;
     const kv = t.split(/[\s;]+/).filter(x => /^(server|key)=/i.test(x));
     if (kv.length) for (const x of kv) { const i = x.indexOf("="), v = x.slice(i + 1); if (/^server/i.test(x)) srv = v; else key = v; }
@@ -1662,6 +1681,9 @@
     const home = normServer(location.origin), logo = document.querySelector(".sb-brand .logo"), me = CS.user && !expired() ? CS.user : null;
     let busy = false;
     const p0 = link ? parseConn(link, home) : null;
+    // a machine key signs nobody in: show the line it belongs to. It stays on this page; nothing is asked with it
+    const machine = p => CS.machineLine(p.machine, p.server && p.server !== home ? p.server : null);
+    if (p0 && p0.machine && CS.machineLine) return machine(p0);
     // someone is signed in here: a link must not quietly turn this device into another account
     if (p0 && !p0.error && me) {
       const n = pendingMine().length;
@@ -1682,7 +1704,7 @@
       <p class="cx-note"><a href="#/login">Sign in with a username instead</a></p></div>`;
     const f = $app.querySelector("form"), inp = f.querySelector("input");
     inp.addEventListener("input", () => { inp.removeAttribute("aria-invalid"); say("", ""); });
-    f.onsubmit = e => { e.preventDefault(); const p = parseConn(inp.value, home); if (p.error) { say("bad", esc(p.error)); inp.setAttribute("aria-invalid", "true"); inp.focus(); } else go(p); };
+    f.onsubmit = e => { e.preventDefault(); const p = parseConn(inp.value, home); if (p.machine && CS.machineLine) machine(p); else if (p.error) { say("bad", esc(p.error)); inp.setAttribute("aria-invalid", "true"); inp.focus(); } else go(p); };
     if (p0 && !p0.error) go(p0);
     else { if (p0) { inp.value = link; say("bad", esc(p0.error)); } inp.focus(); }
 

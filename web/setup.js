@@ -15,10 +15,10 @@
   const USER_PATTERN = "[A-Za-z0-9][A-Za-z0-9._\\-]{1,31}";
   CS.USER_PATTERN = USER_PATTERN;
   const ROLE_TIP = {
-    viewer: "read-only: all pages, picklists and notes",
-    scout: "viewer + write notes, fix robot identities",
-    strategist: "scout + edit the shared picklist, edit anyone's notes",
-    admin: "everything: accounts, TBA key, events, video setup",
+    viewer: "sees every page, picklist and note, and changes nothing",
+    scout: "sees everything, writes notes and corrects robot numbers",
+    strategist: "sees everything, edits the team's picklist, anyone's notes and robot numbers",
+    admin: "does everything: accounts, competitions, video setup and machines",
   };
   const GOALS = [["Win an event", "Win an event"], ["DCMP", "Qualify for District Championship (DCMP)"],
     ["Worlds", "Qualify for the Championship (Worlds)"], ["Einstein", "Make Einstein"], ["Scouting", "Just scouting"]];
@@ -68,8 +68,6 @@
   .csform .cserr:empty, .csform .csok:empty { position: absolute; min-height: 0; }   /* out of the grid flow: no gap */
   .authcard .csform, .acctcard .csform { max-width: none; }
   .acctcard .note { margin-top: var(--sp-3); }
-  .evctl select { min-height: 40px; font-size: var(--fs-body); }
-  .evctl #evkey { flex: 1 1 220px; max-width: 340px; }
   @media (max-width: 480px) { .evrow .pill { display: none; } }
   @media (pointer: coarse) { .cmp-hit .cmp-btn, .evrow button, .csform .pwrow .pwshow { min-height: 44px; } }
   /* wizard */
@@ -117,7 +115,8 @@
     const x = d && d.detail;
     if (!x) return "HTTP " + status;
     if (typeof x === "string") return x;
-    if (Array.isArray(x)) return x.map(e => (e.loc ? e.loc.slice(-1)[0] + ": " : "") + e.msg).join("; ");
+    // one per field that didn't pass. A sentence the server wrote itself ("Value error, …") stands alone; the others need the field's name
+    if (Array.isArray(x)) return x.map(e => { const m = String(e.msg || ""), own = m.replace(/^Value error, /, ""), f = e.loc ? String(e.loc.slice(-1)[0]).replace(/_/g, " ") : ""; return own !== m || !f ? own : `${f}: ${m}`; }).join("; ");
     return x.message || JSON.stringify(x);
   }
   CS.csrf = () => cookie("cs_csrf") || (CS.session && CS.session.csrf) || "";
@@ -149,19 +148,32 @@
   const expired = () => !!(CS.session && CS.session.expired);
   /** the server says this session is over. With a copy on this device its pages stay, under one bar "Sign in to sync" (CS-1);
    *  without one there is nothing to show but the sign-in page. */
-  async function sessionOver() {
+  let ending = null;
+  const sessionOver = told => ending || (ending = (async () => {
     if (!CS.user || expired()) return;
-    const s = CS.sync ? await CS.sync.expiredSession() : null;
+    // (ran out, or did an admin close the account? The session check says so, a refused request doesn't)
+    let q = told; if (!q) try { q = await who(6000); } catch (e) { }
+    if (q && q.user && q.user.id === CS.user.id) return;                      // (signed in again meanwhile, in another tab)
+    const shut = closed(q); if (shut) await CS.sync.closed();
+    const s = CS.sync && !shut ? await CS.sync.expiredSession() : null;
     if (s) { takeSession(s); CS.sync.paint(); }
     else { CS.user = null; if (CS.sync) CS.sync.forget(); goLogin(); }
+  })().finally(() => { ending = null; }));
+  /** GET session, asked beside the page's own (null: no Cyber-Scout answer) */
+  async function who(ms) {
+    const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+    try { const r = await fetch("app/v1/session", { credentials: "same-origin", cache: "no-store", signal: ac.signal }); return r.ok && (r.headers.get("content-type") || "").includes("json") ? await r.json() : null; }
+    finally { clearTimeout(t); }
   }
+  /** an admin closed the account this device was signed in to: its copy of the team's data goes (CS.sync.closed) */
+  const closed = s => !!(s && !s.user && s.ended === "disabled" && CS.sync);
   function takeSession(s) {
     CS.session = s; CS.user = s.user;
     if (CS.setProcessing) CS.setProcessing(s.user && !s.offline ? s.processing : null);
   }
   CS.can = role => !CS.platform || (!!CS.user && ROLES.indexOf(CS.user.role) >= ROLES.indexOf(role));
 
-  let loaded = false, loadedOnce = false, apiDown = false;
+  let loaded = false, apiDown = false;
   // sync.js (CS.sync): client mode asks the local Cyber-Scout Client first (no server set yet -> #/connect, not signed in ->
   // #/login); when the server can't be reached, the last signed-in user on this device keeps reading the saved data offline.
   CS.refreshSession = async () => { const s = await askSession(); if (CS.sync) CS.sync.paint(); return s; };
@@ -181,17 +193,15 @@
     }
     // someone who was signed in here has a copy to look at: don't hold them on a dead Wi-Fi (OFF-1). It goes on in the
     // background; "Back online" checks the session again.
-    // (the page itself already came from this device because nothing answered: that was the wait)
-    const nav = (performance.getEntriesByType("navigation") || [])[0], late = !loadedOnce && nav && nav.workerStart > 0 && nav.responseStart - nav.workerStart > 3500;
-    const ac = new AbortController(), tm = setTimeout(() => ac.abort(), !(sy && sy.offlineSession()) ? 20000 : late ? 800 : 3000);
-    loadedOnce = true;
+    const ac = new AbortController(), tm = setTimeout(() => ac.abort(), sy && sy.offlineSession() ? 3000 : 20000);
     try {
       const r = await fetch("app/v1/session", { credentials: "same-origin", cache: "no-store", signal: ac.signal });
       const json = (r.headers.get("content-type") || "").includes("json");
       if (r.status === 404 || (r.ok && !json)) { CS.platform = false; CS.session = null; CS.user = null; }  // legacy static site / dev server
       else if (!r.ok) { apiDown = true; }
       else {
-        CS.platform = true; const s = await r.json(), x = sy && !s.user && !s.setup_required ? await sy.expiredSession() : null;
+        CS.platform = true; const s = await r.json(), shut = closed(s); if (shut) await sy.closed();
+        const x = sy && !shut && !s.user && !s.setup_required ? await sy.expiredSession() : null;
         takeSession(x ? Object.assign(x, { csrf: s.csrf }) : s);
         if (sy && !x) { if (CS.user) sy.rememberUser(CS.user); else sy.forget(); }
       }
@@ -203,17 +213,15 @@
   }
   /** sign-in state changed outside the login form (client signed out, back online): check the session again and re-route */
   CS.reauth = () => { loaded = false; route(false); };
-  // every minute (while the page is visible): lockdown and the worker's processing state can change under an open page
+  // every minute (while the page is visible): lockdown and whether matches are processed can change under an open page
   let pollT = 0;
   async function pollSession() {
     clearTimeout(pollT); pollT = setTimeout(pollSession, 60000);
     if (document.hidden || !CS.platform || !CS.user || apiDown || (CS.sync && CS.sync.mode === "client" && expired())) return;
     try {
-      const ac = new AbortController(); setTimeout(() => ac.abort(), 15000);
-      const r = await fetch("app/v1/session", { credentials: "same-origin", cache: "no-store", signal: ac.signal });
-      if (!r.ok || !(r.headers.get("content-type") || "").includes("json")) return;
-      const s2 = await r.json();
-      if (!s2.user && !expired()) return sessionOver();
+      const s2 = await who(15000); if (!s2) return;
+      if (closed(s2) && expired()) return CS.reauth();                          // (it ran out first, and the account was closed since)
+      if (!s2.user && !expired()) return sessionOver(s2);
       if (s2.user && expired()) return CS.reauth();                             // (signed in again in another tab)
       if (!s2.user || !CS.user || s2.user.id !== CS.user.id) return;            // switched: the next request handles it
       const lock = !!(CS.session && CS.session.lockdown) !== !!s2.lockdown;
@@ -228,10 +236,12 @@
 
   // ---------------------------------------------------------------- hooks into app.js (route / nav / api)
   const hashParts = () => location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  /** pages that work without an account: signing in, and the link of "Add a machine" (it shows the line to paste, machines.js) */
+  const noAccount = p => p[0] === "login" || p[0] === "connect" || (p[0] === "machines" && p[1] === "key");
   CS.goLogin = goLogin;
   function goLogin() {
     const p = hashParts();
-    if (p[0] !== "login" && p[0] !== "setup" && p[0] !== "connect") { try { sessionStorage.setItem("cs:next", location.hash); } catch (e) { } }
+    if (p[0] !== "setup" && !noAccount(p)) { try { sessionStorage.setItem("cs:next", location.hash); } catch (e) { } }
     location.replace("#/login");
   }
   function afterAuth() {
@@ -273,7 +283,7 @@
     if (CS.platform) {
       if (CS.session.setup_required && p[0] !== "setup") { location.replace("#/setup"); return; }
       // (#/connect works signed out: an invite link or key signs in there; in the Client also "Change server")
-      if (!CS.session.setup_required && !CS.user && p[0] !== "login" && p[0] !== "connect") { goLogin(); return; }
+      if (!CS.session.setup_required && !CS.user && !noAccount(p)) { goLogin(); return; }
       if (CS.user && !expired() && p[0] === "login") { afterAuth(); return; }
       if (CS.user && CS.user.role === "admin" && !CS.session.configured && !p.length) { location.replace("#/setup"); return; }
     }
@@ -469,7 +479,7 @@
         <label>New password <span class="hint">${adm ? "10+ characters" : "optional: 4+ characters, or leave both blank to sign in with just your username"}</span><input name="new_password" type="password" autocomplete="new-password" ${adm ? 'minlength="10" required' : 'minlength="4"'}></label>
         <label>Repeat new password<input name="again" type="password" autocomplete="new-password"${adm ? " required" : ""}></label>
         <button type="submit" class="primary">${adm ? "Change password" : "Save password"}</button><div class="cserr" aria-live="polite"></div><div class="csok" role="status" aria-live="polite"></div></form>
-      <div class="note">Changing your password signs you out everywhere else.${adm ? "" : " Without a password you can sign in only where your admin allows it (Activity → Sign-in rules)."}</div></div></div>`;
+      <div class="note">Changing your password signs you out everywhere else.${adm ? "" : " Without a password you can sign in only where your admin allows it (Admin → Teammates → Sign-in rules)."}</div></div></div>`;
     form($app.querySelector("#acpw"), async (d, f) => {
       if ((d.new_password || d.again) && d.new_password !== d.again) throw fieldErr("again", "the new passwords don't match");
       await CS.app("POST", "auth/password", { current_password: d.current_password || "", new_password: d.new_password || "" });
@@ -635,7 +645,7 @@
         <section class="card"><h2>Next</h2><ul class="stp-next">
           <li>${CS.icon("teams")}<div><b>Add your teammates</b><span>Each gets a link or QR code that signs them in on their own phone.</span></div><a class="cmp-btn primary" href="#/admin/users">Add</a></li>
           <li>${CS.icon("key")}<div><b>Put it on your phone</b><span>Scan a code, no password to type.</span></div><button type="button" class="cmp-btn" id="stpdev">Show code</button></li>
-          ${CS.navItems.some(i => i.key === "machines") || CS.globalRoutes.machines ? `<li>${CS.icon("machines")}<div><b>Add a computer that helps</b><span>Optional: a laptop with a good graphics card tracks matches faster.</span></div><a class="cmp-btn" href="#/machines">Add</a></li>` : ""}
+          ${CS.navItems.some(i => i.key === "machines") || CS.globalRoutes.machines ? `<li>${CS.icon("machines")}<div><b>Add a computer that helps</b><span>Optional: a laptop with a good graphics card tracks matches faster.</span></div><a class="cmp-btn" href="#/machines/add">Add</a></li>` : ""}
           ${ev && sy && sy.openSheet && sy.mode === "browser" ? `<li>${CS.icon("device")}<div><b>Save it on this ${esc(dev)}</b><span>${built ? "For a venue without Wi-Fi. The main pages are kept by themselves; this keeps every page."
             : "For a venue without Wi-Fi. The competition's pages are built first, by themselves; then its dashboard has a Save button."}</span></div>${built ? `<button type="button" class="cmp-btn" id="stpsave">Save</button>` : ""}</li>` : ""}
         </ul>${ev ? `<div class="controls"><a class="cmp-btn primary" href="#/${esc(ev.key)}">Open ${esc(ev.name || ev.key)}</a></div>` : ""}</section></div>`;

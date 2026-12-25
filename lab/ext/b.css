@@ -8,6 +8,9 @@
  *   levers (disclosure)                 | ratings    (pane, own scroll)
  * Sidebar collapses to an icon rail; schedule + ratings are pinned open as panes (CSS-only: ::details-content).
  * Below 1200px it degrades to the stacked dashboard with the denser type scale; phones get the stock layout. */
+/* lab only: what stands between the two marks lays out the lab's own (October) dashboard. tools/site-themes.mjs leaves it out,
+   the site's dashboard brings its own grid (web/dash.js). */
+/* end lab only */
 @media (min-width: 761px) {
   html[data-theme][data-layout="command"] { --sb-w: 60px; --tb-h: 48px; --gut: 18px;
     --fs-cap: 11.5px; --fs-foot: 12.5px; --fs-body: 13.5px; --fs-callout: 15px; --fs-t3: 16px; --fs-t2: 19px; --fs-t1: 24px;
@@ -55,28 +58,34 @@
 
 /* the command grid itself */
 @media (min-width: 1200px) {
-  html[data-theme][data-layout="command"] .dash.db { display: grid; align-items: start; gap: 12px 14px;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
-    grid-template-areas: "rail rail" "main side" "main sched" "main ratings" "levers ratings" "model model"; }
-  html[data-theme][data-layout="command"] .db-grid, html[data-theme][data-layout="command"] .dsecs { display: contents; }
-  html[data-theme][data-layout="command"] .rail { grid-area: rail; }
+  html[data-theme][data-layout="command"] .dash.db { display: grid; align-items: start; gap: 12px 14px; }
+  html[data-theme][data-layout="command"] .db-grid { display: contents; }
   html[data-theme][data-layout="command"] .db-main { grid-area: main; min-width: 0; }
   html[data-theme][data-layout="command"] .db-side { grid-area: side; position: static; min-width: 0; }
+  html[data-theme][data-layout="command"] .dmodel { grid-area: model; }
+  /* lab only */
+  html[data-theme][data-layout="command"] .dash.db { grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
+    grid-template-areas: "rail rail" "main side" "main sched" "main ratings" "levers ratings" "model model"; }
+  html[data-theme][data-layout="command"] .dsecs { display: contents; }
+  html[data-theme][data-layout="command"] .rail { grid-area: rail; }
   html[data-theme][data-layout="command"] #sec-sched { grid-area: sched; min-width: 0; }
   html[data-theme][data-layout="command"] #sec-levers { grid-area: levers; min-width: 0; }
   html[data-theme][data-layout="command"] #sec-ratings { grid-area: ratings; min-width: 0; }
-  html[data-theme][data-layout="command"] .dmodel { grid-area: model; }
   html[data-theme][data-layout="command"] .qcard { position: relative; }
 
   /* our event: one horizontal strip of six readouts, then the model row + sparkline side by side */
-  html[data-theme][data-layout="command"] .side { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 20px; padding: 12px 16px 10px; }
-  html[data-theme][data-layout="command"] .side > h2 { grid-column: 1 / -1; margin-bottom: 8px; }
-  html[data-theme][data-layout="command"] .side > .oe { grid-column: 1 / -1; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px 12px; margin-bottom: 8px; }
-  html[data-theme][data-layout="command"] .oe dd { font-size: 22px; }
+  html[data-theme][data-layout="command"] .side { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 20px; }
+  html[data-theme][data-layout="command"] .side > h2 { grid-column: 1 / -1; }
+  html[data-theme][data-layout="command"] .side > .oe { grid-column: 1 / -1; grid-template-columns: repeat(6, minmax(0, 1fr)); }
   html[data-theme][data-layout="command"] .side > div:nth-of-type(1) { grid-column: 1; grid-row: 3; }
   html[data-theme][data-layout="command"] .side > div:nth-of-type(2) { grid-column: 2; grid-row: 3 / span 3; padding-top: 8px; border-top: 1px solid var(--line); }
   html[data-theme][data-layout="command"] .side > div:nth-of-type(3) { grid-column: 1; grid-row: 4; }
   html[data-theme][data-layout="command"] .side > div:nth-of-type(4) { grid-column: 1; grid-row: 5; }
+  /* end lab only */
+  html[data-theme][data-layout="command"] .oe dd { font-size: 22px; }
+  html[data-theme][data-layout="command"] .side { padding: 12px 16px 10px; }
+  html[data-theme][data-layout="command"] .side > h2 { margin-bottom: 8px; }
+  html[data-theme][data-layout="command"] .side > .oe { gap: 4px 12px; margin-bottom: 8px; }
   html[data-theme][data-layout="command"] .oe-spark .spark { height: 34px; }
 
   /* schedule + ratings are panes: always open, header-only summary, body scrolls inside with a sticky table head */
@@ -92,7 +101,7 @@
   html[data-theme][data-layout="command"] #sec-sched .tablewrap:focus-visible, html[data-theme][data-layout="command"] #sec-ratings .tablewrap:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: -2px; }
 }
 
-/* no next match (the event is over, or none is left at this replay time): nothing tall stays on the left, so Levers moves
+/* lab only: no next match (the event is over, or none is left at this replay time): nothing tall stays on the left, so Levers moves
    up under "Next match" and the schedule and ratings sit side by side at full height instead of leaving a hole (MATCH-40) */
 @media (min-width: 1200px) {
   html[data-theme][data-layout="command"] .dash.db:has(.qcard.empty-q) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
@@ -102,12 +111,15 @@
   html[data-theme][data-layout="command"] .dash.db:has(.qcard.empty-q) .side { display: grid; }
   html[data-theme][data-layout="command"] .dash.db:has(.qcard.empty-q) .side > .oe { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
+/* end lab only */
 
 /* very wide screens: three columns, the event strip gets its own column next to the schedule */
 @media (min-width: 1720px) {
+  /* lab only */
   html[data-theme][data-layout="command"] .dash.db { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(320px, .62fr);
     grid-template-areas: "rail rail rail" "main sched side" "main ratings side" "levers ratings side" "model model model"; }
   html[data-theme][data-layout="command"] .side { display: block; }
   html[data-theme][data-layout="command"] .side > .oe { grid-template-columns: 1fr 1fr; }
+  /* end lab only */
   html[data-theme][data-layout="command"] .db-side { position: sticky; top: calc(var(--tb-h) + 14px); }
 }

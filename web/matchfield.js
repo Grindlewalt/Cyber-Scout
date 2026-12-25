@@ -293,7 +293,7 @@ button.mf-big:hover, button.mf-pp:hover { background: var(--accent-fill, var(--a
       const sn = PREDICT && S.view !== "actual" && r.start && r.start.stand_in ? `<span class="mf-st" title="${H(r.start.basis || "")}">${r.start.default ? "default spot" : "usual spot"}: estimate</span>` : "";
       const tl = r.timeline;
       return `<div class="mf-r ${r.alliance}${on ? " on" : ""}${dim ? " dim" : ""}">
-        <button type="button" class="mf-sel" data-team="${r.team}" aria-pressed="${on}" title="${on ? "Close the summary" : "Show a summary of this team"}"><b>${tn(r.team)}</b><small>${us ? "us, " : ""}station ${r.station}${r.n_video != null ? `, ${r.n_video ? plural(r.n_video, "match", "matches") : "none"} tracked` : ""}</small></button>
+        <button type="button" class="mf-sel" data-team="${r.team}" aria-pressed="${on}" title="${on ? "Close the summary" : "Show a summary of this team"}"><b>${tn(r.team)}</b><small>${us ? "us, " : ""}station ${r.station}${r.n_video != null ? `, ${r.n_video ? plural(r.n_video, "match", "matches") : "none"} tracked before` : ""}</small></button>
         ${r.enough === false && r.n_video ? `<span class="mf-thin">Little video: treat its habits as a hint.</span>` : ""}${sn}
         ${facts.length ? `<dl class="mf-do">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${H(v)}</dd>`).join("")}</dl>` : ""}${cyc}
         ${on && tl && tl.basis ? `<span class="mf-sub">${H(tl.basis)}</span>` : ""}</div>`;

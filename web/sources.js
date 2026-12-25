@@ -29,7 +29,7 @@
       "The stream isn't live right now: try again during the event, or use a recording of it."],
     [/\b(404|410)\b|not found|HTTP Error 4\d\d|Server returned 4\d\d|does not exist/i,
       "Couldn't open the video: its address answers “not found”. Check the link."],
-    [/not a bot/i, "YouTube is refusing the server's downloads for now (its bot check): try again later, or update yt-dlp (Admin → Updates)."],
+    [/not a bot/i, "YouTube is refusing the server's downloads for now (its bot check): try again later, or update yt-dlp (Admin → Status)."],
     [/private video|sign in to confirm|members-only|age-restricted|requires (a )?log ?in|HTTP Error 403|Server returned 403/i,
       "The video can't be read without a sign-in (private, members-only or age-restricted): use a public stream or recording."],
     [/unsupported url|no video formats|unable to extract|is not a valid url|invalid data found|could not find codec/i,
@@ -52,12 +52,12 @@
   const CAL_PLAIN = [
     [/need more correspondences \((\d+) points?\)/i, m => `Not enough to fit the camera (${m[1]} tag corners and points): it needs at least 2 AprilTags, or field lines or points clicked by hand.`],
     [/pose initiali[sz]ation failed/i, "Couldn't find a camera position that fits these AprilTags and points together: one of them is probably on the wrong spot or has the wrong name. Leave one out, or click field lines."],
-    [/unknown source (None|null|undefined)?\s*$/i, "No video is set as the main (wide) view of this event yet: add the event's stream or video on the Video page first."],
-    [/unknown source (\S+)/i, m => `This video (${m[1]}) isn't one of the event's videos any more: reload the Video page.`],
-    [/expired \(no job runner picked it up\)/i, "The worker isn't running video jobs: is it running?"],
-    [/waiting for the worker's video job runner|sources\.job_loop/i, "waiting for the worker to pick it up (is it running?)"],
+    [/unknown source (None|null|undefined)?\s*$/i, "No video is set as the main (wide) view of this event yet: add the event's stream or video on the Video setup page first."],
+    [/unknown source (\S+)/i, m => `This video (${m[1]}) isn't one of the event's videos any more: reload this page.`],
+    [/expired \(no job runner picked it up\)/i, "This server's tracker isn't taking video jobs. Is it running? Admin → Status says."],
+    [/waiting for the worker's video job runner|sources\.job_loop/i, "waiting for this server's tracker to pick it up (Admin → Status says if it runs)"],
     [/^run detect \+ fit first|no fitted camera yet/i, "Fit the camera first, then save it."],
-    [/^run detect first/i, "Read the video first (Detect tags)."],
+    [/^run detect first/i, "Read the video first."],
     [/large residuals: some point is probably mislabelled/i, "Some AprilTags or points don't line up with the fit (over 4 px): one is probably on the wrong spot, has moved, or has the wrong name."],
     [/few correspondences/i, "Few AprilTags or points to fit: check the grid over the whole field."],
     [/all tags are on one flat face/i, "All the AprilTags found are on one flat face, so the camera's distance and lens can't be worked out: click field lines or points elsewhere on the field."],
@@ -203,7 +203,7 @@
 
   // ---------------------------------------------------------------- which upload each match uses (live/videoplan.py)
   // Every candidate upload of a match is checked once (a few low-res frames) and classified wide / broadcast / station cams;
-  // the worker picks per match. More options shows the coverage, explains each choice and takes the rare override.
+  // the server picks per match. More options shows the coverage, explains each choice and takes the rare override.
   const TYPES = [["wide", "Main / wide", "Wide"], ["broadcast", "Broadcast", "Bcast"], ["stations", "Station cams", "Stn"]];
   const TYPE_L = { wide: "Main / wide", broadcast: "Broadcast", stations: "Station cams" };
   const TYPE_TIP = { wide: "fixed overhead camera, no cuts: what the tracker needs",

@@ -45,7 +45,7 @@
 .rk .evrow .nm{min-width:130px}
 .rk .tag{font-size:11px;padding:0 6px;border-radius:var(--r-tag);border:1px solid var(--line);color:var(--muted)}
 .rk .tag.live{color:var(--good);border-color:currentColor} .rk .tag.future{color:var(--ink);border-style:dashed} .rk .tag.off{opacity:.55}
-.rkx{container-type:inline-size;display:grid;gap:var(--sp-3);min-width:0}.rkx>*{min-width:0;margin:0}.rkx .qchips{margin:0}.rkx .card{overflow:visible}
+.rkx{container-type:inline-size;display:grid;gap:var(--sp-3);min-width:0}.rkx>*{min-width:0;margin:0}.rkx .qchips{margin:0}.rk-old{font-size:var(--fs-foot);border-left:3px solid var(--caution);padding:4px 0 4px var(--sp-3)}.rkx .card{overflow:visible}
 .rkx-us{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 16px;align-items:center;padding:12px 16px;border-radius:var(--r-m);border:1px solid var(--line-strong);border-left:6px solid var(--accent);background:var(--surface)}
 .rkx-us .n{grid-row:1/3;font-family:var(--font-num);font-stretch:var(--num-stretch);font-size:44px;font-weight:700;line-height:1}.rkx-us .n sup{font-size:.45em;vertical-align:.8em;margin-left:1px}.rkx-us b{font-size:var(--fs-callout)}.rkx-us small{grid-column:2;color:var(--ink-2);font-size:var(--fs-foot);line-height:1.45}.rkx-us button{grid-column:3;grid-row:1/3;min-height:40px}
 .rkx-t{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}.rkx-t th,.rkx-t td{padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap;text-align:left}.rkx-t .num{text-align:right}
@@ -63,7 +63,7 @@
 @media (max-width:760px){.rkx-t tbody tr.usrow td{bottom:calc(58px + env(safe-area-inset-bottom))}}
 @container (max-width:1000px){.rkx-t .w3{display:none}}
 @container (max-width:640px){.rkx .card{padding:2px 10px 8px}.rkx-t .w2{display:none}.rkx-t th,.rkx-t td{padding:7px 4px}.rkx-t{table-layout:fixed}.rkx-t .rkx-n{width:36px}.rkx-t .rkx-tm{width:auto;max-width:none;overflow:hidden}.rkx-tm small{display:block;font-weight:400;overflow:hidden;text-overflow:ellipsis}.rkx-t .rkx-pr{width:116px}.rkx-t .rkx-8{width:48px}.rkx-p{width:44px;margin-right:6px}.rkx-us{padding:10px 12px;gap:2px 12px}.rkx-us .n{font-size:38px}.rkx-us button{grid-column:1/4;grid-row:auto;margin-top:6px;min-height:44px}}
-@media (pointer:coarse){.rkx-t thead th{height:44px}.rkx-t tbody tr.usrow td{top:calc(var(--tb-h) + 44px)}}
+@media (pointer:coarse){.rkx-tm a,.dash .muted>a{position:relative}.rkx-tm a::after,.dash .muted>a::after{content:"";position:absolute;inset:-10px -6px}.rkx-t thead th{height:44px}.rkx-t tbody tr.usrow td{top:calc(var(--tb-h) + 44px)}}
 @media print{.rkx-t th,.rkx-t td{position:static!important}.rkx-us{border-width:1px}.rkx-us button{display:none}}
 `;
     document.head.appendChild(st);
@@ -88,7 +88,7 @@
     const maxd = Math.max(0.02, ...(v.matches || []).map(m => Math.abs(m.delta || 0)));
     const vm = (v.matches || []).map(m => {
       const w = Math.abs(m.delta || 0) / maxd * 50;
-      return `<div class="vrow"><span><a href="#/${S.ev}/schedule/${m.key}">${H(m.label)}</a><div class="muted small">${fmtT(m.time)}</div></span>
+      return `<div class="vrow"><span><a href="#/${S.ev}/match/${m.key}">${H(m.label)}</a><div class="muted small">${fmtT(m.time)}</div></span>
         <div class="vbar"><span class="mid"></span><i class="${(m.delta || 0) >= 0 ? "up" : "dn"}" style="${(m.delta || 0) >= 0 ? `left:50%;width:${w}%` : `right:50%;width:${w}%`}"></i></div>
         <span class="small"><b class="${(m.delta || 0) >= 0 ? "pos" : "neg"}">${sgn(m.delta)}</b> <span class="muted">win ${P(m.p_if_win)} · loss ${P(m.p_if_loss)}</span></span></div>`;
     }).join("");
@@ -140,7 +140,7 @@
     const p = r.projection, done = over(d);
     const now = `${r.record ? H(r.record) + ", " : ""}${n0(r.rs, 2)} ranking points a match`;
     const next = done ? (r.rank <= 8 ? "We're a captain or a first pick of the top 8." : `${8 - r.rank < 0 ? `${r.rank - 8} place${r.rank === 9 ? "" : "s"} below the top 8` : ""}: other alliances have to pick us.`)
-      : p ? `We'll likely finish <b>${n0(p.rank_mean)}${ordi(Math.round(p.rank_mean))}</b> (${p.rank_p10} to ${p.rank_p90}). Top 8: <b>${P(p.p_top8)}</b>.` : "";
+      : p ? `We'll likely finish <b>${n0(p.rank_mean)}${ordi(Math.round(p.rank_mean))}</b> (${p.rank_p10} to ${p.rank_p90}). Top 8: <b>${CS.say.wp5(p.p_top8)}</b>.` : "";
     return `<section class="rkx-us" aria-label="Us"><span class="n">${r.rank}<sup>${ordi(r.rank)}</sup></span><span><b>${done ? "Our final rank" : "Our rank now"}</b> <span class="muted">${now}</span></span><small>${next}${r.gap != null && Math.abs(r.gap) >= 4 ? ` By our rating we'd be ${r.place}${ordi(r.place)}.` : ""}</small></section>`;
   }
   function table(d) {
@@ -151,11 +151,11 @@
       rec: r => H(r.record || "–"), rp: r => n0(r.rp), rs: r => n0(r.rs, 2), bl: r => r.blend == null ? "–" : `${n0(r.blend)} <span class="muted small">±${n0(r.sd)}</span>`,
       gap: r => r.gap == null ? "–" : `<span class="${r.gap >= 8 ? "pos" : "muted"}">${r.gap > 0 ? "+" : r.gap < 0 ? "−" : ""}${Math.abs(r.gap)}</span>`,
       pr: r => { const p = r.projection; return p ? range(p.rank_p10, p.rank_mean, p.rank_p90, v => (v - 1) / Math.max(1, N - 1) * 100, `<b>${n0(p.rank_mean)}</b> <span class="muted small">${p.rank_p10}–${p.rank_p90}</span>`, `most likely around ${n0(p.rank_mean)}; 8 of 10 times between ${p.rank_p10} and ${p.rank_p90}`) : "–"; },
-      t8: r => P(r.projection?.p_top8), dn: r => r.district ? n0(r.district.current) : "–", dc: r => r.district ? P(r.district.p_dcmp) : "–",
+      t8: r => CS.say.wp5(r.projection?.p_top8), dn: r => r.district ? n0(r.district.current) : "–", dc: r => r.district ? P(r.district.p_dcmp) : "–",
       dp: r => { const q = r.district; return q && q.projected != null ? range(q.p10, q.projected, q.p90, v => v / maxDp * 100, `${n0(q.projected)} <span class="muted small">${n0(q.p10)}–${n0(q.p90)}</span>`, `projected ${n0(q.projected)}; 8 of 10 times between ${n0(q.p10)} and ${n0(q.p90)}`) : "–"; } };
     return `<table class="rkx-t"><thead><tr>${cols.map(th).join("")}</tr></thead><tbody>${rows.map((r, i) => `<tr class="${r.team === d.team ? "usrow" : ""}${byRank && i === 7 && N > 8 ? " cut" : ""}">${cols.map(c => `<td class="${c[3]}">${cell[c[0]](r)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   }
-  const rkText = d => { const r = (d.teams || []).find(x => x.team === d.team), p = r && r.projection; return [`Rankings after ${d.quals_played} of ${d.quals_total} quals`, r ? `${r.number}: rank ${r.rank}${r.record ? `, ${r.record}` : ""}${!over(d) && p ? `, likely finish ${n0(p.rank_mean)} (${p.rank_p10} to ${p.rank_p90}), top 8 ${P(p.p_top8)}` : ""}` : "", "",
+  const rkText = d => { const r = (d.teams || []).find(x => x.team === d.team), p = r && r.projection; return [`Rankings after ${d.quals_played} of ${d.quals_total} quals`, r ? `${r.number}: rank ${r.rank}${r.record ? `, ${r.record}` : ""}${!over(d) && p ? `, likely finish ${n0(p.rank_mean)} (${p.rank_p10} to ${p.rank_p90}), top 8 ${CS.say.wp5(p.p_top8)}` : ""}` : "", "",
     ...sorted({ teams: d.teams }).slice(0, 12).map((x, i) => `${S.sort.k === "rank" ? x.rank : i + 1}. ${x.number} ${x.nickname || ""}${S.sort.k === "rank" ? "" : ` (rank ${x.rank})`}${x.record ? `, ${x.record}` : ""}`)].filter((x, i) => x || i === 2).join("\n"); };
   const rkCsv = d => [["Rank", "Team", "Name", "W-L-T", "RP", "RP a match", "Our rating", "±", "Likely finish", "Finish low", "Finish high", "Top 8 chance", "District points", "Projected points", "DCMP chance"],
     ...sorted(d).map(r => { const p = r.projection || {}, q = r.district || {}, f = (v, n = 0) => v == null ? "" : Number(v).toFixed(n); return [r.rank, r.number, r.nickname || "", r.record || "", f(r.rp), f(r.rs, 2), f(r.blend), f(r.sd), f(p.rank_mean, 1), p.rank_p10 ?? "", p.rank_p90 ?? "", f(p.p_top8, 3), f(q.current), f(q.projected), f(q.p_dcmp, 3)]; })];
@@ -173,9 +173,10 @@
     if (!colsOf(d).some(c => c[0] === S.sort.k)) S.sort = { k: "rank", dir: 1 };
     // asof: the worker built these with data up to that time (a finished event), not a replay of this page
     crumbs([[name, `#/${ev}`], ["Rankings"]]); $updated.textContent = d.asof ? "data as of " + fmtD(d.asof) : ago(d.generated);
+    const old = sd && sd.quals_played > d.quals_played;       // the two files are made one after the other
     const sub = `${H(name)} · ${over(d) ? `final, all ${d.quals_total} quals played` : `${d.quals_played} of ${d.quals_total} quals played`}${d.district ? " · district " + H(d.district) : ""}`;
     $app.innerHTML = `<div class="dash rk"><div class="dtop"><div><h1>Rankings</h1><div class="sub">${sub}</div></div></div>
-      <div class="rkx">${dataBanner()}${usCard(d)}${goalPanel(d)}<nav class="qchips" aria-label="Sort the ranking" id="rkask"></nav><section class="card" id="rktab"><h2 class="vh">Ranking</h2></section>
+      <div class="rkx">${dataBanner()}${old ? `<p class="rk-old" role="status">Older than the other pages: ranks and records here are from after ${d.quals_played} quals, the other pages have ${sd.quals_played}.</p>` : ""}${usCard(d)}${goalPanel(d)}<nav class="qchips" aria-label="Sort the ranking" id="rkask"></nav><section class="card" id="rktab"><h2 class="vh">Ranking</h2></section>
       <div class="actrow"><button type="button" data-a="copy">${CS.icon("copy")}Copy</button><button type="button" data-a="share">${CS.icon("share")}Share</button><button type="button" data-a="print">${CS.icon("print")}Print</button><button type="button" data-a="csv">Spreadsheet</button>
         <span class="small muted">${CS.help(`<span class="hl">The <b>thick line</b> is under rank 8: the top 8 lead the alliances. If one of them picks another, the next in line moves up.</span><span class="hl"><b>RP a match</b> (ranking points a match) decides the official ranking.</span>${over(d) ? "" : `<span class="hl"><b>Will finish</b>: we play the remaining quals thousands of times on the computer. The line is the average; the green band holds 8 of 10 results.</span>`}<span class="hl"><b>vs. rating</b>: places a robot is better (+) or worse than its rank by our rating. Rank also depends on who it played with.</span>${d.district ? `<span class="hl"><b>District points</b> count a team's first two district events plus the rookie bonus; the event being played counts once it's finished.</span>` : ""}`, "How to read the rankings")} How to read this</span></div></div></div>`;
     const card = $app.querySelector("#rktab"), ask = $app.querySelector("#rkask"), cols = colsOf(d).map(c => c[0]);
@@ -276,7 +277,7 @@
         ? `<b>No selection projection at ${H(fmtDT(+ts))}.</b>${near.length ? ` Snapshots near that time: ${near.map(t => `<a href="#/${ev}/selection/odds/${t}">${H(fmtDT(t))}</a>`).join(" · ")}.` : " This competition has no selection snapshots."}
           <span class="muted">The latest projection (if there is one) is on <a href="#/${ev}/selection/odds">Odds without a replay time</a>.</span>`
         : `<b>No alliance-selection projection for this competition.</b> It's built with the strategy data for district events and needs the
-          simulation to have run. This competition may not be a district event, or the worker hasn't built it yet.${stall ? " " + stall : ""}
+          simulation to have run. This competition may not be a district event, or the server hasn't built it yet.${stall ? " " + stall : ""}
           <span class="muted">Rankings, the Picklist, Compare and Defense still work: <a href="#/${ev}/rankings">Rankings</a> · <a href="#/${ev}/selection/picklist">Picklist</a>.</span>`}</div></section>`;
   }
 

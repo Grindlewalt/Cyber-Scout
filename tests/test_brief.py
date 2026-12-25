@@ -1,7 +1,7 @@
 """web/brief.js: the match / team brief says the same things from old and new dashboard JSON, puts an order only where the
 data gives one, and in replay never reads (or shows) what came later. web/dash.js: the Dashboard's first card fits the moment.
 web/matchfield.js: points per period come from the one prediction. Runs the files in node with the app's helpers stubbed."""
-import copy, json, shutil, subprocess
+import copy, json, re, shutil, subprocess
 from pathlib import Path
 
 import pytest
@@ -27,7 +27,7 @@ for (const f of process.argv.slice(1)) vm.runInThisContext(fs.readFileSync(f, 'u
 """
 
 
-def run(js, files, web=("brief.js",), **kw):
+def run(js, files, web=("quant.js", "brief.js"), **kw):
     r = subprocess.run([NODE, "-e", STUB, *(str(WEB / f) for f in web)], input=json.dumps({"js": js, "files": files, "notes": kw.pop("notes", None) or {"list": [], "byTeam": {}, "byMatch": {}}, **kw}),
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
@@ -83,9 +83,9 @@ def test_defend_is_an_order_only_when_it_is_worth_one(q, start):
 def test_new_plan_fields_win_over_the_old_sentence():
     p = plan()
     p.update(start_est=p["time"] + 900, watch=[{"team": "frc5", "fuel": 90, "share": .6, "periods": ["s1", "endgame"], "where": "midfield"}],
-             robots={"frc5": {"stops": "Stopped in 2 of 5 tracked matches: Q2 19 s, Q6 15 s while shooting"}, "frc6": {"stops": "Stopped in 1 of 5 tracked matches: Q6 15 s while shooting"},
-                     "frc2": {"start": {"text": "left side", "n": 3, "of": 4}}})
-    x = run(TEXT, {f"{EV}/dashboard.json": dash(p)})["out"]
+             robots={"frc2": {"start": {"text": "left side", "n": 3, "of": 4}}})
+    stops = {"frc5": [{"m": "Q2", "s": 19, "shots": 0}, {"m": "Q6", "s": 15, "shots": 32}], "frc6": [{"m": "Q6", "s": 15, "shots": 32}]}
+    x = run(TEXT, {f"{EV}/dashboard.json": dash(p), f"{EV}/scout.json": {"teams": [{"team": t, "video": {"stops_of": 5, "stops": s}} for t, s in stops.items()]}})["out"]
     assert "running 15 min late" in x["text"] and "WATCH: 5: about 90 of their 150 FUEL (60%), mostly shift 1 and endgame, from midfield." in x["text"] and "STARTS: 2 left side (3 of 4)" in x["text"]
     tags = {r["number"]: [t["t"] for t in r["tags"]] for r in x["b"]["robots"]}
     assert "Stopped in 2 of 5" in tags["5"] and not any("Stopped" in t for t in tags["6"])          # parked to shoot is no warning
@@ -109,7 +109,7 @@ def test_after_the_match_it_compares_with_the_plan_from_before():
     p = plan(mode="goal", lever={"bonus": "energized", "p": .6, "expected": 126, "needed": 100, "lo": 57, "hi": 210})
     files = {f"{EV}/dashboard.json": dash(played={"red": 240, "blue": 120, "won": True, "tie": False, "rp": 3, "bonus": {"energized": False}}), f"{EV}/dash/index.json": [{"ts": T0 - 1800}, {"ts": T0}, {"ts": T0 + 3600}], f"{EV}/dash/{T0}.json": dash(p, asof=T0)}
     x = run(TEXT, files)["out"]
-    assert x["b"]["phase"] == "after" and "Won 240 to 120." in x["text"] and x["b"]["lessons"][0] == "The plan gave us 30% and we won."
+    assert x["b"]["phase"] == "after" and "Won 240 to 120." in x["text"] and x["b"]["lessons"][0] == "Our win chance was 30%, and we won."
     assert "They scored 120; the plan said 223 (150 to 300), below the range." in x["b"]["lessons"] and "ENERGIZED RP: missed it (the plan said 60%)." in x["b"]["lessons"] and "WATCH" not in x["text"]
     d = copy.deepcopy(files)
     d[f"{EV}/dashboard.json"]["last_match"] = {"key": f"{EV}_qm9", "lines": ["The server's own words."]}
@@ -189,6 +189,20 @@ def test_dashboard_swaps_to_a_livestream_result_and_counts_to_the_estimated_star
     assert named["h2"] == "Later match" and "Back to Q9" in named["card"]
 
 
+def test_what_to_work_on_shows_the_teams_pages_numbers():
+    """the worker says what gains most; the numbers next to it are the scouting data's, as on the Teams and team pages"""
+    d = dash(played=LOST)
+    d["our_team"] = {"levers": [{"name": "cycle_s", "gap_rank": 1, "ours": 9.6, "event_best": 7.7, "event_best_team": "frc6", "event_median": 10.5, "n_eff": 7.2}],
+                     "trend": [{"short": "Q1", "blend_total": 50, "fuel_made": 22}, {"short": "Q9", "blend_total": 60, "fuel_made": 106}]}
+    teams = [{"team": t, "video": {"cycle_s": {"v": v, "n": n}, "made_pm": {"v": 50, "n": 5, "per_match": [{"m": "Q1", "made": 23}, {"m": "Q9", "made": 113}] if t == "frc1" else []}}}
+             for t, v, n in [("frc1", 8.6, 8), ("frc2", 5.2, 8), ("frc3", 10, 6), ("frc4", 12, 6), ("frc5", 11, 5), ("frc6", 2.0, 1)]]
+    page = "CS.teams = { fields: [{ id: 'cycle', get: R => R.sc && R.sc.video.cycle_s }] };" + PAGE
+    h = run(page, {f"{EV}/dashboard.json": d, f"{EV}/event.json": {"updated": 1, "matches": []}, f"{EV}/scout.json": {"teams": teams}}, web=FILES3)["out"]["html"]
+    t = " ".join(re.sub(r"<[^>]*>", " ", h).split())
+    assert "Cycle time (s) 8.6" in t and "middle 10.0" in t and re.search(r"best 5\.2 by 2\b", t) and "From 8 matches" in t          # 6 has one match only: no best
+    assert "9.6" not in t and "7.7" not in t and "23 in Q1, 113 in Q9" in t
+
+
 def test_periods_are_the_simulators_and_never_the_old_models():
     ps = [{"k": k, "ours": o, "theirs": t, "our_active_p": a} for k, o, t, a in [("auto", 40, 67, None), ("s1", 32, 9, .89), ("endgame", 38, 72, None)]]
     p = plan()
@@ -212,3 +226,38 @@ def test_a_defender_worth_nothing_is_not_suggested():
     p["queue"]["defend"].update(denied_fuel=.3)
     b = run(TEXT, {f"{EV}/dashboard.json": dash(p)})["out"]["b"]
     assert next(x for x in b["lines"] if x["k"] == "defend")["text"] == "No defender: keep all three robots scoring. No opponent is worth one."
+
+
+def test_a_slow_connection_does_not_hold_the_match_up():
+    """dead Wi-Fi: the plan from before a played match and its starting spots are on the server only; the result and the robots show at once"""
+    files = {f"{EV}/dashboard.json": dash(played={"red": 240, "blue": 120, "won": True, "tie": False, "rp": 3}), f"{EV}/dash/index.json": [{"ts": T0}], f"{EV}/dash/{T0}.json": dash(plan(), asof=T0), f"{EV}/mp/{EV}_qm9.json": {"as_of": T0}}
+    x = run("""const slow = /mp\\/|dash\\//, was = api; globalThis.api = p => slow.test(p) ? new Promise(r => setTimeout(r, 900)).then(() => was(p)) : was(p);
+      const t0 = Date.now(), b = await CS.matchBrief('%s', '%s_qm9'), ms = Date.now() - t0, first = { late: !!b.late, plan: !!b.plan, lines: b.lines.length, robots: b.robots.length, ours: b.result.ours };
+      await b.late; return { ms, first, late: b.late, plan: !!b.plan, lessons: b.lessons, robots: b.robots.length };""" % (EV, EV), files)["out"]
+    assert x["ms"] < 800 and x["first"] == {"late": True, "plan": False, "lines": 0, "robots": 6, "ours": 240}
+    assert x["late"] is None and x["plan"] and x["robots"] == 6 and any("the plan said 134" in t for t in x["lessons"])
+
+
+def test_a_result_the_dashboard_does_not_have_yet_comes_from_the_event_file():
+    ev = {"matches": [{"key": f"{EV}_qm9", "red": {"score": 200}, "blue": {"score": 90}, "winner": "red"}]}
+    b = run(TEXT, {f"{EV}/dashboard.json": dash(), f"{EV}/event.json": ev})["out"]["b"]
+    assert b["phase"] == "after" and (b["result"]["ours"], b["result"]["theirs"], b["result"]["won"], b["result"]["stream"]) == (200, 90, True, False)
+
+
+def test_one_win_chance_per_match():
+    """the server works a played match's chance out again; the Dashboard's list and the match page show the same one. 0.5246 in the plan is 0.525 in the list"""
+    d = dash(played={"red": 90, "blue": 120, "won": False, "tie": False, "rp": 0})
+    d["schedule"][0]["win_prob"] = .67
+    p = plan()
+    p["prediction"]["win_prob"] = .71
+    b = run(TEXT, {f"{EV}/dashboard.json": d, f"{EV}/dash/index.json": [{"ts": T0}], f"{EV}/dash/{T0}.json": dash(p, asof=T0)})["out"]["b"]
+    assert b["odds"]["text"] == "65%" and b["lessons"][0] == "Our win chance was 65%, and we lost." and b["plan"]
+    assert run("return [.5246, .525, .049, .0496, .96, null].map(CS.say.wp5);", {})["out"] == ["55%", "55%", "<5%", "5%", ">95%", "–"]
+
+
+def test_the_servers_sentences_use_the_pages_words():
+    p = plan()
+    p["queue"]["defenders"]["text"] = "Expect defense from 6 (4/5 verified matches)."
+    p["plan"]["suggested_defender"] = {"team": "frc3", "why": "3 gives up the least feeding while our hub is inactive (~0 passes/min on video)"}
+    t = json.dumps(run(TEXT, {f"{EV}/dashboard.json": dash(p)})["out"]["b"]["lines"])
+    assert "(4/5 tracked matches)" in t and "while our hub is off (about 0 passes a minute on video)" in t and "verified" not in t and "inactive" not in t

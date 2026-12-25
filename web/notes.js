@@ -35,7 +35,7 @@
   @media (min-width: 700px) { .nt-i { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--sp-3); } .nt-i > .nt-t, .nt-i > .nt-m { grid-column: 1; } .nt-i > .nt-a { grid-area: 1 / 2 / 3; align-self: start; margin-top: 0; flex-wrap: nowrap; } .nt-i > form { grid-column: 1 / -1; } }
   @media (min-width: 1000px) { .nt-all { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); column-gap: var(--sp-5); align-items: start; }
     .nt-all > .nt-new { position: sticky; top: calc(var(--tb-h) + 12px); } .nt-all .nt-find { margin-top: 2px; } }
-  @media (pointer: coarse) { .nt-about select, .nt-step button, .nt-about #ntTeam, .nt-find #ntQ, .nt-new button[type=submit] { min-height: 44px; } .nt-step button { width: 44px; } .nt-a button { min-height: 40px; padding: 2px 14px; } }
+  @media (pointer: coarse) { .nt-about select, .nt-step button, .nt-about #ntTeam, .nt-find #ntQ, .nt-new button[type=submit] { min-height: 44px; } .nt-step button { width: 44px; } .nt-a button { min-height: 44px; padding: 2px 14px; } .nt-tools { min-height: 44px; } }
   .nt-list { list-style: none; margin: 0; padding: 0; display: grid; }
   .nt-i { padding: var(--sp-3) 0; border-top: 1px solid var(--line); min-width: 0; }
   .nt-i:first-child { border-top: 0; padding-top: var(--sp-1); }
@@ -88,7 +88,8 @@
     }
     if (e && e.status === 403) return "Your role can't do that.";
     if (e && (!e.status || e.status >= 502 || (e.data && e.data.offline))) return "Not connected to the server. Try again once the connection is back.";
-    const m = (e && e.message) || "Something went wrong.";
+    const m = ((e && e.message) || "Something went wrong.").replace(/^(\w+: )?Value error, /, "");
+    if (/must be plain text/.test(m)) return "Only plain text can be saved: leave out < and > tags.";
     return m.charAt(0).toUpperCase() + m.slice(1);
   }
   CS.writeErr = errMsg;
@@ -403,7 +404,7 @@
     const c = CS.compInfo && CS.compInfo(ev);
     crumbs([[(c && c.name) || ev, `#/${ev}`], ["Notes"]]); $updated.textContent = "";
     if (!on()) { $app.innerHTML = `<div class="empty">Sign in to read and write notes.</div>`; return; }
-    $app.innerHTML = `<div class="nt-page"><section id="ntAll"></section></div>`;
+    $app.innerHTML = `<div class="nt-page"><h1 class="vh">Notes</h1><section id="ntAll"></section></div>`;
     mount(document.getElementById("ntAll"), ev, { all: true, q: q ? num(decodeURIComponent(q)) : "" });
   });
 

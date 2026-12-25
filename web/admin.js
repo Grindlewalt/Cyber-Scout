@@ -290,7 +290,7 @@
   }
 
   // ---------------------------------------------------------------- competitions (followed events)
-  // Each one is separate (teams, matches, scoring, picklists, notes, robot checks, video setup); the worker tracks the one
+  // Each one is separate (teams, matches, scoring, picklists, notes, robot checks, video setup); the server tracks the one
   // on now first. The list/status helpers come from app.js (CS.comps; same rules as the competition switcher).
   async function events(el) {
     const evs = await CS.app("GET", "events"); if (!el.isConnected) return;
@@ -327,8 +327,8 @@
         ${tg("hubcam", o.hubcam === true, "Also read the driver-station cameras", "Adds their view to the match page and checks shots with it. Takes 1 to 2 minutes more per match.")}
         <details class="fold" style="border-top:1px solid var(--line)"><summary><b>Details</b><span class="fold-s">how often to look, which graphics card</span></summary><form class="csform" style="max-width:none">
           <label>Look for new matches and results every … seconds<input name="poll_seconds" type="number" min="30" max="3600" placeholder="120" value="${o.poll_seconds ?? ""}"></label>
-          <label>The main worker tracks on<select name="cpu"><option value=""${o.cpu_only == null ? " selected" : ""}>what the server's own settings say</option><option value="gpu"${o.cpu_only === false ? " selected" : ""}>the graphics card</option><option value="cpu"${o.cpu_only === true ? " selected" : ""}>the processor only (about 4 times slower)</option></select></label>
-          <label>Graphics card number <span class="hint">as the main worker counts them: 0 is the first one it was given. Which cards it is given is in the server's own settings below.</span><input name="gpu_device" type="number" min="0" max="15" placeholder="0" value="${o.gpu_device ?? ""}"></label>
+          <label>The server's tracker uses<select name="cpu"><option value=""${o.cpu_only == null ? " selected" : ""}>what the server's own settings say</option><option value="gpu"${o.cpu_only === false ? " selected" : ""}>the graphics card</option><option value="cpu"${o.cpu_only === true ? " selected" : ""}>the processor only (about 4 times slower)</option></select></label>
+          <label>Graphics card number <span class="hint">as the tracker counts them: 0 is the first one it was given. Which cards it is given is in the server's own settings below.</span><input name="gpu_device" type="number" min="0" max="15" placeholder="0" value="${o.gpu_device ?? ""}"></label>
           <button type="submit" class="primary">Save</button><div class="cserr" aria-live="polite"></div></form></details></section>
       <section class="card" id="fteam"><h2>Team</h2><form class="csform" style="max-width:none">
         <label>FRC team number<input name="team_number" type="number" min="1" max="99999" inputmode="numeric" value="${esc(s.team_number || "")}">${s.team_name ? `<span class="hint">${esc(s.team_name)}</span>` : ""}</label>
@@ -390,18 +390,18 @@
   // (ENV_KEYS in deploy/updater/cs-updater.py); labels and help live here. Keys without a label still show (raw name).
   const ENV_UI = [
     ["Tracking", [
-      ["GPU_IDS", "Graphics cards for the main worker and the recorder", "The server's own card numbers (nvidia-smi -L lists them): 0, 1 or 0,1. If the installer found that a card only works the CDI way (GPU_DRIVER=cdi in .env), use one card."],
+      ["GPU_IDS", "Graphics cards for the server's tracker and the recorder", "The server's own card numbers (nvidia-smi -L lists them): 0, 1 or 0,1. If the installer found that a card only works the CDI way (GPU_DRIVER=cdi in .env), use one card."],
       ["PROCESSORS_GPU0", "Matches at once on graphics card 0", "Each one needs about 300 MB of graphics memory and 8 to 10 CPU cores. 0 = this card tracks nothing by itself."],
       ["PROCESSORS_GPU1", "Matches at once on graphics card 1", "The same for the second card."],
-      ["WORKER_TRACK", "Main worker tracks too", "auto: only while the graphics cards above have no job of their own. 1: always. 0: never."],
-      ["WORKER_MEM_LIMIT", "Worker memory cap", "e.g. 12g. The container is stopped and restarted if it goes over."],
+      ["WORKER_TRACK", "The main tracker takes matches too", "auto: only while the graphics cards above have no job of their own. 1: always. 0: never."],
+      ["WORKER_MEM_LIMIT", "Memory cap of the main tracker", "e.g. 12g. The container is stopped and restarted if it goes over."],
       ["PROCESSOR_MEM_LIMIT", "Memory cap per match at once", "e.g. 6g."]]],
     ["Videos", [
       ["MEDIA_PROXIES", "Small preview copies for offline use", "480p copies of kept match videos that the Cyber-Scout Client and app download."],
       ["PROXY_ENCODER", "Preview encoder", "auto: the graphics card's video encoder (NVENC) if it works, else the CPU (slower, 2 threads)."],
-      ["PROXY_GPU", "Card for preview encoding", "As the worker container numbers them: with one card in GPU_IDS that is 0."],
+      ["PROXY_GPU", "Card for preview encoding", "As the tracker counts them: with one card in GPU_IDS that is 0."],
       ["YT_FORCE_IPV4", "Download YouTube over IPv4 only", "Keep on where YouTube bot-checks the server's IPv6 address."],
-      ["CS_PROBE_LINKS", "Check links pasted on the Video page", "One quick request to see that the address answers."],
+      ["CS_PROBE_LINKS", "Check links pasted on the Video setup page", "One quick request to see that the address answers."],
       ["CS_URL_ALLOW", "Private hosts allowed as video sources", "Comma separated host names, IPs or CIDRs, e.g. a camera computer on the team network (192.168.1.20)."]]],
     ["Livestream recorder", [
       ["LIVESTREAM", "Record competition livestreams", "Records each followed event's stream during its dates and cuts matches out of it."],
@@ -498,7 +498,7 @@
       // how many matches a card tracks at once: only those jobs start or stop (the updater leaves the rest running)
       const onlyJobs = keys.every(k => /^PROCESSORS_GPU\d$/.test(k));
       const what = onlyJobs ? "Only the tracking jobs of that card start or stop: a match one of them has in hand is redone. The recorder and the site keep running."
-        : `Restarts the worker, the recorder${api ? ", the api" : ""} and the tracking jobs: a match being tracked is redone, and a livestream recording has a gap of a few seconds${api ? "; the site blinks while the api restarts" : ""}.`;
+        : `Restarts the tracker, the recorder${api ? ", the api" : ""} and the tracking jobs: a match being tracked is redone, and a livestream recording has a gap of a few seconds${api ? "; the site blinks while the api restarts" : ""}.`;
       if (!confirm(`Change these server settings?\n\n${lines}\n\n${what}\nIf the app doesn't come back healthy, the old settings are put back by themselves.`)) return;
       const b = body.querySelector("#envf button[type=submit]"); if (b) { b.disabled = true; b.textContent = "Asking the updater…"; }
       err("");
@@ -523,8 +523,8 @@
   const restarts = t => {
     if (!t) return "";
     const p = [];
-    if (t.worker === "heavy") p.push("worker + recorder (big rebuild of the worker image)");
-    else if (t.worker === "light") p.push("worker + recorder");
+    if (t.worker === "heavy") p.push("tracker + recorder (a big rebuild)");
+    else if (t.worker === "light") p.push("tracker + recorder");
     if (t.api) p.push("api");
     if (t.web) p.push("web");
     return p.join(", ");
@@ -591,9 +591,9 @@
       const act = b.dataset.u; err("");
       if (act === "reload") { location.reload(); return; }
       if (act === "apply") {
-        const what = restarts(st.touches) || (ytdlp ? "worker + recorder" : "the containers");
+        const what = restarts(st.touches) || (ytdlp ? "tracker + recorder" : "the containers");
         const heavy = st.touches && st.touches.worker === "heavy";
-        if (!confirm(`Update Cyber-Scout${st.latest ? ` to ${st.latest.short}` : ""}${ytdlp ? " (and yt-dlp)" : ""}?\n\nRestarts: ${what}.\nIt takes a few minutes${heavy ? " (the worker image is rebuilt from scratch: maybe 15+ minutes)" : ""}. The site keeps working while it builds, then blinks for a few seconds while the containers restart. A match being processed right now is redone afterwards.\n\nThe database is backed up first; if anything fails, it goes back to the current version by itself.`)) return;
+        if (!confirm(`Update Cyber-Scout${st.latest ? ` to ${st.latest.short}` : ""}${ytdlp ? " (and yt-dlp)" : ""}?\n\nRestarts: ${what}.\nIt takes a few minutes${heavy ? " (the tracker is rebuilt from scratch: maybe 15+ minutes)" : ""}. The site keeps working while it builds, then blinks for a few seconds while the containers restart. A match being processed right now is redone afterwards.\n\nThe database is backed up first; if anything fails, it goes back to the current version by itself.`)) return;
       }
       if (act === "rollback" && !confirm(`Roll back to ${st.previous.short}${st.previous.subject ? ` (${st.previous.subject})` : ""}?\n\nThe containers restart (the site blinks for a few seconds). Use this if the last update broke something.`)) return;
       b.disabled = true;

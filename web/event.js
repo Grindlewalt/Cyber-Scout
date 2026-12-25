@@ -11,6 +11,13 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
   const clip = (s, n) => { const t = String(s || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1).replace(/\s+\S*$/, "") + "…" : t; };
   const RT = r => (r.s && r.s.rating) || {}, VID = (r, k) => r.s && r.s.video ? r.s.video[k] : null, qv = x => x && typeof x === "object" ? (x.n ? x.v : null) : x;
   const cov = r => (r.s && r.s.coverage) || {};
+  const nv = (m, f, unit = "") => m && ok(m.v) && m.n ? `${m.lower_bound ? "≥" : ""}${fmtV(m.v, f)}${unit}` : "–";
+  /** a number from video with how many matches it rests on; ≥ = the video missed some, so it is at least this. f = 0 | p | 1 */
+  function sv(m, f, unit = "") {
+    if (!m || !ok(m.v) || !m.n) return `<span class="muted">–</span>`;
+    const fm = v => fmtV(v, f), of = plural(m.n, "match", "matches"), pulled = ok(m.raw) && fm(m.raw) !== fm(m.v);
+    return `<span class="sc-v ${m.tier || ""}"${tipA(`From ${of} on video${m.lower_bound ? ", and the video missed some of the FUEL: the real number is at least this" : ""}.${pulled ? ` Their plain average is ${fm(m.raw)}${unit}; with so few matches we lean toward this event's average.` : ""}`)}>${nv(m, f, unit)}<small>${of}</small></span>`;
+  }
 
   /** event.json teams with their scout.json row; replay (ts): only that moment's snapshot, never the end-of-event ranks */
   async function scoutRows(d, ev, ts) {
@@ -19,14 +26,8 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     else sd = await scoutData(ev);
     return { sd, rows: (d.teams || []).map(t => { const s = (sd && sd.by[t.key]) || null; return { t: ts ? { ...t, rank: s ? s.rank ?? null : null, opr: RT({ s }).opr ?? null } : t, s, k: t.key }; }) };
   }
-  /** how often the robot stood still for 15 s or more: {k, n, text, idle} | null (nothing tracked). Older files only count long stops that cost the score */
-  function stopFact(r) {
-    const v = (r.s && r.s.video) || {}, n = v.stops_of ?? (v.dead && v.dead.n) ?? 0; if (!n) return null;
-    if (Array.isArray(v.stops)) { const l = v.stops.filter(x => x.s >= 15); return { k: l.length, n, idle: l.filter(x => !(x.shots >= .4 * x.s)).length, text: v.stops_text || (l.length ? `Stopped in ${l.length} of ${plural(n, "tracked match", "tracked matches")}` : `Never stopped for 15 s in ${plural(n, "tracked match", "tracked matches")}`) }; }
-    if (!v.dead || v.dead.v == null) return null;
-    const k = Math.round(v.dead.v * n); return { k, n, idle: k, text: k ? `Stopped for 30 s or more in ${k} of ${plural(n, "tracked match", "tracked matches")}, and the score dropped` : `No long stop that cost the score in ${plural(n, "tracked match", "tracked matches")}` };
-  }
-  const warnOf = r => { const s = stopFact(r); return s && s.n >= 3 && s.idle && (s.idle >= 2 || s.idle / s.n >= .2) ? s : null; };      // often enough to say so
+  const stopFact = r => robotStops(r.s);            // {k of n matches, kIdle: not counting the ones where it stood still to shoot} (quant.js)
+  const warnOf = r => { const s = stopFact(r); return s && s.n >= 3 && s.kIdle && (s.kIdle >= 2 || s.kIdle / s.n >= .2) ? s : null; };      // often enough to say so
   const denied = r => VID(r, "def_denied_pm");              // {v, n, tested, sig}: null below 3 episodes we could test
   const trendOf = r => { const t = r.s && r.s.trend && r.s.trend.tba; return t && t.diff != null && (t.verdict === "up" || t.verdict === "down") ? t : null; };
   const trendTip = t => `Its alliances ${t.diff > 0 ? "gained" : "lost"} about ${n0(Math.abs(t.diff))} points in the last ${t.last_n} matches${t.ci ? ` (${n0(t.ci[0])} to ${n0(t.ci[1])})` : ""}.`;
@@ -84,12 +85,12 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
   @container (max-width: 640px) {
     .pkl-card { padding: 0 10px; } .pkl-t thead, .pkl-t td.h1, .pkl-t button.grip, .pkl-b { display: none; } .pkl-t, .pkl-t tbody { display: block; }
     .pkl-t tr.pr { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto 40px 28px; column-gap: 6px; align-items: center; border-bottom: 1px solid var(--line); min-height: 58px; } .pkl-t tr.pr.open { border-bottom-color: transparent; } .pkl-t tr.pr td { border: 0; padding: 4px 0; } .pkl-t tr.pkl-g, .pkl-t tr.px, .pkl-t tr.px td, .pkl-t tr.pkl-g th { display: block; }
-    .pkl-t .c-n { width: auto; padding-left: 8px !important; align-self: stretch; display: flex; align-items: center; } .pkl-t .c-t { width: auto; max-width: none; min-width: 0; grid-column: 2; padding-bottom: 0 !important; } .pkl-t .c-s { display: block; grid-column: 2; grid-row: 2; padding-top: 0 !important; font-size: var(--fs-foot); color: var(--ink-2); line-height: 1.35; } .c-s .warn { color: var(--caution); } .c-s b { color: var(--ink); } .pkl-t .c-n, .pkl-t .c-r, .pkl-t .c-m, .pkl-t .c-x { grid-row: 1 / 3; } .pkl-t .c-r { grid-column: 3; text-align: right; } .pkl-t .c-r small { display: block; margin: 0; line-height: 1; } .pkl-t .c-m { grid-column: 4; } .pkl-t .c-m .tier, .pkl-t .c-m .tk { display: none; } .pkl-t .c-x { display: block; grid-column: 5; }
+    .pkl-t .c-n { width: auto; padding-left: 8px !important; align-self: stretch; display: flex; align-items: center; } .pkl-t .c-t { width: auto; max-width: none; min-width: 0; grid-column: 2; padding-bottom: 0 !important; } .pkl-t .c-s { display: block; grid-column: 2; grid-row: 2; white-space: normal; padding-top: 0 !important; font-size: var(--fs-foot); color: var(--ink-2); line-height: 1.35; } .c-s .nb { white-space: nowrap; } .c-s .warn { color: var(--caution); } .c-s b { color: var(--ink); } .pkl-t .c-n, .pkl-t .c-r, .pkl-t .c-m, .pkl-t .c-x { grid-row: 1 / 3; } .pkl-t .c-r { grid-column: 3; text-align: right; } .pkl-t .c-r small { display: block; margin: 0; line-height: 1; } .pkl-t .c-m { grid-column: 4; } .pkl-t .c-m .tier, .pkl-t .c-m .tk { display: none; } .pkl-t .c-x { display: block; grid-column: 5; }
     .pkl-ib { width: 40px; height: 44px; } .c-x .pkl-ib { width: 28px; } .px-in { padding-left: 0; } .px-a > button, .px-a > a, .px-a form button, .px-a form input { min-height: 44px; }
     .pkl-in > .pkl-top .actrow { display: none; } .pkl-seg { flex: 1 1 100%; } .pkl-seg button { min-height: 40px; } .pkl-top .pl-st { min-height: 0; }
     .dr-3 { grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: 4px; } .dr-c { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 10px; align-items: center; border: 0; border-left: 5px solid var(--t2); border-bottom: 1px solid var(--line); border-radius: 0; padding: 6px 0 8px 10px; } .dr-c .n { font-size: 24px; } .dr-c .nk { grid-column: 2; align-self: end; } .dr-c .rt { grid-column: 1; } .dr-c ul { grid-column: 1 / 3; margin: 0; } .dr-c.first { border-left-color: var(--t1); } .dr-c button { grid-column: 3; grid-row: 1 / 4; min-height: 48px; margin: 0; } .dr-c .rt { grid-column: 1 / 3; }
   }
-  @media (pointer: coarse) { .pkl-out li button { min-height: 44px; } .pkl-seg button { min-height: 40px; } .dr-l button, .dr-c button, .dr-b .s { min-height: 44px; } .pkl-say button { min-height: 40px; } }
+  @media (pointer: coarse) { .pkl-tm > a { position: relative; } .pkl-tm > a::after { content: ""; position: absolute; inset: -9px -6px; } .pkl-out li button, .c-m .pkl-ib { min-height: 44px; } .pkl-seg button { min-height: 44px; } .dr-l button, .dr-c button, .dr-b .s { min-height: 44px; } .pkl-say button { min-height: 40px; } }
   @media (max-width: 760px) { .dr-now { top: calc(var(--tb-h) + 2px); } }
   /* compare */
   .cx { container-type: inline-size; display: grid; gap: var(--sp-3); min-width: 0; } .cx > * { min-width: 0; }
@@ -98,12 +99,12 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
   .cx-t { width: 100%; table-layout: fixed; white-space: normal; border-collapse: collapse; font-variant-numeric: tabular-nums; } .cx-t col.l { width: 21%; }
   .cx-t th, .cx-t td { white-space: normal; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; overflow-wrap: anywhere; } .cx-t .term { white-space: normal; } .cx-t thead a { overflow-wrap: normal; } .cx-t tbody th { font-weight: 500; color: var(--ink-2); font-size: var(--fs-foot); } .cx-t tbody th { position: static; cursor: default; } .cx-t thead th { position: sticky; top: var(--tb-h); z-index: 3; cursor: default; border-bottom: 2px solid var(--line-strong); vertical-align: bottom; background: var(--surface); } .cx-t thead a { font-family: var(--font-num); font-stretch: var(--num-stretch); font-size: 26px; font-weight: 700; line-height: 1.1; } .cx-t thead small { display: block; font-weight: 400; color: var(--ink-2); } .cx-t thead .pkl-ib { width: 28px; height: 28px; float: right; }
   .cx-t .big { font-family: var(--font-num); font-stretch: var(--num-stretch); font-size: var(--fs-t2); font-weight: 700; line-height: 1.15; } .cx-t td small { color: var(--ink-2); } .cx-t td.best { background: color-mix(in srgb, var(--good) 14%, transparent); box-shadow: inset 3px 0 var(--good); } .cx-t .tie { display: block; font-size: var(--fs-cap); color: var(--ink-3); } .cx-t tr.gr th { padding-top: 16px; font-weight: 700; color: var(--ink); font-size: var(--fs-foot); border-bottom-color: var(--line-strong); }
-  .cx-t .sc-v { white-space: normal; } .cx-t .sc-v small { display: inline; margin-left: 4px; } .cx-t .warn { color: var(--caution); }
+  .pkl-t .sc-v small { display: block; margin: 0; font-style: normal; line-height: 1.1; } .cx-t .sc-v { white-space: normal; } .cx-t .sc-v small { display: inline; margin-left: 4px; } .cx-t .warn { color: var(--caution); }
   .cx-ch { display: grid; grid-template-columns: repeat(var(--n, 2), minmax(0, 1fr)); gap: var(--sp-3); } .cx-ch figure { margin: 0; min-width: 0; } .cx-ch figcaption { font-weight: 700; font-variant-numeric: tabular-nums; margin-bottom: 4px; }
   @container (max-width: 640px) { .cx-t col.l { width: 25%; } .cx-t th, .cx-t td { padding: 7px 5px; font-size: var(--fs-foot); } .cx-t thead a { font-size: 21px; } .cx-t thead small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .cx-t.four thead small, .cx-t .tie.q { display: none; } .cx-t.four thead .pkl-ib { float: none; display: flex; margin: 0; height: 32px; justify-content: flex-start; } .cx-t .big { font-size: 20px; } .cx-ch { grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); } .cx-add input { flex: 1 1 60%; max-width: none; } .cx-t .pk-btns { flex-wrap: wrap; } .cx-t .hlp { display: none; } .cx-add .pkl-xl { display: none; } }
-  @media (pointer: coarse) { .cx-t thead .pkl-ib { width: 40px; height: 40px; margin: -6px -8px 0 0; } .cx-add :is(input, button) { min-height: 44px; } }
+  @media (pointer: coarse) { .cx-t thead a { position: relative; } .cx-t thead a::after { content: ""; position: absolute; inset: -10px -2px; } .cx-t thead .pkl-ib { width: 40px; height: 44px; margin: -8px -8px 0 0; } .cx-add :is(input, button) { min-height: 44px; } }
   /* paper: the list is printed from its own sheet (stars, tiers and do-not-pick in words) */
-  .ps { display: none; } #cs-print .ps { display: block; } .ps h1 { font-size: 20px; margin: 0; } .ps p { margin: 2px 0 6px; font-size: 12px; } .ps table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; } .ps th { text-align: left; font-size: 11px; border-bottom: 1.5px solid #000; padding: 2px 6px 2px 0; } .ps td { padding: 3px 6px 3px 0; border-bottom: 1px solid #ccc; vertical-align: top; } .ps .g td { font-weight: 700; padding-top: 8px; border-bottom-color: #000; } .ps .no b { font-size: 15px; } .ps h2 { font-size: 14px; margin: 10px 0 2px; }
+  .ps { display: none; } #cs-print .ps { display: block; } .ps .ps-h { font-size: 20px; margin: 0; } .ps p { margin: 2px 0 6px; font-size: 12px; } .ps table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; } .ps th { text-align: left; font-size: 11px; border-bottom: 1.5px solid #000; padding: 2px 6px 2px 0; } .ps td { padding: 3px 6px 3px 0; border-bottom: 1px solid #ccc; vertical-align: top; } .ps .g td { font-weight: 700; padding-top: 8px; border-bottom-color: #000; } .ps .no b { font-size: 15px; } .ps h2 { font-size: 14px; margin: 10px 0 2px; }
   @media print { body:not(.printing) .pkl-in { display: none; } body:not(.printing) .pkl > .ps { display: block; } .cx-add, .cx .pk-btns, .cx-t thead .pkl-ib { display: none !important; } }`;
   const css = () => { if (!document.getElementById("pkl-css")) { const s = document.createElement("style"); s.id = "pkl-css"; s.textContent = CSS; document.head.appendChild(s); } };
 
@@ -114,7 +115,7 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     blend: { name: "Our rating", get: r => RT(r).blend, say: "By our rating." },
     auto: { name: "Best in auto", get: r => RT(r).auto, show: v => `${n0(v)} in auto`, say: "By the points a match we expect in auto." },
     def: { name: "Best defenders", get: r => denied(r) && denied(r).v, show: v => `${ok(v) ? v.toFixed(1) : "–"} denied`, say: "By the points a match they kept others from scoring. An assumption: single matches vary a lot, so watch the clips on the Defense page." },
-    stops: { name: "Fewest stops", get: r => { const s = stopFact(r); return s && s.n >= 3 ? s.idle / s.n - s.n / 1000 : null; }, dir: -1, say: "By how rarely they stood still for 15 seconds or more in the matches we tracked." },
+    stops: { name: "Fewest stops", get: r => { const s = stopFact(r); return s && s.n >= 3 ? s.kIdle / s.n - s.n / 1000 : null; }, dir: -1, say: "By how rarely they stood still for 15 seconds or more in the matches we tracked." },
     gap: { name: "Better than their rank", get: r => r.gap, show: v => ok(v) ? `${v > 0 ? "+" : ""}${v} places` : "–", say: "Ranked lower than our rating says: robots other alliances may overlook." },
     custom: { name: "My mix", show: v => ok(v) ? v.toFixed(2) : "–", say: "Your own mix. Our rating alone predicts results best; this is for a robot with a special job." },
     epa: { name: "EPA", get: r => RT(r).epa, show: n0, say: "By EPA: from official scores only." },
@@ -271,21 +272,21 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     function flags(r) {
       const t = trendOf(r), out = [], x = disagree(r);
       if (r.gap >= 8 && r.place <= rows.length * .6) out.push(chip("better than its rank", "good", `Our rating puts it ${ord(r.place)}, the official ranking ${ord(r.t.rank)}. Rank also depends on who it played with.`));
-      if (t) out.push(chip(t.diff > 0 ? "▲ better lately" : "▼ worse lately", t.diff > 0 ? "good" : "warn", trendTip(t)));
+      if (t) out.push(chip(t.diff > 0 ? "▲ Getting better" : "▼ Getting worse", t.diff > 0 ? "good" : "warn", trendTip(t)));
       if (x) out.push(chip(`EPA says ${n0(RT(r).epa)}`, "", `Our rating says ${n0(RT(r).blend)}, EPA (official scores only) says ${n0(RT(r).epa)}. Watch a match before you decide.`));
       return out.join("") + flagChips(r.s, ["video_higher", "auto_not_tracked", "no_reconciled"]);
     }
     const capText = c => c ? ` ${chip(`C${c}`, "", `Captain of alliance ${c} if selection started now.`)}` : "";
     function noteLink(r) { const l = notesOf(ev, r.k, +ts || 0); return l.length ? `<a class="pkl-note" href="#/${ev}/notes/${tn(r.k)}">“${H(clip(l[0].text, 70))}”${l.length > 1 ? ` +${l.length - 1}` : ""}</a>` : ""; }
-    const stopCell = r => { const s = stopFact(r); return !s ? "–" : `<span${s.idle ? ' class="warn"' : ""}${tipA(s.text)}>${s.k}<small> of ${s.n}</small></span>`; };
+    const stopCell = r => { const s = stopFact(r); return !s ? "–" : `<span${s.kIdle ? ' class="warn"' : ""}${tipA(s.text)}>${s.k}<small> of ${s.n}</small></span>`; };
     const defCell = r => { const x = denied(r), m = VID(r, "def_matches"); return x ? `<span class="${x.sig ? "" : "sc-v grey"}"${tipA(`About ${x.v.toFixed(1)} points a match denied while defending, from ${x.tested} episodes. ${x.sig ? "Some of them are clear on their own; the size is still an assumption." : "An assumption, not measured."}`)}>${x.v.toFixed(1)}</span>` : `<span class="muted"${tipA(m ? `Defended in ${plural(m, "match", "matches")}: too few episodes to say how well.` : "Not seen defending in the tracked matches.")}>${m ? "seen" : "–"}</span>`; };
-    const COLS = [["rank", "Rank", r => r.t.rank ?? "–", "h1"], ["auto", "Auto", r => n0(RT(r).auto), "h1"], ["made", "Made", r => svHtml(VID(r, "made_pm"), "0"), "h1 h2"], ["acc", "Acc.", r => svHtml(VID(r, "acc"), "p"), "h1 h3"],
+    const COLS = [["rank", "Rank", r => r.t.rank ?? "–", "h1"], ["auto", "Auto", r => n0(RT(r).auto), "h1"], ["made", "Made", r => sv(VID(r, "made_pm"), "0"), "h1 h2"], ["acc", "Acc.", r => sv(VID(r, "acc"), "p"), "h1 h3"],
       ["def", "Denied", defCell, "h1 h2"], ["stops", "Stopped", stopCell, "h1"], ["cov", "Video", r => covPill(r.s && r.s.coverage, { short: true }), "h1 h2"]];
     const showCol = () => SORTS[by].show && !COLS.some(c => c[0] === by);
     function rowHtml(r, i, g, caps) {
       const k = r.k, n = tn(k), star = st.stars.includes(k), t = st.tiers[k] || 0, me = k === us, isOpen = openK === k, w = warnOf(r), notes = notesOf(ev, k, +ts || 0).length, c = cov(r);
       const grip = edit && !me && !ts && (by === "manual" || !st.order.length) && !only, tier2 = [1, 2].map(v => `<button type="button" class="pkl-ib tier${v === 2 ? " two" : ""}${t === v ? " on" : ""}" data-do="tier" data-k="${k}" data-v="${v}" aria-pressed="${t === v}" title="${TIER[v][0]}" aria-label="${n}: ${TIER[v][0]}">${v === 1 ? "1st" : "2nd"}</button>`).join("");
-      const sub = [SORTS[by].show && !["manual", "blend"].includes(by) ? `<b>${H(SORTS[by].show(val(r)))}</b>` : "", r.t.rank ? `rank ${r.t.rank}` : "", c.n ? `video ${c.n}${c.of ? "/" + c.of : ""}` : "no video", w || by === "stops" ? (s => s ? `<span class="${s.idle ? "warn" : ""}">stopped ${s.k} of ${s.n}</span>` : "")(stopFact(r)) : "", trendOf(r) ? (trendOf(r).diff > 0 ? "▲ better lately" : "▼ worse lately") : "", notes ? plural(notes, "note") : ""].filter(Boolean).join(" · ");
+      const sub = [SORTS[by].show && !["manual", "blend"].includes(by) ? `<b>${H(SORTS[by].show(val(r)))}</b>` : "", r.t.rank ? `rank ${r.t.rank}` : "", c.n ? `video ${c.n}${c.of ? "/" + c.of : ""}` : "no video", w || by === "stops" ? (s => s ? `<span class="${s.kIdle ? "warn" : ""}">stopped ${s.k} of ${s.n}</span>` : "")(stopFact(r)) : "", trendOf(r) ? (trendOf(r).diff > 0 ? "getting better" : "getting worse") : "", notes ? plural(notes, "note") : ""].filter(Boolean).map(x => `<span class="nb">${x}</span>`).join(" · ");
       return `<tr class="pr${t ? " t" + t : ""}${me ? " us" : ""}${isOpen ? " open" : ""}" data-k="${k}"><td class="c-n">${grip ? `<button type="button" class="grip" data-g="${k}" title="Drag to move" aria-label="Move ${n}: drag, or arrow keys">${CS.icon("grip")}</button>` : ""}${me ? "us" : i}</td>
         <td class="c-t"><div class="pkl-tm"><a href="#/${ev}/t/${k}">${n}</a><span class="nk">${H(r.t.nickname || "")}</span>${t && by !== "manual" ? chip(TIER[t][0], "t" + t) : ""}${capText(caps[k])}</div></td>
         <td class="c-r">${bar(r)}</td>${showCol() ? `<td class="nr h1"><b>${H(SORTS[by].show(val(r)))}</b></td>` : ""}${COLS.map(x => `<td class="nr ${x[3]}">${x[2](r)}</td>`).join("")}
@@ -298,8 +299,8 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     function more(r, g) {
       const k = r.k, n = tn(k), t = st.tiers[k] || 0, x = RT(r), s = stopFact(r), q = denied(r), v = (r.s && r.s.video) || {}, l = notesOf(ev, k, +ts || 0), tr = trendOf(r), dis = disagree(r), list = flat("manual"), at = list.indexOf(k);
       const facts = [ok(x.auto) ? `About <b>${n0(x.auto)}</b> points in auto and <b>${n0(x.teleop)}</b> in teleop. Rank ${r.t.rank ?? "–"}${x.record ? `, ${H(x.record)}` : ""}. EPA ${n0(x.epa)}, OPR ${n0(r.t.opr)}.` : "",
-        v.made_pm || v.acc ? `Makes ${svHtml(v.made_pm, "0")} FUEL a match, accuracy ${svHtml(v.acc, "p")}, a volley every ${svHtml(v.cycle_s, "0", " s")}.` : "No checked video: only official results.",
-        s ? `<span class="${s.idle ? "warn" : ""}">${H(s.text)}.</span>` : "",
+        v.made_pm || v.acc ? `Makes ${nv(v.made_pm, "0")} FUEL a match, accuracy ${nv(v.acc, "p")}, a volley every ${nv(v.cycle_s, "1", " s")} <span class="muted">(${plural(cov(r).n, "tracked match", "tracked matches")})</span>.` : "No checked video: only official results.",
+        s ? `<span class="${s.kIdle ? "warn" : ""}">${H(s.text)}.</span>` : "",
         q ? `Defends: about ${q.v.toFixed(1)} points a match denied, from ${q.tested} episodes <i>(${q.sig ? "some clear, size assumed" : "assumption"})</i>.` : v.def_matches ? `Defended in ${plural(v.def_matches, "tracked match", "tracked matches")}: too few episodes to say how well.` : "",
         climbOn && r.s && r.s.climb ? `Climbs in ${Math.round((r.s.climb.rate || 0) * 100)}% of matches.` : "", tr ? H(trendTip(tr)) : "", dis ? `Our rating (${n0(x.blend)}) and EPA (${n0(x.epa)}) disagree: watch a match before you decide.` : "",
         ...l.slice(0, 2).map(z => `“${H(clip(z.text, 200))}” <span class="muted">${H((z.author && z.author.display_name) || "a scout")}, ${H(plAgo(z.created_at))}</span>`)].filter(Boolean);
@@ -338,8 +339,8 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       if (q && q.v >= 2 && q.tested >= 3 && place(x => denied(x) && denied(x).v) <= 2) good.push(`Defends: about ${n0(q.v)} points a match denied (assumption)`);
       if (c <= 2) good.push(`${nth(c)} accuracy left (${Math.round(VID(r, "acc").v * 100)}%)`);
       if (s && !s.k && s.n >= 5) good.push(`Never stopped in ${s.n} tracked matches`);
-      if (warnOf(r)) bad.push(`Stopped in ${s.idle} of ${s.n} tracked matches`);
-      if (trendOf(r) && trendOf(r).diff < 0) bad.push("Worse lately"); if (!cov(r).n) bad.push("No video");
+      if (warnOf(r)) bad.push(`Stopped in ${s.kIdle} of ${s.n} tracked matches`);
+      if (trendOf(r) && trendOf(r).diff < 0) bad.push("Getting worse"); if (!cov(r).n) bad.push("No video");
       if (l[0] && !/^do not pick/i.test(l[0].text)) bad.push(`Note: “${clip(l[0].text, 60)}”`);
       return { good: good.filter(Boolean).slice(0, i === 0 ? 3 : 2), bad: bad.slice(0, 2) };
     }
@@ -396,7 +397,7 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     /** one page for the drive coach: marks in words, so it works in black and white */
     function sheet() {
       const p = document.createElement("div"), o = ourInfo(), why = reasons(); let i = 0; p.className = "ps";
-      p.innerHTML = `<h1>${tn(us)} picklist · ${H(d.name || ev)}</h1><p>${H([orderText(), o.by && `set by ${o.by}`, CS.fmtWhen(o.at, { day: true })].filter(Boolean).join(" · "))}. ${H(dataText())}.</p>
+      p.innerHTML = `<h2 class="ps-h">${tn(us)} picklist · ${H(d.name || ev)}</h2><p>${H([orderText(), o.by && `set by ${o.by}`, CS.fmtWhen(o.at, { day: true })].filter(Boolean).join(" · "))}. ${H(dataText())}.</p>
         <table><thead><tr><th>#</th><th>Team</th><th>Marks</th><th>Our rating</th><th>Auto</th><th>Rank</th><th>Denied*</th><th>Stopped</th><th>Video</th><th>Newest note</th></tr></thead><tbody>${arrange().map(g => `${g.title ? `<tr class="g"><td colspan="10">${g.title}</td></tr>` : ""}${g.rows.filter(r => r.k !== us).map(r => { const s = stopFact(r), q = denied(r), l = notesOf(ev, r.k, +ts || 0);
         return `<tr><td>${++i}</td><td class="no"><b>${tn(r.k)}</b> ${H(clip(r.t.nickname, 22))}</td><td>${H([st.stars.includes(r.k) ? "★ star" : "", st.tiers[r.k] ? TIER[st.tiers[r.k]][0] : ""].filter(Boolean).join(", "))}</td><td><b>${n0(RT(r).blend)}</b> ±${n0(RT(r).sd)}</td><td>${n0(RT(r).auto)}</td><td>${r.t.rank ?? "–"}</td><td>${q ? q.v.toFixed(1) : "–"}</td><td>${s ? `${s.k} of ${s.n}` : "–"}</td><td>${cov(r).n || 0}${cov(r).of ? "/" + cov(r).of : ""}</td><td>${l.length ? H(clip(l[0].text, 60)) : ""}</td></tr>`; }).join("")}`).join("")}</tbody></table>
         <h2>Do not pick</h2><p>${st.dnp.length ? st.dnp.map(k => `<b>${tn(k)}</b>${why[k] ? ` (${H(why[k])})` : ""}`).join(", ") : "Nobody marked."}</p>${st.taken.length ? `<h2>Taken</h2><p>${st.taken.map(tn).join(", ")}</p>` : ""}
@@ -505,7 +506,10 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       build();
     }
     async function build() {
-      toUrl(); const l = sel(), P = await Promise.race([CS.picks(ev).catch(() => null), new Promise(r => setTimeout(r, 1200, null))]); if (!here()) return;
+      // the team's marks are only for the shortcuts up here: don't hold the comparison for them, take this device's copy and draw again when they come
+      const run = build.n = (build.n || 0) + 1, got = CS.picks(ev).catch(() => null); let P = await Promise.race([got, new Promise(r => setTimeout(r, 250, "late"))]); if (!here()) return;
+      if (P === "late") { P = CS.picksNow(ev); got.then(x => { if (x && here() && build.n === run && !el.contains(document.activeElement)) build(); }); }
+      toUrl(); const l = sel();
       const stars = P ? [...P.stars].filter(k => T[k]) : [], order = P ? P.order.filter(k => T[k] && k !== us && !P.taken.has(k) && !P.dnp.has(k)) : [], best = order.length ? order : (d.teams || []).filter(t => t.rank && t.key !== us).sort((a, b) => a.rank - b.rank).map(t => t.key);
       const same = x => x.length === l.length && x.every(k => l.includes(k)), offer = [stars.length > 1 && !same(stars.slice(0, 4)) && ["stars", `${CS.icon("starOn")}Compare starred (${Math.min(4, stars.length)})`], l.length < 2 && best.length > 2 && ["best", order.length ? "Top 3 of our order" : "Top 3 of the ranking"], us && l.length && l.length < 4 && !l.includes(us) && ["us", `+ us (${tn(us)})`]].filter(Boolean);
       const top = `<h2 class="vh">Compare teams</h2>${dataBanner()}<form class="cx-add"><label class="vh" for="cxq">Add a team</label><input id="cxq" class="csin" list="cxl" autocomplete="off" enterkeyhint="done" placeholder="${l.length ? "Add a team: number or name" : "Type 2 to 4 team numbers"}"${l.length >= 4 ? " disabled" : ""}><datalist id="cxl">${(d.teams || []).filter(t => !l.includes(t.key)).map(t => `<option value="${H(t.number)} ${H(t.nickname || "")}"></option>`).join("")}</datalist><button type="submit" class="primary"${l.length >= 4 ? " disabled" : ""}>Add</button>
@@ -532,20 +536,20 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       row(`In auto ${CS.help("The auto and teleop parts have no ± of their own, so the rating's ± is used to tell if a difference is real.", "How sure the auto and teleop numbers are")}`, r => ok(RT(r).auto) ? `<span class="big">${n0(RT(r).auto)}</span>` : "–", { id: "auto", num: rate("auto") });
       row("In teleop", r => ok(RT(r).teleop) ? `<span class="big">${n0(RT(r).teleop)}</span>` : "–", { id: "teleop", num: rate("teleop") });
       group("From video we checked");
-      row(CS.term("made"), r => svHtml(VID(r, "made_pm"), "0"), { id: "FUEL made", num: r => { const m = VID(r, "made_pm"); return fact(m) ? { v: m.v, se: spread((m.per_match || []).filter(x => x.gate !== "under").map(x => x.scaled)) } : null; } });
-      row(CS.term("accuracy"), r => { const m = VID(r, "acc"); return svHtml(m, "p") + (m && m.undercount ? `<small> of the shots the video could credit</small>` : ""); }, { id: "accuracy", num: r => fact(VID(r, "acc")) ? { v: VID(r, "acc").v, se: spread(per(r, s => s.accuracy)) } : null });
-      row(CS.term("cycle"), r => svHtml(VID(r, "cycle_s"), "0", " s"), { id: "cycle time", dir: -1, num: r => fact(VID(r, "cycle_s")) ? { v: VID(r, "cycle_s").v, se: spread(per(r, s => s.cycle_s)) } : null });
-      row("Hub on", r => { const h = hubPhaseSummary(r.f.analytics && r.f.analytics.hub); return h && h.on.n ? `${H(h.on.label)} <small>n=${h.on.n}</small>` : "–"; }); row("Hub off", r => { const h = hubPhaseSummary(r.f.analytics && r.f.analytics.hub); return h && h.off.n ? `${H(h.off.label)} <small>n=${h.off.n}</small>` : "–"; });
+      row(CS.term("made"), r => sv(VID(r, "made_pm"), "0"), { id: "FUEL made", num: r => { const m = VID(r, "made_pm"); return fact(m) ? { v: m.v, se: spread((m.per_match || []).filter(x => x.gate !== "under").map(x => x.scaled)) } : null; } });
+      row(CS.term("accuracy"), r => { const m = VID(r, "acc"); return sv(m, "p") + (m && m.undercount ? `<small> of the shots the video could credit</small>` : ""); }, { id: "accuracy", num: r => fact(VID(r, "acc")) ? { v: VID(r, "acc").v, se: spread(per(r, s => s.accuracy)) } : null });
+      row(CS.term("cycle"), r => sv(VID(r, "cycle_s"), "1", " s"), { id: "cycle time", dir: -1, num: r => fact(VID(r, "cycle_s")) ? { v: VID(r, "cycle_s").v, se: spread(per(r, s => s.cycle_s)) } : null });
+      row("Hub on", r => { const h = hubPhaseSummary(r.f.analytics && r.f.analytics.hub); return h && h.on.n ? `${H(h.on.label)} <small>${plural(h.on.n, "match", "matches")}</small>` : "–"; }); row("Hub off", r => { const h = hubPhaseSummary(r.f.analytics && r.f.analytics.hub); return h && h.off.n ? `${H(h.off.label)} <small>${plural(h.off.n, "match", "matches")}</small>` : "–"; });
       group("Can we count on it?");
-      row(CS.term("stops"), r => { const s = stopFact(r); return s ? `<span class="${s.idle ? "warn" : ""}">${s.k}</span> <small>of ${s.n} matches${s.text.includes(": ") ? `: ${H(s.text.split(": ")[1])}` : ""}</small>` : "–"; });
-      row("Lately", r => { const t = trendOf(r); return t ? `<span class="${t.diff > 0 ? "" : "warn"}"${tipA(trendTip(t))}>${t.diff > 0 ? "▲ better" : "▼ worse"}</span>` : r.s && r.s.trend && r.s.trend.tba ? "steady" : "–"; });
+      row(CS.term("stops"), r => { const s = stopFact(r); return s ? `<span class="${s.kIdle ? "warn" : ""}">${s.k}</span> <small>of ${s.n} matches${s.text.includes(": ") ? `: ${H(s.text.split(": ")[1])}` : ""}</small>` : "–"; });
+      row("Lately", r => { const t = trendOf(r); return t ? `<span class="${t.diff > 0 ? "" : "warn"}"${tipA(trendTip(t))}>${t.diff > 0 ? "▲ getting better" : "▼ getting worse"}</span>` : r.s && r.s.trend && r.s.trend.tba ? "no clear trend" : "–"; });
       row(CS.term("coverage", { short: true }), r => covPill(r.s && r.s.coverage, { short: true }));
       group("Defense");
       row("Plays it", r => { const n = cov(r).n; return n ? `${VID(r, "def_matches") || 0} <small>of ${n} matches</small>` : "–"; });
       row(`Points denied a match <span class="tie">assumption</span>`, r => { const x = denied(r); return x ? `<span class="sc-v grey">${x.v.toFixed(1)}</span> <small>${x.tested} episodes</small>` : "–"; });
       group("Results");
       row("Rank", r => `${r.t.rank ?? "–"} <small>${H(RT(r).record || "")}</small>`); if (climbOn) row(CS.term("climb"), r => r.s && r.s.climb ? pct(r.s.climb.rate) : "–");
-      row(`${CS.term("epa")}`, r => n0(RT(r).epa)); row(`${CS.term("opr")}`, r => n0(r.t.opr));
+      row(`${CS.term("epa")}`, r => n0(RT(r).epa)); row(`${CS.term("opr")}`, r => n0(RT(r).opr ?? r.t.opr));
       group("Our picklist");
       row("Newest note", r => { const n = notesOf(ev, r.k); return n.length ? `“${H(clip(n[0].text, 90))}” <small>${H((n[0].author && n[0].author.display_name) || "a scout")}</small>${n.length > 1 ? ` <a href="#/${ev}/notes/${tn(r.k)}">${n.length - 1} more</a>` : ""}` : `<span class="muted">none</span>`; });
       rows.push({ name: "Marks", c: rs.map(r => r.k === us ? "us" : `<span data-pb="${r.k}"></span><span class="print-only">${P ? [P.stars.has(r.k) && "star", P.tiers && P.tiers[r.k] && TIER[P.tiers[r.k]][0], P.dnp.has(r.k) && "do not pick", P.taken.has(r.k) && "taken"].filter(Boolean).join(", ") || "none" : ""}</span>`) });
@@ -553,7 +557,7 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       const by = (id, w) => { const x = rows.find(r => r.id === id); return x && x.best >= 0 ? `${w || id} (${tn(l[x.best])})` : ""; }, main = rows.find(r => r.id === "rating"), rt = rs.map(r => RT(r)), srt = rs.filter(r => ok(RT(r).blend)).sort((a, b) => RT(b).blend - RT(a).blend);
       const wins = ["auto", "teleop", "FUEL made", "accuracy", "cycle time"].map(x => by(x)).filter(Boolean), stopW = rs.map(r => [r, stopFact(r)]).filter(([r]) => warnOf(r));
       const say = [!main || srt.length < 2 ? "No rating for these teams yet." : main.best >= 0 ? `<b>${tn(l[main.best])} is clearly the strongest:</b> we expect ${n0(rt[main.best].blend)} ±${n0(rt[main.best].sd)} points a match; next is ${tn(srt[1].k)} with ${n0(RT(srt[1]).blend)} ±${n0(RT(srt[1]).sd)}.` : `<b>Too close to call on our rating:</b> ${srt.slice(0, 2).map(r => `${tn(r.k)} ${n0(RT(r).blend)} ±${n0(RT(r).sd)}`).join(" and ")}.`,
-        wins.length ? `Clear differences: ${wins.join(", ")}.` : "Nothing else is clearly different.", stopW.length ? `Careful: ${stopW.map(([r, s]) => `${tn(r.k)} stopped in ${s.idle} of ${s.n}`).join(", ")} tracked matches.` : ""].filter(Boolean);
+        wins.length ? `Clear differences: ${wins.join(", ")}.` : "Nothing else is clearly different.", stopW.length ? `Careful: ${stopW.map(([r, s]) => `${tn(r.k)} stopped in ${s.kIdle} of ${s.n}`).join(", ")} tracked matches.` : ""].filter(Boolean);
       chat = () => [`${l.map(tn).join(" · ")} compared, ${d.short_name || d.name || ev}`, ...say.map(s => s.replace(/<[^>]*>/g, ""))].join("\n");
       const vids = new Set(((sd && sd.verified_matches) || []).map(shortKey)); if (!SHOW_CHIPS.some(c => c[0] === show)) show = "all";
       el.innerHTML = `${top}<div class="cx-body" style="display:grid;gap:12px"><p class="cx-say">${say.join(" ")} <span class="muted">Green = better by more than the two ± together.</span></p>

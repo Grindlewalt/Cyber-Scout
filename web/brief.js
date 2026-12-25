@@ -2,6 +2,7 @@
 /* brief.js: what matters about a match or a team in ten seconds. One object per match / team, drawn the same everywhere
  * (Dashboard, match page, team page, one printed page, a chat message), so no two pages can say different things.
  *   CS.matchBrief(ev, key, {asof, plan, d}) -> Promise<object>     d / plan: dashboard JSON and its plans[i], when the page has them
+ *                                                      b.late = a promise while files are still coming: b is then complete, elements redraw themselves
  *   CS.matchBriefEl(b, {size: "card"|"full"|"print"}) -> element   card = top of a page, full = the brief page, print = one Letter page
  *   CS.matchBriefText(b) -> plain text for chat (about 800 characters)
  *   CS.teamBrief(ev, team, {asof, match}) -> Promise<object>;  CS.teamBriefEl(b, {size: "card"|"full"});  CS.teamBriefText(b)
@@ -13,8 +14,8 @@
   const H = s => esc(s), tn = num;
   const n0 = v => v == null ? "–" : String(Math.round(v));
   const cap = s => { const t = String(s || ""); return t ? t[0].toUpperCase() + t.slice(1) : ""; };
-  // win and bonus odds go in 5% steps: the model is not finer than that
-  const wp5 = p => p == null ? "–" : p < 0.05 ? "<5%" : p > 0.95 ? ">95%" : Math.round(p * 20) * 5 + "%";
+  // win and bonus odds go in 5% steps: the model is not finer than that. Files give 3 or 4 decimals: cut to 3 first, or one chance shows as two
+  const wp5 = v => { const p = v == null ? null : Math.round(v * 1000) / 1000; return p == null ? "–" : p < 0.05 ? "<5%" : p > 0.95 ? ">95%" : Math.round(p * 20) * 5 + "%"; };
   const ord = n => { const t = n % 100; return n + (t > 10 && t < 14 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th"); };
   const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
   const other = a => a === "red" ? "blue" : "red";
@@ -24,8 +25,9 @@
   // a clock time, with the day when it isn't the day the reader is on (the replayed day in replay)
   const clock = (ts, ref) => ts == null ? "–" : new Date(ts * 1000).toDateString() === new Date((ref || Date.now() / 1000) * 1000).toDateString()
     ? new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : fmtDay(ts);
-  // notes and stars are extras: a slow or missing server never holds the brief back (it is redrawn when they arrive)
-  const soon = p => Promise.race([Promise.resolve(p).catch(() => null), new Promise(r => setTimeout(r, 1200, null))]);
+  // notes, stars and the files that aren't kept on the device (the plan from before a match, where robots start) are extras: a slow or
+  // missing server never holds the brief back, it is redrawn when they arrive
+  const SOON = 250, soon = (p, late = null) => Promise.race([Promise.resolve(p).catch(() => null), new Promise(r => setTimeout(r, SOON, late))]);
   const file = p => api(p).catch(() => null);
   /** ["shift2", "shift4", "endgame"] (or s2, s4) -> "shifts 2+4 and endgame" */
   const shifts = ws => {
@@ -46,19 +48,6 @@
 
   // ---------------------------------------------------------------- what we know about one robot
   const covOf = c => !c || !c.n ? { t: "no video", tier: "none", n: 0 } : { t: `video ${c.n}${c.of ? "/" + c.of : ""}`, tier: c.tier || (c.n < 3 ? "grey" : "fact"), n: c.n };
-  /** "Stopped in 3 of 8 tracked matches: Q2 19 s, Q6 23 s" (live/coverage.py stops_text says it the same way). idle = at least one of
-   *  them wasn't a robot standing still to shoot, so it is worth a warning. Older data only counts long stops that cost the score. */
-  function stopsOf(sc, said) {
-    const v = (sc && sc.video) || {}, n = v.stops_of ?? (v.dead && v.dead.n), m = /in (\d+) of (\d+)/.exec(said || "");
-    if (m) return { k: +m[1], n: +m[2], text: said, idle: said.split(":").pop().split(",").some(x => !/while shooting/.test(x)) };
-    if (Array.isArray(v.stops) && n) {
-      const l = v.stops.filter(x => x.s >= 15), parked = x => x.shots >= .4 * x.s;
-      return { k: l.length, n, idle: l.some(x => !parked(x)), text: l.length ? `Stopped in ${l.length} of ${plural(n, "tracked match", "tracked matches")}: ${l.map(x => `${shortKey(x.m)} ${n0(x.s)} s${parked(x) ? " while shooting" : ""}`).join(", ")}` : `Never stopped for 15 s in ${plural(n, "tracked match", "tracked matches")}` };
-    }
-    if (!v.dead || v.dead.v == null || !(n >= 3)) return null;
-    const k = Math.round(v.dead.v * n);
-    return { k, n, idle: k > 0, text: k ? `Stopped for 30 s or more in ${k} of ${n} tracked matches, and the score dropped` : `No long stop that cost the score in ${n} tracked matches` };
-  }
   /** what it does while its hub is off, with how often we saw it: "passes FUEL (about 60 a minute, 6 matches)", "unclear, it varied (6 matches)" */
   const habit = o => { if (!o || !o.text) return ""; const t = o.unclear && /no clear job/.test(o.text) ? "unclear, it varied" : o.text, n = o.n ? plural(o.n, "match", "matches") : "";
     return !n || /\d+ (of|match)/.test(t) ? t : /\)$/.test(t) ? `${t.slice(0, -1)}, ${n})` : `${t} (${n})`; };
@@ -145,6 +134,8 @@
     return { k: "defend", label: "Defend", text, strength: st, target: df.target, field: df.where && df.where.field, basis: df.basis === "measured" ? { t: "measured", tier: "fact" } : { t: "assumption", tier: "guess" }, why, card: true };
   }
 
+  /** the server's own sentences in the words the pages use */
+  const said = t => String(t ?? "").replace(/verified match/g, "tracked match").replace(/no verified video/g, "no tracked match yet").replace(/no verified passing data/g, "no passing seen on video").replace(/hub is inactive/g, "hub is off").replace(/~(\d+) passes\/min on video/g, "about $1 passes a minute on video");
   function theirDLine(pl) {
     const dd = pl.queue && pl.queue.defenders; if (!dd || !dd.text) return null;
     const ns = (dd.teams || []).map(x => x.n_video || 0), lo = Math.min(...ns, 99), hi = Math.max(...ns, 0), why = (dd.teams || []).map(x => `${tn(x.team)}: ${x.label}.`);
@@ -196,12 +187,13 @@
 
   /** a robot's one-word reasons to care, the most useful first */
   function tagsOf(t, us, pl, w, sc) {
-    const out = [], q = (pl && pl.queue) || {}, st = stopsOf(sc, pl && pl.robots && pl.robots[t] && pl.robots[t].stops), dd = ((q.defenders || {}).teams || []).find(x => x.team === t), fl = ((q.fouls || {}).flag || []).includes(t) && (q.fouls.teams || []).find(x => x.team === t);
+    const out = [], q = (pl && pl.queue) || {}, st = robotStops(sc), dd = ((q.defenders || {}).teams || []).find(x => x.team === t), fl = ((q.fouls || {}).flag || []).includes(t) && (q.fouls.teams || []).find(x => x.team === t);
     if (w && w.team === t) out.push({ t: `Top scorer${w.share ? `, ${pct(w.share)}` : ""}`, c: "hot" });
     if (st && st.idle) out.push({ t: `Stopped in ${st.k} of ${st.n}`, c: "warn", tip: st.text });
     if (fl) out.push({ t: `Fouls: ${n0(fl.avg_given)} a match`, c: "warn", tip: `Foul points its alliances gave away per match (the event average is ${n0(q.fouls.event_avg)}). Counted for the whole alliance, not this robot alone.` });
-    if (dd && dd.n_defended && dd.n_defended >= .25 * dd.n_video) out.push({ t: `Defends ${dd.n_defended}/${dd.n_video}`, c: "", tip: cap(dd.label) });
-    else if (!dd && sc && sc.video && sc.video.def_matches && sc.coverage && sc.video.def_matches >= .25 * sc.coverage.n) out.push({ t: `Defends ${sc.video.def_matches}/${sc.coverage.n}`, c: "", tip: "Verified matches in which it played defense." });
+    // the count every other page shows; the plan's own only when there is no scouting data
+    const [dk, dn] = sc && sc.video && sc.video.def_matches != null && sc.coverage && sc.coverage.n ? [sc.video.def_matches, sc.coverage.n] : dd ? [dd.n_defended, dd.n_video] : [0, 0];
+    if (dk && dk >= .25 * dn) out.push({ t: `Defends in ${dk} of ${dn}`, c: "", tip: "Tracked matches in which it played defense." });
     const e = (pl && pl.plan && pl.plan.endgame || []).find(x => x.team === t), top = !us && ((pl && pl.plan && pl.plan.key_factors) || []).find(x => x.kind === "top_scorer" && x.team === t);
     if (e && e.p_any >= .15) out.push({ t: `Climbs ${pct(e.p_any)}`, c: "" });
     if (!out.length && top) out.push({ t: "Top scorer", c: "hot" });
@@ -224,12 +216,15 @@
     // (not the shifts: what to expect there depends on who won auto, and the plan averages over both)
     for (const p of per) { const k = perKey(p.k), g = got(pa, k), t = got(pt, k); if (/^(tr|end)/.test(k) && g != null && t != null) add(Math.max(Math.abs(g - p.ours), Math.abs(t - p.theirs)), `${cap(PER[k] || k)}: ${n0(g)} to ${n0(t)}; the plan said ${n0(p.ours)} to ${n0(p.theirs)}.`); }
     const tops = out.sort((x, y) => y[0] - x[0]).filter(x => x[0] >= 5).slice(0, 3).map(x => x[1]);
-    const wp = pl.prediction && pl.prediction.win_prob, goal = q.lever && q.lever.bonus;
-    if (wp != null && !r.tie && ((r.won && wp < .4) || (!r.won && wp > .6))) tops.unshift(`The plan gave us ${wp5(wp)} and we ${r.won ? "won" : "lost"}.`);
+    const wp = b.odds && b.odds.p, goal = q.lever && q.lever.bonus;
+    if (wp != null && !r.tie && ((r.won && wp < .4) || (!r.won && wp > .6))) tops.unshift(`Our win chance was ${wp5(wp)}, and we ${r.won ? "won" : "lost"}.`);
     if (goal && r.bonus && r.bonus[goal] != null) tops.push(`${BONUS[goal]} RP: ${r.bonus[goal] ? "got it" : "missed it"} (the plan said ${wp5(q.lever.p)}).`);
     for (const x of b.robots) { const s = sc[x.team] && sc[x.team].video && sc[x.team].video.stops, m = (s || []).find(y => shortKey(y.m) === b.short); if (m && !(m.shots >= .4 * m.s)) tops.push(`${x.number} stopped for ${n0(m.s)} s.`); }
     return tops.slice(0, 5);
   }
+
+  /** a match only event.json has so far (schedule.json is made less often: a playoff match that was just announced), as a schedule.json row */
+  CS.matchRow = (e, us) => { const t = s => (e[s] && e[s].teams) || []; return { key: e.key, short: e.short || shortKey(e.key), label: String(e.label || e.short || "").replace("Playoff Match", "Playoff"), comp_level: e.level || "qm", time: e.time || null, played: false, red: t("red"), blue: t("blue"), us: t("red").includes(us) ? "red" : t("blue").includes(us) ? "blue" : null }; };
 
   CS.matchBrief = async (ev, key, o = {}) => {
     let asof = +o.asof || (o.d && o.d.event && o.d.event.asof) || null, d = o.d, miss = null;
@@ -238,8 +233,8 @@
     const row = ((d && d.schedule) || []).find(x => x.key === key) || null, now = o.plan || plansOf(d).find(p => p.key === key) || null;
     const evP = live ? file(`${ev}/event.json`) : null, [scJ, sd, evj] = await Promise.all([now ? null : file(`${ev}/schedule.json`), asof ? file(`${ev}/scout/${asof}.json`) : scoutData(ev), evP]);
     if (!d && !scJ) throw miss;
-    const sm = ((scJ && scJ.matches) || []).find(x => x.key === key) || null, er = ((evj && evj.matches) || []).find(x => x.key === key) || null;
-    const us = (d && d.team) || (scJ && scJ.team) || null, m0 = now || row || sm;
+    const us = (d && d.team) || (scJ && scJ.team) || null, er = ((evj && evj.matches) || []).find(x => x.key === key) || null, sm = ((scJ && scJ.matches) || []).find(x => x.key === key) || (er && er.red && er.red.teams && CS.matchRow(er, us)) || null;
+    const m0 = now || row || sm;
     const b = { v: 1, ev, key, short: (m0 && m0.short) || shortKey(key), label: (m0 && m0.label) || shortKey(key), event: (d && d.event && d.event.name) || "", asof, us, robots: [], lines: [], phase: "none" };
     // replay: who plays whom in the playoffs is news too, until our own schedule or 25 minutes before the match shows it
     if (!m0 || (asof && !now && !row && sm.comp_level !== "qm" && sm.time - 1500 > asof)) { b.missing = asof && m0 ? "This match wasn't on the schedule yet at this replay time." : "This match isn't on the schedule."; return b; }
@@ -251,57 +246,61 @@
     if (b.ours && (now || sm)) b.station = teams[b.alliance].indexOf(us) + 1 || null;
 
     // ---- played? our schedule row at this moment, the full schedule (replay: only well after the match), or the livestream's result screen
-    const S = CS.isStream(er) && er.red && er.red.score != null && er.blue && er.blue.score != null ? { red: er.red.score, blue: er.blue.score, winner: er.winner, stream: true } : null;
-    const res = row ? (row.played && row.result ? row.result : S) : sm && sm.played && sm.result && !(asof && sm.time + 600 > asof) ? sm.result : now ? S : S || null;
     const good = v => v == null || v < 0 ? null : v;
+    const S = er && er.red && good(er.red.score) != null && er.blue && good(er.blue.score) != null ? { red: er.red.score, blue: er.blue.score, winner: er.winner, stream: CS.isStream(er) } : null;
+    const res = row && row.played && row.result ? row.result : (!row || live) && sm && sm.played && sm.result && !(asof && sm.time + 600 > asof) ? sm.result : S;
     if (res) {
       const al = b.alliance || "red", op = other(al), w = res.winner !== undefined ? res.winner : res.tie ? "tie" : res.won ? al : op, tie = w === "tie" || (!w && res.red === res.blue);
       b.result = { red: good(res.red), blue: good(res.blue), ours: good(res[al]), theirs: good(res[op]), winner: tie ? "tie" : w, won: b.ours ? w === al : null, tie, rp: res.rp && typeof res.rp === "object" ? res.rp[al] : res.rp, bonus: res.bonus && res.bonus[al] ? res.bonus[al] : res.bonus || null, stream: !!res.stream };
     }
     b.phase = b.result ? "after" : "before";
-    const pl = b.ours ? (b.result ? await planBefore(ev, key, m0.time, asof) : now) : null;
-    b.plan = pl;
-
-    // ---- start time: The Blue Alliance's running estimate when there is one, and how late that is
-    const say = b.result ? null : (pl && pl.start_est) || (live && er && er.pred) || null, est = say && m0.time && Math.abs(say - m0.time) < 4 * 3600 ? say : null, late = est ? Math.round((est - m0.time) / 60) : 0;      // (hours off = an old estimate)
-    b.start = { time: m0.time || null, est: est || m0.time || null, late: Math.abs(late) >= 3 ? late : 0, text: m0.time ? clock(est || m0.time, ref) : "time not set" };
-    b.start.note = b.start.late ? `running ${Math.abs(late)} min ${late > 0 ? "late" : "early"}` : "";
-    b.as_of = (!b.result && pl && pl.as_of) || (d && d.event ? { ts: d.event.now, quals_played: d.event.quals_played } : null);
-
+    const extras = Promise.all([!b.ours ? null : b.result ? planBefore(ev, key, m0.time, asof) : now, b.ours && (live || b.result) ? file(`${ev}/mp/${key}.json`) : null]), got = await soon(extras, "late");
     const R = Object.fromEntries(((d && d.ratings) || []).map(r => [r.team, r])), SC = (sd && (sd.by || Object.fromEntries((sd.teams || []).map(t => [t.team, t])))) || {};
-    // ---- one win chance and the simulator's scores
-    const pr = (pl && pl.prediction) || {}, q = (pl && pl.queue) || {}, al = b.alliance, op = al && other(al);
-    if (b.ours) {
-      const p = pr.win_prob ?? (row && !b.result ? row.win_prob : null) ?? null, epa = q.win_prob_epa ?? pr.win_prob_epa ?? null;
-      b.odds = p == null ? null : { p, text: wp5(p), epa, epa_text: epa == null ? null : wp5(epa), disagree: !!(q.models_disagree || pr.models_disagree) };
-      b.score = pr.score && pr.score[al] ? { ours: pr.score[al], theirs: pr.score[op] } : null;
-      b.goal = q.mode === "goal" && q.lever ? { bonus: q.lever.bonus, p: q.lever.p, text: q.lever.text, expected: q.lever.expected, needed: q.lever.needed, lo: q.lever.lo, hi: q.lever.hi, unit: q.lever.unit || "FUEL", likely: p >= .5 } : null;
-    } else if (!b.result && live && sm && sm.pred && sm.pred.p_red != null) {
-      b.odds = { p: sm.pred.p_red, text: wp5(sm.pred.p_red), epa: null, epa_text: null };
-      b.pred = sm.pred.score || null;
-    }
+    function fill(pl, mp) {
+      b.plan = pl; b.lines = []; b.lessons = [];
 
-    // ---- six robots, the other side first, strongest first
-    const mp = b.ours && (live || b.result) ? await file(`${ev}/mp/${key}.json`) : null;
-    const w = pl && threat(pl, op), rate = t => (R[t] && R[t].blend && R[t].blend.total) ?? (SC[t] && SC[t].rating && SC[t].rating.blend) ?? null;
-    const side = (s, who) => (teams[s] || []).map((t, i) => {
-      const r = R[t] || {}, sc = SC[t] || null, bl = r.blend || (sc && sc.rating && { total: sc.rating.blend, sd: sc.rating.sd, auto: sc.rating.auto, teleop: sc.rating.teleop }) || {}, x = (pl && pl.robots && pl.robots[t]) || {};
-      const tags = tagsOf(t, t === us, pl, w, sc);
-      return { team: t, number: tn(t), nickname: r.nickname || (sc && sc.nickname) || "", side: who, alliance: s, station: now || sm ? i + 1 : null, us: t === us, rank: r.rank ?? null, record: r.record || "",
-        rating: bl.total ?? null, sd: bl.sd ?? null, auto: bl.auto ?? null, teleop: bl.teleop ?? null, fuel: x.fuel ?? null, fuel_sd: x.fuel_sd ?? null, hub_off: x.hub_off || null, tags, tag: tags[0] || null, coverage: r.coverage || (sc && sc.coverage) || null, note: null, star: false, dnp: false };
-    }).sort((x, y) => (rate(y.team) ?? -1) - (rate(x.team) ?? -1));
-    b.robots = b.ours ? [...side(op, "them"), ...side(al, "us")] : [...side("red", "red"), ...side("blue", "blue")];
+      // ---- start time: The Blue Alliance's running estimate when there is one, and how late that is
+      const say = b.result ? null : (pl && pl.start_est) || (live && er && er.pred) || null, est = say && m0.time && Math.abs(say - m0.time) < 4 * 3600 ? say : null, late = est ? Math.round((est - m0.time) / 60) : 0;      // (hours off = an old estimate)
+      b.start = { time: m0.time || null, est: est || m0.time || null, late: Math.abs(late) >= 3 ? late : 0, text: m0.time ? clock(est || m0.time, ref) : "time not set" };
+      b.start.note = b.start.late ? `running ${Math.abs(late)} min ${late > 0 ? "late" : "early"}` : "";
+      b.as_of = (!b.result && pl && pl.as_of) || (d && d.event ? { ts: d.event.now, quals_played: d.event.quals_played } : null);
 
-    if (pl) {
-      b.starts = startsOf(pl, mp, teams[al], asof);
-      b.lines = [watchLine(pl, op, R), autoLine(pl, b.starts), defendLine(pl, op, R), theirDLine(pl), rpLine(pl, b.goal), foulLine(pl, us)].filter(Boolean);
-      b.swing = swingOf(pl, b.goal);
-    } else if (!b.ours) {
-      const best = s => b.robots.find(x => x.side === s && x.rating != null), sum = s => b.robots.filter(x => x.side === s && x.rating != null).reduce((a, x) => a + x.rating, 0);
-      if (best("red") && best("blue")) b.lines.push({ k: "watch", label: "Best robots", text: ["red", "blue"].map(s => `${cap(s)}: ${best(s).number}, ${n0(best(s).rating)} points a match.`).join(" "), basis: { t: "our rating", tier: "model" }, why: [], card: true },
-        { k: "sum", label: "On paper", text: `Our ratings add up to ${n0(sum("red"))} for red and ${n0(sum("blue"))} for blue.`, basis: { t: "a sum, not a simulation", tier: "guess" }, why: [], card: true });
+      // ---- one win chance and the simulator's scores
+      const pr = (pl && pl.prediction) || {}, q = (pl && pl.queue) || {}, al = b.alliance, op = al && other(al);
+      if (b.ours) {
+        const p = (b.result && row ? row.win_prob : null) ?? pr.win_prob ?? (row ? row.win_prob : null) ?? null,      // played: the dashboard's number for that match, so both pages say the same
+          epa = q.win_prob_epa ?? pr.win_prob_epa ?? null;
+        b.odds = p == null ? null : { p, text: wp5(p), epa, epa_text: epa == null ? null : wp5(epa), disagree: !!(q.models_disagree || pr.models_disagree) };
+        b.score = pr.score && pr.score[al] ? { ours: pr.score[al], theirs: pr.score[op] } : null;
+        b.goal = q.mode === "goal" && q.lever ? { bonus: q.lever.bonus, p: q.lever.p, text: q.lever.text, expected: q.lever.expected, needed: q.lever.needed, lo: q.lever.lo, hi: q.lever.hi, unit: q.lever.unit || "FUEL", likely: p >= .5 } : null;
+      } else if (!b.result && live && sm && sm.pred && sm.pred.p_red != null) {
+        b.odds = { p: sm.pred.p_red, text: wp5(sm.pred.p_red), epa: null, epa_text: null };
+        b.pred = sm.pred.score || null;
+      }
+
+      // ---- six robots, the other side first, strongest first
+      const w = pl && threat(pl, op), rate = t => (R[t] && R[t].blend && R[t].blend.total) ?? (SC[t] && SC[t].rating && SC[t].rating.blend) ?? null;
+      const side = (s, who) => (teams[s] || []).map((t, i) => {
+        const r = R[t] || {}, sc = SC[t] || null, bl = r.blend || (sc && sc.rating && { total: sc.rating.blend, sd: sc.rating.sd, auto: sc.rating.auto, teleop: sc.rating.teleop }) || {}, x = (pl && pl.robots && pl.robots[t]) || {};
+        const tags = tagsOf(t, t === us, pl, w, sc);
+        return { team: t, number: tn(t), nickname: r.nickname || (sc && sc.nickname) || "", side: who, alliance: s, station: now || sm ? i + 1 : null, us: t === us, rank: r.rank ?? null, record: r.record || "",
+          rating: bl.total ?? null, sd: bl.sd ?? null, auto: bl.auto ?? null, teleop: bl.teleop ?? null, fuel: x.fuel ?? null, fuel_sd: x.fuel_sd ?? null, hub_off: x.hub_off || null, tags, tag: tags[0] || null, coverage: r.coverage || (sc && sc.coverage) || null, note: null, star: false, dnp: false };
+      }).sort((x, y) => (rate(y.team) ?? -1) - (rate(x.team) ?? -1));
+      b.robots = b.ours ? [...side(op, "them"), ...side(al, "us")] : [...side("red", "red"), ...side("blue", "blue")];
+
+      if (pl) {
+        b.starts = startsOf(pl, mp, teams[al], asof);
+        b.lines = [watchLine(pl, op, R), autoLine(pl, b.starts), defendLine(pl, op, R), theirDLine(pl), rpLine(pl, b.goal), foulLine(pl, us)].filter(Boolean).map(l => ({ ...l, text: said(l.text), why: (l.why || []).map(said) }));
+        b.swing = swingOf(pl, b.goal);
+      } else if (!b.ours) {
+        const best = s => b.robots.find(x => x.side === s && x.rating != null), sum = s => b.robots.filter(x => x.side === s && x.rating != null).reduce((a, x) => a + x.rating, 0);
+        if (best("red") && best("blue")) b.lines.push({ k: "watch", label: "Best robots", text: ["red", "blue"].map(s => `${cap(s)}: ${best(s).number}, ${n0(best(s).rating)} points a match.`).join(" "), basis: { t: "our rating", tier: "model" }, why: [], card: true },
+          { k: "sum", label: "On paper", text: `Our ratings add up to ${n0(sum("red"))} for red and ${n0(sum("blue"))} for blue.`, basis: { t: "a sum, not a simulation", tier: "guess" }, why: [], card: true });
+      }
+      if (b.result && b.ours) b.lessons = lessons(b, pl, mp, d, SC);
     }
-    if (b.result && b.ours) b.lessons = lessons(b, pl, mp, d, SC);
+    if (got !== "late") fill(...(got || [null, null]));
+    else { fill(b.result ? null : now, null); b.late = extras.then(async x => { fill(...x); await people(b, true); b.late = null; return b; }); }
     return people(b);
   };
 
@@ -438,7 +437,7 @@
     const id = `${b.key}:${x.k}`, body = `<span class="br-lab">${H(x.label)}</span><span class="br-tx">${H(x.text)}</span>`;
     if (print || !(x.why || []).length) return `<div class="br-l${x.strength ? " s-" + x.strength : ""}"><div class="s">${body}<span class="br-meta">${basisHtml(x.basis)}</span></div></div>`;
     return `<details class="br-l${x.strength ? " s-" + x.strength : ""}" data-id="${H(id)}" data-k="${x.k}"${OPEN.has(id) ? " open" : ""}><summary>${body}<span class="br-meta">${basisHtml(x.basis)} <span class="br-more">Why ${CS.icon("chevR")}</span></span></summary>
-      <ul class="br-why">${x.why.map(t => `<li>${H(cap(t))}</li>`).join("")}${x.target || x.team ? `<li><a href="#/${b.ev}/${x.target ? "defense" : "t"}/${H(x.target || x.team)}">${x.target ? `How to defend ${tn(x.target)}` : `All about ${tn(x.team)}`}</a></li>` : ""}</ul></details>`;
+      <ul class="br-why">${x.why.map(t => `<li>${H(cap(t))}</li>`).join("")}${x.target || x.team ? `<li><a href="#/${b.ev}/${x.target ? "selection/defense" : "t"}/${H(x.target || x.team)}">${x.target ? `How to defend ${tn(x.target)}` : `All about ${tn(x.team)}`}</a></li>` : ""}</ul></details>`;
   }
   const starHtml = r => r.star ? `<span class="br-star" title="Starred by our team">${CS.icon("starOn")}<span class="vh">starred</span></span>` : "";
   const dnpHtml = r => r.dnp ? `<span class="br-tag dnp">${CS.icon("ban")}Do not pick</span>` : "";
@@ -500,14 +499,15 @@
   function alive(b, paint) {
     const on = e => { if (!e.detail || !e.detail.ev || e.detail.ev === b.ev) people(b, true).then(paint); }, evs = ["cs:notes", "cs:picklist"];
     evs.forEach(x => document.addEventListener(x, on)); cleanup.push(() => evs.forEach(x => document.removeEventListener(x, on)));
+    if (b.late) b.late.then(paint, () => { });
   }
   const why = async (b, box) => {          // the defending advice describes the whole event, so it is fetched on demand and never in replay
     const x = b.lines.find(y => y.k === "defend"), ul = box.querySelector(".br-why"); if (!x || b.asof || ul.dataset.more) return;
     ul.dataset.more = "1"; const s = await file(`${b.ev}/spec/${x.target}.json`);
-    adviceOf(s).forEach(t => { const li = document.createElement("li"); li.textContent = t; ul.insertBefore(li, ul.lastElementChild); });
+    CS.say.meetIt(s).forEach(t => { const li = document.createElement("li"); li.textContent = t; ul.insertBefore(li, ul.lastElementChild); });
   };
-  // the spec sheet's sentences that say where or when to meet it; its top route is often under half of the crossings, so "most often"
-  const adviceOf = s => ((s && s.defense && s.defense.advice) || []).filter(t => /^(Returns to|Starts most)/.test(t)).slice(0, 2).map(t => t.replace("mostly via", "most often through").replace(" - a place to meet it", ""));
+  // the spec sheet's sentences that say where or when to meet it
+  CS.say.meetIt = s => ((s && s.defense && s.defense.advice) || []).filter(t => /^(Returns to|Starts most)/.test(t)).slice(0, 2).map(adviceText);
 
   CS.matchBriefEl = (b, o = {}) => {
     css();
@@ -556,10 +556,10 @@
     const st = standings(teams, s); b.strong = st.strong; b.weak = st.weak;
 
     // ---- facts: defends, stops, climbs only when it matters here, trend only when it isn't flat
-    b.watch = adviceOf(sp);
+    b.watch = CS.say.meetIt(sp);
     const n = (s.coverage && s.coverage.n) || 0;
     b.defends = n && v.def_matches != null ? (v.def_matches ? `Played defense in ${v.def_matches} of ${n} tracked matches${v.def_secs ? `, ${n0(v.def_secs)} s in all` : ""}` : `Never seen defending in ${plural(n, "tracked match", "tracked matches")}`) : "";
-    const sp1 = stopsOf(s); b.stops = sp1 ? sp1.text : "";
+    const sp1 = robotStops(s); b.stops = sp1 ? sp1.text : "";
     const cl = s.climb, matters = sd && sd.event_stats && sd.event_stats.climb_matters;
     b.climb = cl && cl.n && (cl.rate > 0 || matters) ? (cl.rate > 0 ? `Climbed in ${Math.round(cl.rate * cl.n)} of ${plural(cl.n, "qual")}${cl.levels ? ` (${Object.entries(cl.levels).filter(([l, c]) => +l > 0 && c).map(([l, c]) => `level ${l} ${c === 1 ? "once" : c + " times"}`).join(", ")})` : ""}` : `Hasn't climbed in ${plural(cl.n, "qual")}`) : "";
     const tr = s.trend && s.trend.tba;
@@ -673,7 +673,7 @@
     const hash = `#/${ev}/brief${key ? "/" + key + tail : back}`, name = key ? `${b.short} brief` : "Event brief";
     crumbs([[(d.event && d.event.name) || ev, `#/${ev}`], [name]]);
     const root = document.createElement("div"); root.className = "br-page"; root.innerHTML = `<h1 class="vh">${H(name)}</h1><div class="br-top"><nav class="br-tabs" aria-label="Briefs"><a href="#/${ev}/brief${back}"${key ? "" : ' aria-current="page"'}>Event</a>${up.map(p => `<a class="${p.alliance}" href="#/${ev}/brief/${H(p.key)}${tail}"${p.key === key ? ' aria-current="page"' : ""}>${H(p.short)}</a>`).join("")}${key && !up.some(p => p.key === key) ? `<a href="${H(hash)}" aria-current="page">${H(b.short)}</a>` : ""}</nav>
-      <div class="br-acts"><button type="button" data-a="print">${CS.icon("specs")}Print</button><button type="button" data-a="copy">${CS.icon("copy")}Copy</button><button type="button" data-a="share">${CS.icon("external")}Share</button></div></div>
+      <div class="br-acts"><button type="button" data-a="print">${CS.icon("print")}Print</button><button type="button" data-a="copy">${CS.icon("copy")}Copy</button><button type="button" data-a="share">${CS.icon("share")}Share</button></div></div>
       ${ts ? `<div class="br-rp"><span><b>Replay:</b> what we knew at ${H(fmtDay(+ts))}.</span><a href="#/${ev}/brief${key ? "/" + key : ""}" data-now>Show the latest</a></div>` : ""}`;
     let full, sheet;
     const draw = () => { const x = key ? ["full", "print"].map(size => CS.matchBriefEl(b, { size })) : ["full", "print"].map(size => eventEl(b, size)); if (full) { full.replaceWith(x[0]); sheet.replaceWith(x[1]); } else root.append(...x); [full, sheet] = x; };

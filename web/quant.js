@@ -5,18 +5,61 @@
 // ------------------------------------------------------------------ small helpers
 const val = x => (x && typeof x === "object" && "v" in x) ? x.v : x;                 // metric: number | {v,n,conf}
 const mn = x => (x && typeof x === "object") ? x.n : null;
-const mc = x => (x && typeof x === "object") ? x.conf : null;
 const has = v => v != null && !Number.isNaN(v);
 const C_MADE = "#4ade80", C_MISS = "#fb7185", C_PASS = "#facc15";
 const PERIODS = ["auto", "transition", "shift1", "shift2", "shift3", "shift4", "endgame"];
-const PLABEL = { auto: "Auto", transition: "Trans.", shift1: "Shift 1", shift2: "Shift 2", shift3: "Shift 3", shift4: "Shift 4", endgame: "End game" };
+const PLABEL = { auto: "Auto", transition: "Trans.", shift1: "Shift 1", shift2: "Shift 2", shift3: "Shift 3", shift4: "Shift 4", endgame: "Endgame" };
 const HUBS = { red: [11.915, 4.035], blue: [4.626, 4.035] };
 const fmtV = (v, f) => !has(v) ? "–" : f === "p" ? Math.round(v * 100) + "%" : f === "0" ? String(Math.round(v)) : f === "2" ? Number(v).toFixed(2) : Number(v).toFixed(1);
 
 function lsGet(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
 function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } }
 
-const getTeam = (ev, tk) => api(`${ev}/t/${tk}.json`);          // api() shares the request between the parts of a page; every page gets the newest file
+/** one team's file; its FUEL counts say the same as the match page. api() shares the request between the parts of a page */
+const getTeam = (ev, tk) => api(`${ev}/t/${tk}.json`).then(creditedOnly);
+/** scoring and auto counts of each match := only the shots we are sure this robot took (scoring.credited, or the shot map in older
+ *  files). The tracker also counts shots from moments when it could have been another robot: `unsure` says how many of those went in.
+ *  Where they were most of its shots, its cycle and fire rate may be another robot's too, so those are left out */
+function creditedOnly(t) {
+  const map = Array.isArray(t.shots_map) ? {} : null; if (map) for (const s of t.shots_map) (map[s.m] = map[s.m] || []).push(s);
+  for (const m of t.matches || []) {
+    const s = m.analytics && m.analytics.scoring, au = m.analytics && m.analytics.auto; if (!s || s.made == null || m.verified === false) continue;
+    let c = s.credited;
+    if (!c && map) {
+      c = { made: 0, missed: 0, attempts: 0, passes: 0, by_period: {} };
+      for (const x of map[m.short] || []) {
+        if (x.o === "pass") { c.passes++; continue; }
+        c.attempts++; c[x.o === "made" ? "made" : "missed"]++;
+        if (x.p) { const b = c.by_period[x.p] = c.by_period[x.p] || { a: 0, m: 0 }; b.a++; if (x.o === "made") b.m++; }
+      }
+      c.accuracy = c.attempts >= 3 ? c.made / c.attempts : null;
+    }
+    if (!c) continue;
+    const { made, attempts } = s, b = (c.by_period || {}).auto;
+    Object.assign(s, { made: c.made, missed: c.missed, attempts: c.attempts, passes: c.passes, accuracy: c.accuracy, by_period: c.by_period || {}, unsure: Math.max(0, made - c.made) });
+    if (au && (b || au.made != null)) { au.made = b ? b.m : 0; au.shots = b ? b.a : 0; }
+    if (c.attempts < .5 * attempts) for (const k of ["cycle_s", "fire_rate", "volley_size", "volley_max", "volleys"]) s[k] = null;
+  }
+  return t;
+}
+/** how often a robot stood still for 15 s or more (scout.json video.stops): in k of n matches; list [{m, s, t0, still = it was shooting}], the longest stop of each match;
+ *  idle = the seconds it wasn't shooting, in kIdle matches. null = nobody knows (no video, or data from before stops were listed), which
+ *  is not "never". live/coverage.py stops_text says it the same way */
+function robotStops(sc) {
+  const v = (sc && sc.video) || {}, n = v.stops_of; if (!n || !Array.isArray(v.stops)) return null;
+  const list = v.stops.filter(x => x.s >= 15).map(x => ({ m: shortKey(x.m), s: x.s, t0: x.t0, still: x.shots >= .4 * x.s })), off = list.filter(x => !x.still), ms = l => new Set(l.map(x => x.m)).size, k = ms(list), of = `${n} tracked ${n === 1 ? "match" : "matches"}`;
+  return { k, n, list, kIdle: ms(off), idle: off.reduce((a, x) => a + x.s, 0), text: k ? `Stopped in ${k} of ${of}: ${list.map(x => `${x.m} ${Math.round(x.s)} s${x.still ? " while shooting" : ""}`).join(", ")}` : `Never stopped for 15 s in ${of}` };
+}
+/** a sentence on how to defend a team (live/scouting.py _advice) in today's words: sites built before say it in an older way */
+const HOW_SAID = { Pin: "Pin (holding it in place)", Contact: "Contact (pushing)", Shadow: "Shadow (following it closely)", "Zone-denial": "Zone-denial (blocking its shooting spot)" };
+const adviceText = t => { const times = n => +n === 1 ? "once" : `${n} times`; return String(t)
+  .replace(/per active-hub minute \((\d+) s of free active time tracked\)/, "a minute while its hub is on ($1 s on video)").replace(/\b1 points\b/, "1 point")
+  .replace(/ via the /, " through the ").replace(/\((\d+)\/(\d+) own-side crossings\) - a place/, "($1 of $2 times): a place").replace(/\((\d+)% moving, n=(\d+)\)/, "($1% of $2 were on the move)")
+  .replace(/^([A-Z][a-z-]+) cut it to (\d+)% of baseline \((\d+) episodes?, (\d+) clear, ([a-z ]+)\)/, (_, m, p, n, k, s) => `${HOW_SAID[m] || m} cut its scoring to ${p}% of usual (${times(n)}${+k && +n > 1 ? `, ${k} of them clearly` : ""}; ${s === "significant" ? "more than chance" : s === "suggestive" ? "a hint, no proof" : "could be chance"})`)
+  .replace(/^([A-Z][a-z-]+) did not slow it \((\d+)% of baseline, (\d+) episodes?\)/, (_, m, p, n) => `${HOW_SAID[m] || m} did not slow it (${p}% of its usual scoring, ${times(n)})`)
+  .replace(/% of baseline, n=(\d+)\)/, (_, n) => `% of its usual scoring, ${times(n)})`)
+  .replace("tracked matches - no evidence either way", "tracked matches, so nothing shows yet how to stop it").replace("All defense it faced came during its inactive shift - no points", "All the defense it faced came while its own hub was off, so no points")
+  .replace("No defense style clearly reduced its scoring yet (small samples)", "No way of defending it has clearly cut its scoring yet (too few tries to say)"); };
 
 function spark(vals, opts = {}) {
   const w = opts.w || 110, h = opts.h || 26, ok = vals.filter(has);
@@ -26,10 +69,6 @@ function spark(vals, opts = {}) {
   const last = pts[pts.length - 1];
   return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline fill="none" stroke="${opts.color || "currentColor"}" stroke-width="1.6" points="${pts.map(p => p.map(x => x.toFixed(1)).join(",")).join(" ")}"/>
     <circle cx="${last[0]}" cy="${last[1]}" r="2.4" fill="${opts.color || "currentColor"}"/></svg>`;
-}
-function bars(rows, opts = {}) {      // rows: [[label, value, max, text, color]]
-  return `<div class="bars">${rows.map(([l, v, mx, t, col]) => `<div class="barrow"><span class="bl">${l}</span>
-    <span class="bt"><i style="width:${mx ? Math.max(0, Math.min(100, 100 * v / mx)) : 0}%;background:${col || "var(--ink-3)"}"></i></span><span class="bv">${t ?? fmtV(v)}</span></div>`).join("")}</div>`;
 }
 function periodBars(byp) {            // {period:{a,m}} -> FUEL shot per match, the part that went in on top
   const mx = Math.max(1, ...PERIODS.map(p => (byp[p] || {}).a || 0)), f = mx < 10 ? "" : "0";        // a small average would round to "0 of 0"
@@ -162,20 +201,20 @@ function hubPhaseSummary(hub) {
     if (has(g.shots_pm)) bits.push(`${per(g.shots_pm, "shot")}${has(g.made_pm) && g.shots_pm > 0 ? ` (${rate_(g.made_pm)} made)` : ""}`, per(g.passes_pm, "pass", "passes"), per(g.intakes_pm, "pick-up"));
     else bits.push(`<span class="muted">no shot data</span>`);
     if (has(g.defending_frac)) bits.push(`${pct(g.defending_frac)} defending`);
-    if ([g.own, g.neutral, g.opp].some(has)) bits.push(`own ${pct(g.own)} / mid ${pct(g.neutral)} / opp ${pct(g.opp)}`);
+    if ([g.own, g.neutral, g.opp].some(has)) bits.push(`${pct(g.own)} of the time in its own end, ${pct(g.neutral)} in midfield, ${pct(g.opp)} at the other end`);
     const thin = n < HUB_THIN;
-    const html = bits.map(b => `<span>${b}</span>`).join(", ") + ` <span class="hp-n">(n=${n}${has(g.obs) ? `, about ${Math.round(g.obs)} s a match seen` : ""})</span>${thin ? ' <span class="pill thin" title="fewer than 3 matches observed in this state: anecdotal">thin data</span>' : ""}`;
+    const html = bits.map(b => `<span>${b}</span>`).join(", ") + ` <span class="hp-n">(${n} ${n === 1 ? "match" : "matches"}${has(g.obs) ? `, about ${Math.round(g.obs)} s seen in each` : ""})</span>${thin ? ' <span class="pill thin" title="Seen in fewer than 3 matches: a hint, not a fact">thin data</span>' : ""}`;
     return { label, html, n, thin };
   };
   return { on: one(hub.on), off: one(hub.off) };
 }
-/** the two-line "When hub is active: … / When hub is inactive: …" block; "" when there is no hub data */
+/** the two-line "Hub on: … / Hub off: …" block; "" when there is no hub data */
 function hubPhaseBlock(hub) {
   const HP = hubPhaseSummary(hub); if (!HP) return "";
-  return `<div class="hubph">${[["on", "When hub is active"], ["off", "When hub is inactive"]].map(([k, t]) => `<div class="hp-row ${k}${HP[k].thin ? " thin" : ""}"><div class="hp-h"><span class="hp-k">${t}:</span> <b>${esc(HP[k].label)}</b></div><div class="hp-d">${HP[k].html}</div></div>`).join("")}</div>`;
+  return `<div class="hubph">${[["on", "Hub on"], ["off", "Hub off"]].map(([k, t]) => `<div class="hp-row ${k}${HP[k].thin ? " thin" : ""}"><div class="hp-h"><span class="hp-k">${t}:</span> <b>${esc(HP[k].label)}</b></div><div class="hp-d">${HP[k].html}</div></div>`).join("")}</div>`;
 }
-const hubHelp = () => `<span class="hl"><b>Teleop shifts split by whether our own hub is active.</b> FUEL scored into an inactive hub does not count, so strong teams switch jobs then: collect, pass/feed, or defend.</span>`
-  + `<span class="hl">Rates are per minute of video actually seen in that state, averaged over n verified matches. Grey = fewer than ${HUB_THIN} matches: anecdotal.</span>`
+const hubHelp = () => `<span class="hl"><b>Its shifts, split by whether its own hub is switched on.</b> FUEL scored into a hub that is off does not count, so strong teams switch jobs then: collect, pass, or defend.</span>`
+  + `<span class="hl">Rates are per minute of video actually seen in that state, averaged over the matches where we were sure which robot it was. Grey = fewer than ${HUB_THIN} matches: a hint, not a fact.</span>`
   + `<span class="hl">Labels: Scoring ≥ ${HUB_T.shots_pm} shots/min at our hub · Defending ≥ ${pct(HUB_T.defending_frac)} of the time · Passing ≥ ${HUB_T.passes_pm} passes, feeds or clears/min · Collecting ≥ ${HUB_T.intakes_pm} intakes/min or ≥ ${pct(HUB_T.neutral)} of the time in the neutral zone. When two apply, the stronger comes first. Otherwise the zone it waits in, or "Mostly idle".</span>`;
 
 // ------------------------------------------------------------------ one team
@@ -211,7 +250,7 @@ const TP_CSS = `
 @media (min-width: 1100px) { .tp-side { position: sticky; } }
 @media (max-width: 1099px) { .tp-cols { display: contents; } }
 @media (max-width: 760px) { .tp { gap: var(--sp-2); } .tp-nav { margin: -8px 0 -4px; } }
-@media (pointer: coarse) { .tp-nav a, .tp-stops a, .tp-ctl select, .tp .chips > .chip { min-height: 44px; } }
+@media (pointer: coarse) { .tp-nav a, .tp-stops a, .tp-ctl select, .tp .chips > .chip { min-height: 44px; } .tp td a:not([class]) { position: relative; } .tp td a:not([class])::after { content: ""; position: absolute; inset: -14px -8px; } }
 .tp-print > h2 { margin: 12px 0 4px; font-size: 16px; } .tp-print .br { max-width: none; } .tp-print :is(td, th) { padding-block: 3px; } .tp-print :is(td, th):last-child { display: none; }
 .tp-print .tn-l0 { display: block; columns: 3; column-gap: 24px; } .tp-print .tn-r { display: block; } .tp-print .tn-g h3 { margin-top: 8px; break-after: avoid; } .tp-print .tn-g:first-child h3 { margin-top: 0; } .tp-print .tn { min-height: 0; padding-block: 3px 4px; break-inside: avoid; }
 `;
@@ -332,21 +371,38 @@ function pathsAnim(el, getPaths, getSel) {
   return redo;
 }
 
+/** the matches its FUEL a match is worked out from: the video caught nearly all of the alliance's FUEL (scout.json made_pm.per_match);
+ *  none of those: the ones where it caught any */
+function countedOn(C) {
+  const M = C.V.made_pm || {}, g = Object.fromEntries((M.per_match || []).map(x => [shortKey(x.m), x.gate])), all = C.ok.filter(m => m.analytics.scoring && has(m.analytics.scoring.made)); if (M.lower_bound) return all;       // "at least": every match counts
+  const seen = all.filter(m => C.missed(m.match) !== "all"), good = seen.filter(m => { const x = g[m.short || shortKey(m.match)]; return x ? x === "ok" || x === "over" : !C.missed(m.match); });
+  return good.length ? good : seen;
+}
+/** why its FUEL a match isn't the average of the bars, and how much FUEL in those matches is in nobody's number */
+function pulledTxt(C) {
+  const m = C.V.made_pm || {}, un = C.ok.map(x => ({ m: x.short || shortKey(x.match), n: x.analytics.scoring.unsure || 0, made: x.analytics.scoring.made || 0 })).filter(x => x.n >= 10 && x.n >= .1 * (x.n + x.made)), out = [];
+  if (m.n && has(m.raw) && Math.abs(m.v - m.raw) >= Math.max(2, .1 * m.raw)) out.push(`Its number is ${fmtV(m.v, "0")} a match and not ${fmtV(m.raw, "0")}, the plain average of the ${many(m.n, "match", "matches")} that count: with so few we lean toward this event's average.`);
+  if (un.length) out.push(`Not counted, because it may have been another robot: ${un.map(x => `${x.n} FUEL in ${esc(x.m)}`).join(", ")}.`);
+  return out.map(t => `<p class="tp-none small" style="margin-top:6px">${t}</p>`).join("");
+}
+
 // ---- the pieces. Each draws into el (already on the page and visible); returns nothing
 const tbNone = (el, t) => { el.innerHTML = `<p class="tp-none">${t}</p>`; };
 const noVideo = C => C.cov.n ? "Not enough video of this yet." : "No match on video yet where we could tell which robot it was.";
 const TB = {
   fuel(el, C) { const h = perMatchBars(C, a => a.scoring.made, "0", "FUEL made", true); if (!h) return tbNone(el, noVideo(C)); const l = C.ok[C.ok.length - 1];
-    el.innerHTML = `<h3>FUEL made, match by match ${CS.help(`Counted from video, only in the ${many(C.ok.length, "match", "matches")} where we were sure which robot it was. Shots nobody could be credited with are missing, so a bar can be too low.`, "About the bars")}<span class="muted" style="font-weight:400">last on video: ${esc(l.short)}</span></h3>${h}`; },
-  periods(el, C) { const b = C.ag && C.ag.scoring && C.ag.scoring.by_period; if (!b) return tbNone(el, noVideo(C));
-    el.innerHTML = `<h3>When it scores ${CS.help("FUEL per match in each part of the match: how much went in, of how much it shot. The hub is switched off in some shifts, so gaps there are normal.", "About the parts of the match")}</h3>${periodBars(b)}`; },
+    el.innerHTML = `<h3>FUEL made, match by match ${CS.help(`Counted from video, only in the ${many(C.ok.length, "match", "matches")} where we were sure which robot it was, and only the shots we are sure it took.`, "About the bars")}<span class="muted" style="font-weight:400">last on video: ${esc(l.short)}</span></h3>${h}${pulledTxt(C)}`; },
+  // the same matches as its FUEL a match, so the parts add up to that number's plain average
+  periods(el, C) { const ms = countedOn(C), b = {}; if (!ms.length) return tbNone(el, noVideo(C));
+    ms.forEach(m => Object.entries(m.analytics.scoring.by_period || {}).forEach(([p, x]) => { const y = b[p] = b[p] || { a: 0, m: 0 }; y.a += x.a / ms.length; y.m += x.m / ms.length; }));
+    el.innerHTML = `<h3>When it scores ${CS.help("FUEL per match in each part of the match: how much went in, of how much it shot. The hub is switched off in some shifts, so gaps there are normal.", "About the parts of the match")}</h3>${periodBars(b)}<p class="tp-none small" style="margin-top:6px">Average of ${many(ms.length, "match", "matches")}: ${ms.map(m => esc(m.short || shortKey(m.match))).join(", ")}.</p>`; },
   hub(el, C) { const h = C.ag ? hubPhaseBlock(C.ag.hub) : ""; if (!h) return tbNone(el, noVideo(C)); el.innerHTML = `<h3>What it does while its hub is on, and off ${CS.help(hubHelp(), "About hub on and off")}</h3>${h}`; },
   shots(el, C) {
     if (!C.shots.length) return tbNone(el, noVideo(C));
     el.innerHTML = `<h3>Where it shoots from ${CS.help(`<span class="hl">Every shot we saw, from its own end: own wall on the left, its hub ringed. Brighter = more shots from there.</span><span class="hl"><b>Passes and clears</b> are FUEL sent anywhere but its hub.</span>`, "How to read the shot map")}</h3>
       <div class="tp-ctl"><div class="chips" role="group" aria-label="Which shots" data-c="s"></div><div class="chips" role="group" aria-label="Part of the match" data-c="p"></div></div><div data-c="f"></div><div class="tp-leg">${shotLegend()}<span data-c="n"></span></div>`;
     const $ = k => el.querySelector(`[data-c="${k}"]`); let pf = "all", show = "hub";
-    const F = liveCanvas($("f"), f => { const n = drawShotChart(f, C.shots, "both", pf, show); $("n").textContent = `${n} ${show === "out" ? "passes and clears" : n === 1 ? "shot" : "shots"}`; });
+    const F = liveCanvas($("f"), f => { const n = drawShotChart(f, C.shots, "both", pf, show); $("n").textContent = `${n} ${show === "out" ? "passes and clears" : n === 1 ? "shot" : "shots"} in ${many(new Set(C.shots.map(s => s.m)).size, "match", "matches")}`; });
     const chips = () => { const c = shotCounts(C.shots, pf); chipRow($("s"), [["hub", "Hub shots"], ["out", "Passes and clears"]].map(([k, l]) => [k, `${l} <span class="chipn">${c[k]}</span>`]), show, k => { show = k; F.redraw(); }); };
     chipRow($("p"), [["all", "Whole match"], ["auto", "Auto"], ["tele", "Teleop"]], pf, k => { pf = k; chips(); F.redraw(); }); chips();
   },
@@ -388,15 +444,14 @@ const TB = {
   },
   defend(el, C) {
     const df = (C.SP && C.SP.defense) || {}, r = df.received || {}, us = C.tk === C.D.team, n = C.R.number;
-    const tips = (df.advice || []).filter(t => !/^Undefended/.test(t)).map(t => t.replace("mostly via", "most often through").replace(" - a place to meet it", ": a place to meet it")
-      .replace(/^(\S+) cut it to (\d+%) of baseline \((\d+) episodes?, (\d+) clear, /, (m, how, p, k) => `${how} cut its scoring to ${p} of usual (${many(+k, "time")}, `).replace("% of baseline", "% of its usual scoring")), base = (df.advice || []).find(t => /^Undefended/.test(t));
+    const all = (df.advice || []).map(adviceText), tips = all.filter(t => !/^Undefended/.test(t)), base = all.find(t => /^Undefended/.test(t));
     el.innerHTML = `${tips.length ? `<ul class="tp-adv">${tips.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : `<p class="tp-none">${C.cov.n ? "Nothing on video yet that says how to stop it." : noVideo(C)}</p>`}
       <p class="tp-say" style="margin-top:var(--sp-3)">${r.ratio != null && r.tested ? `While defended it kept <b>${pct(r.ratio)}</b> of its usual scoring (${many(r.tested, "time")}${r.ci ? `, could be ${pct(r.ci[0])} to ${pct(r.ci[1])}` : ""}). <span class="tp-tag">assumption, not measured</span> ${CS.help(CS.terms.assumption.how, "About assumptions")}` : r.n ? `Seen defended ${many(r.n, "time")}: too little to say how much it helps.` : C.cov.n ? "Nobody has been seen defending it." : ""}</p>
-      ${base ? `<p class="tp-say muted">${esc(base.replace("active-hub minute", "minute with its hub on").replace("of free active time tracked", "on video"))}</p>` : ""}${us ? "" : `<div class="actrow" style="margin-top:var(--sp-3)"><a class="cmp-btn primary" href="#/${C.ev}/selection/defense/${C.tk}">Full plan to defend ${n}</a></div>`}`;
+      ${base ? `<p class="tp-say muted">${esc(base)}</p>` : ""}${us ? "" : `<div class="actrow" style="margin-top:var(--sp-3)"><a class="cmp-btn primary" href="#/${C.ev}/selection/defense/${C.tk}">Full plan to defend ${n}</a></div>`}`;
   },
   lanes(el, C) {
     const L = (C.SP && C.SP.lanes) || {}, own = L.own || {}; if (!own.n && !(L.opp && L.opp.n)) return tbNone(el, noVideo(C));
-    el.innerHTML = `<h3>How it crosses ${CS.help("How often it drove through each gap, there and back. Trenches are at the edges, bumps next to the hub.", "How to read the crossings")}</h3><div data-c="f"></div><div class="tp-leg"><span><i style="background:${LANE_COL.trench}"></i>trench</span><span><i style="background:${LANE_COL.bump}"></i>bump</span><span>${L.trench_capable === false ? "Never seen in a trench." : has(L.trench_share) ? `${pct(L.trench_share)} of ${own.n} own-side crossings through a trench` : ""}</span></div>`;
+    el.innerHTML = `<h3>How it crosses ${CS.help("How often it drove through each gap, there and back. Trenches are at the edges, bumps next to the hub.", "How to read the crossings")}</h3><div data-c="f"></div><div class="tp-leg"><span><i style="background:${LANE_COL.trench}"></i>trench</span><span><i style="background:${LANE_COL.bump}"></i>bump</span><span>${L.trench_capable === false ? "Never seen in a trench." : has(L.trench_share) ? `At its own end it took a trench ${pct(L.trench_share)} of the time, in ${many(own.n, "crossing")}` : ""}</span></div>`;
     liveCanvas(el.querySelector("[data-c]"), F => laneDiagram(F, C.SP));
   },
   intake(el, C) {
@@ -418,9 +473,9 @@ const TB = {
     });
   },
   stops(el, C) {
-    const st = CS.teams.stops(C.sc), low = C.ok.filter(m => (m.analytics.reliability || {}).low_coverage).map(m => m.short);
+    const st = robotStops(C.sc), low = C.ok.filter(m => (m.analytics.reliability || {}).low_coverage).map(m => m.short);
     if (!st) return tbNone(el, C.cov.n ? "Not known: these numbers are from before stops were listed." : `Not known. ${noVideo(C)}`);
-    el.innerHTML = `<p class="tp-say">${st.k ? `Stood still for 15 seconds or more in <b>${st.k} of ${st.n}</b> matches on video.${st.list.length ? " Tap one to watch it:" : ""}` : `Never stood still for 15 seconds in <b>${many(st.n, "match", "matches")}</b> on video.`} ${CS.help(CS.terms.stops.how, "What counts as a stop")}</p>
+    el.innerHTML = `<p class="tp-say">${st.k ? `Stood still for 15 seconds or more in <b>${st.k} of ${st.n}</b> tracked matches.${st.list.length ? " Tap one to watch it:" : ""}` : `Never stood still for 15 seconds in <b>${st.n}</b> tracked ${st.n === 1 ? "match" : "matches"}.`} ${CS.help(CS.terms.stops.how, "What counts as a stop")}</p>
       ${st.list.length ? `<ul class="tp-stops">${st.list.map((x, i) => `<li><a data-i="${i}" class="${x.still ? "still" : ""}">${CS.icon("play")}<span><b>${esc(x.m)}</b> ${Math.round(x.s)} s <small>${has(x.t0) ? clockTxt(x.t0) : ""}${x.still ? ", while shooting" : ""}</small></span></a></li>`).join("")}</ul>` : ""}
       ${low.length ? `<p class="tp-say muted">Out of view for long stretches in ${low.map(esc).join(", ")}, so a stop there could be missed.</p>` : ""}`;
     el.querySelectorAll("a[data-i]").forEach(a => { const x = st.list[+a.dataset.i], key = CS.matchKeyOf(C.ev, x.m); if (key) replayAt(a, C.ev, key, x.t0 || 0); });
@@ -437,32 +492,32 @@ function teamBlocks(el, C, ids) { for (const id of ids) { const d = document.cre
 
 // ---- its matches: every one on the schedule, with what the video showed
 function teamMatchRows(C) {
-  const V = Object.fromEntries(C.all.map(m => [m.match, m])), st = CS.teams.stops(C.sc), sp = st ? st.list : [];
+  const V = Object.fromEntries(C.all.map(m => [m.match, m])), st = robotStops(C.sc), sp = st ? st.list : [];
   return C.list.map(m => { const al = sideOf(m, C.tk), r = m.result, ot = al === "red" ? "blue" : "red", t = V[m.key], a = t && C.keys.has(m.key) ? t.analytics : null;
     return { m, al, t, a, us: r && r[al] != null ? r[al] : null, them: r && r[ot] != null ? r[ot] : null, res: !r || r[al] == null ? "" : r.winner === al ? "Won" : r.winner === ot ? "Lost" : "Tied", stop: sp.filter(x => x.m === m.short && !x.still).reduce((s, x) => s + x.s, 0) || (a && st && !(a.reliability || {}).low_coverage ? 0 : null) }; });       // null = nobody knows
 }
 function teamMatchesHtml(C) {
   const rows = teamMatchRows(C); if (!rows.length) return `<p class="tp-none">No matches on the schedule yet.</p>`;
   const climbs = rows.some(x => x.a && x.a.endgame && x.a.endgame.level);
-  return `<div class="tablewrap"><table><thead><tr><th>Match</th><th>Result</th><th class="num" data-pri="800">FUEL made</th><th class="num" data-pri="500">Auto FUEL</th><th class="num" data-pri="300">Cycle</th><th class="num" data-pri="400">Defending</th>${climbs ? `<th data-pri="250">Climb</th>` : ""}<th class="num" data-pri="600">Stopped</th><th data-pri="700"><span class="vh">Replay</span></th></tr></thead><tbody>${rows.map(({ m, al, t, a, us, them, res, stop }) => `<tr${m.played ? "" : ` class="up"`}><td><a href="#/${C.ev}/match/${esc(m.key)}"><b>${esc(m.short)}</b></a> <span class="${al[0]}">${al}</span></td>
+  return `<div class="tablewrap"><table><thead><tr><th>Match</th><th>Result</th><th class="num" data-pri="800">FUEL made</th><th class="num" data-pri="500">Auto FUEL</th><th class="num" data-pri="300">Cycle</th><th class="num" data-pri="400">Defending</th>${climbs ? `<th data-pri="250">Climb</th>` : ""}<th class="num" data-pri="600"${tipA("Its longest stop of 15 s or more in that match. The match page lists them all.")}>Stopped</th><th data-pri="700"><span class="vh">Replay</span></th></tr></thead><tbody>${rows.map(({ m, al, t, a, us, them, res, stop }) => `<tr${m.played ? "" : ` class="up"`}><td><a href="#/${C.ev}/match/${esc(m.key)}"><b>${esc(m.short)}</b></a> <span class="${al[0]}">${al}</span></td>
     <td class="tp-res">${res ? `<b class="${res === "Won" ? "tp-w" : res === "Lost" ? "tp-l" : ""}">${res}</b> <small>${us} to ${them}</small>` : m.played ? "–" : `<small>${m.time ? esc(CS.fmtWhen(m.time)) : "not played"}</small>`}</td>
-    <td class="num">${a ? C.missed(m.key) ? `<span class="muted"${tipA(C.missed(m.key) === "all" ? "The video caught almost none of the alliance's FUEL in this match." : "The video missed over half of the alliance's FUEL in this match, so this is a minimum.")}>${C.missed(m.key) === "all" ? "not seen" : `≥${a.scoring.made ?? 0}`}</span>` : `${a.scoring.made ?? "–"} <span class="muted small">of ${a.scoring.attempts ?? "–"}</span>` : t ? `<span class="muted small"${tipA("The video was tracked, but we could not tell which robot was which, so this match gives no numbers.")}>robot not certain</span>` : `<span class="muted small">${m.played ? "no video" : ""}</span>`}</td>
+    <td class="num">${a ? C.missed(m.key) ? `<span class="muted"${tipA(C.missed(m.key) === "all" ? "The video caught almost none of the alliance's FUEL in this match." : "The video missed over half of the alliance's FUEL in this match, so this is a minimum.")}>${C.missed(m.key) === "all" ? "not seen" : `≥${a.scoring.made ?? 0}`}</span>` : `${a.scoring.made ?? "–"} <span class="muted small"${a.scoring.unsure >= 10 && a.scoring.unsure >= .1 * (a.scoring.unsure + a.scoring.made) ? tipA(`${a.scoring.unsure} more went in that may have been another robot's, so nobody gets them.`) : ""}>of ${a.scoring.attempts ?? "–"}</span>` : t ? `<span class="muted small"${tipA("The video was tracked, but we could not tell which robot was which, so this match gives no numbers.")}>robot not certain</span>` : `<span class="muted small">${m.played ? "no video" : ""}</span>`}</td>
     <td class="num">${a && has(a.auto.made) && C.missed(m.key) !== "all" ? (C.missed(m.key) ? "≥" : "") + a.auto.made : "–"}</td><td class="num">${a && has(a.scoring.cycle_s) ? fmtV(a.scoring.cycle_s) + " s" : "–"}</td><td class="num">${a && has(a.defense.time_s) ? fmtV(a.defense.time_s, "0") + " s" : "–"}</td>${climbs ? `<td>${a && a.endgame && a.endgame.level ? "level " + a.endgame.level : "–"}</td>` : ""}
     <td class="num">${!a ? "–" : stop ? `<b>${Math.round(stop)} s</b>` : stop == null ? `<span class="muted"${tipA((a.reliability || {}).low_coverage ? "It was out of view for long stretches of this match, so a stop could be missed." : "Not known: these numbers are from before stops were listed.")}>?</span>` : "no"}</td><td>${t ? `<a href="#/${C.ev}/m/${esc(m.key)}">Replay</a>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
 }
-const teamMatchCsv = C => [["Team", "Match", "Alliance", "Result", "Our score", "Their score", "On video", "FUEL made", "FUEL shot", "Accuracy", "Auto FUEL made", "FUEL is a minimum", "Cycle s", "Fire rate per s", "Biggest volley", "Pick-ups", "Defending s", "Stopped s", "Climb level", "Distance m"],
+const teamMatchCsv = C => [["Team", "Match", "Alliance", "Result", "Our score", "Their score", "On video", "FUEL made", "FUEL shot", "Accuracy", "FUEL made, robot not certain", "Auto FUEL made", "FUEL is a minimum", "Cycle s", "Fire rate per s", "Biggest volley", "Pick-ups", "Defending s", "Stopped s", "Climb level", "Distance m"],
   ...teamMatchRows(C).map(({ m, al, t, a, us, them, res, stop }) => { const s = (a && a.scoring) || {}, un = a && C.missed(m.key), f = un === "all" ? {} : s;         // empty = not known, like on the page
-    return [C.R.number, m.short, al, res, us, them, a ? "yes" : t ? "robot not certain" : "no", f.made, f.attempts, f.accuracy, a && un !== "all" ? a.auto.made : null, !a ? "" : un === "all" ? "not seen" : un ? "yes" : "", s.cycle_s, s.fire_rate, s.volley_max, a && a.collection && a.collection.intakes, a && a.defense.time_s, stop, a && a.endgame && a.endgame.level, a && a.movement && a.movement.distance_m]; })];
+    return [C.R.number, m.short, al, res, us, them, a ? "yes" : t ? "robot not certain" : "no", f.made, f.attempts, has(f.accuracy) ? Math.round(f.accuracy * 1000) / 1000 : f.accuracy, f.unsure, a && un !== "all" ? a.auto.made : null, !a ? "" : un === "all" ? "not seen" : un ? "yes" : "", s.cycle_s, s.fire_rate, s.volley_max, a && a.collection && a.collection.intakes, a && a.defense.time_s, stop, a && a.endgame && a.endgame.level, a && a.movement && a.movement.distance_m]; })];
 
 // ---- the page's sections: id, name, the answer in one line, what to draw when it opens
 const TP_SECS = [
   ["matches", () => "Matches", C => { const p = C.list.filter(m => m.played).length, up = C.list.length - p; return [`${p} played, ${C.cov.n} on video`, up && `${up} to play`].filter(Boolean).join(", "); }, (el, C) => { el.innerHTML = teamMatchesHtml(C); }],
-  ["scoring", () => "Scoring and cycles", C => { const { made_pm: m, acc: a, cycle_s: c } = C.V; return [m && m.n && `${m.lower_bound ? "≥" : ""}${fmtV(m.v, "0")} FUEL a match`, a && a.n && `${fmtV(a.v, "p")} go in`, c && c.n && `every ${fmtV(c.v, "0")} s`].filter(Boolean).join(", ") || "no video yet"; },
+  ["scoring", () => "Scoring and cycles", C => { const { made_pm: m, acc: a, cycle_s: c } = C.V; return [m && m.n && `${m.lower_bound ? "≥" : ""}${fmtV(m.v, "0")} FUEL a match`, a && a.n && `${fmtV(a.v, "p")} go in`, c && c.n && `a volley every ${fmtV(c.v)} s`].filter(Boolean).join(", ") || "no video yet"; },
     (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R, ["scoring"]); teamBlocks(el, C, C.cov.n ? ["fuel", "hub", "periods", "shots", "paths"] : []); }],
   ["auto", () => "Auto starts", C => { const s = startsOf(C); return [s && `${s.l[0].spot} ${s.l[0].m.length} of ${s.n}`, C.R.blend && has(C.R.blend.auto) && `about ${fmtV(C.R.blend.auto, "0")} points`].filter(Boolean).join(", "); }, (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R, ["auto"]); teamBlocks(el, C, ["autos"]); }],
   ["defense", C => C.tk === C.D.team ? "When teams defend us" : "How to defend them", C => { const r = ((C.SP || {}).defense || {}).received || {}; return r.ratio != null && r.tested >= 3 ? `kept ${pct(r.ratio)} of its scoring (assumption)` : r.n ? `defended ${many(r.n, "time")}` : C.cov.n ? "not seen defended yet" : "no video yet"; }, (el, C) => teamBlocks(el, C, C.cov.n ? ["defend", "lanes"] : ["defend"])],
   ["driving", () => "Driving and pick-ups", C => { const v = C.V.speed_p95, z = val(((C.ag || {}).movement || {}).zone && C.ag.movement.zone.neutral); return [v && v.n && `up to ${fmtV(v.v)} m/s`, has(z) && `${pct(z)} of teleop in midfield`].filter(Boolean).join(", ") || "no video yet"; }, (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R, ["collect", "move"]); teamBlocks(el, C, C.cov.n ? ["heat", "intake"] : []); }],
-  ["reliability", () => "Reliability", C => { const s = CS.teams.stops(C.sc); return s ? s.text : C.cov.n ? "not known" : "not known: no video yet"; }, (el, C) => teamBlocks(el, C, ["stops"])],
+  ["reliability", () => "Reliability", C => { const s = robotStops(C.sc); return s ? s.text : C.cov.n ? "not known" : "not known: no video yet"; }, (el, C) => teamBlocks(el, C, ["stops"])],
   ["notes", () => "Notes", C => { const l = ((CS.notesNow && CS.notesNow(C.ev) || {}).byTeam || {})[C.tk] || []; return l.length ? `${many(l.length, "note")}, newest: ${l.slice().sort((a, b) => b.created_at - a.created_at)[0].text}` : "none yet: write what the numbers don't show"; },
     (el, C) => { const s = document.createElement("section"); el.append(s); CS.notes.mount(s, C.ev, { team: C.tk }); }],
   ["numbers", () => "All numbers", C => `every number, and where ${C.R.number} ranks`, (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R); }],
@@ -484,7 +539,7 @@ async function teamPage(ev, tk, sec) {
     <div class="tp-folds">${secs.map(([id, t]) => `<details class="fold card" data-s="${id}"${tpOpen.has(id) ? " open" : ""}><summary><b>${t(C)}</b><span class="fold-s"></span></summary><div class="fold-b"></div></details>`).join("")}</div></div></div>`;
   const side = $app.querySelector(".tp-side"), fold = id => $app.querySelector(`details[data-s="${id}"]`);
   side.append(CS.teamBriefEl(b, { size: "full" }), CS.pickButtons(ev, tk));
-  side.insertAdjacentHTML("beforeend", `<div class="actrow">${us ? "" : `<a class="cmp-btn" href="#/${ev}/selection/defense/${tk}">How to defend ${R.number}</a>`}${fold("notes") && CS.can("scout") ? `<button type="button" data-a="note">${CS.icon("notes")}<span>Add note</span></button>` : ""}<button type="button" data-a="copy">${CS.icon("copy")}<span>Copy</span></button><button type="button" data-a="print">${CS.icon("print")}<span>Print</span></button><button type="button" data-a="csv"><span>Spreadsheet</span></button><a class="cmp-btn" href="https://www.thebluealliance.com/team/${encodeURIComponent(R.number)}/${encodeURIComponent((D.e && D.e.year) || "")}" target="_blank" rel="noopener">TBA</a></div>`);
+  side.insertAdjacentHTML("beforeend", `<div class="actrow">${us ? "" : `<a class="cmp-btn" href="#/${ev}/selection/defense/${tk}">How to defend ${R.number}</a>`}${fold("notes") && CS.can("scout") ? `<button type="button" data-a="note">${CS.icon("notes")}<span>Add note</span></button>` : ""}<button type="button" data-a="copy">${CS.icon("copy")}<span>Copy</span></button><button type="button" data-a="print">${CS.icon("print")}<span>Print</span></button><button type="button" data-a="csv"><span>Spreadsheet</span></button><a class="cmp-btn" href="https://www.thebluealliance.com/team/${encodeURIComponent(R.number)}/${encodeURIComponent((D.e && D.e.year) || "")}" target="_blank" rel="noopener">The Blue Alliance</a></div>`);
   const say = () => secs.forEach(([id, , s]) => { const f = fold(id); if (f) { let t = ""; try { t = s(C); } catch (e) { } f.querySelector(".fold-s").textContent = t; } });
   const draw = f => { const el = f.querySelector(".fold-b"), s = secs.find(x => x[0] === f.dataset.s); if (el.childNodes.length) return; try { s[3](el, C); } catch (e) { console.error(e); el.innerHTML = ""; tbNone(el, "This part can't be shown for this team yet."); } CS.fit(); };
   say(); $app.querySelectorAll("details[data-s]").forEach(f => { if (f.open) draw(f); f.addEventListener("toggle", () => { tpOpen[f.open ? "add" : "delete"](f.dataset.s); if (f.open) draw(f); }); });

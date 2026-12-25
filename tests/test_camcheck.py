@@ -193,7 +193,7 @@ def test_inconsistent_tags_drift_unfixed(fake):
     offs = {t: rng.normal(0, 25, 2) for t in SIX}
     out, info = run(fake(truth, offs=offs), cam)
     assert info["status"] == "drift_unfixed"
-    assert info["why"].endswith("run Auto-calibrate on this match's video.")
+    assert info["why"].endswith("set the camera up again on this match's video.")
 
 
 def test_too_few_frames_and_no_detector():
@@ -213,13 +213,13 @@ def test_describe_texts():
                         "(0.4 px).")
     d = CC.describe({"checked": True, "tags": 4, "moved_px": 50.0, "resolved_px": 9.0, "moved_deg": 3.2})
     assert d["status"] == "drift_unfixed"
-    assert d["why"] == ("The camera moved more than it could be re-aimed (about 3.2°): run Auto-calibrate on this "
+    assert d["why"] == ("The camera moved more than it could be re-aimed (about 3.2°): set the camera up again on this "
                         "match's video.")
     d = CC.describe({"checked": True, "tags": 3, "moved_px": 40.0, "resolved_px": 0.3, "applied": True,
                      "moved_deg": 2.5, "few_tags": True})
     assert d["status"] == "drift_unfixed"
     assert d["why"] == ("The camera moved about 2.5° but only 3 field tags could be used, too few to re-aim it "
-                        "reliably: run Auto-calibrate on this match's video.")
+                        "reliably: set the camera up again on this match's video.")
     d = CC.describe({"checked": True, "tags": 0, "moved_px": None})
     assert d["status"] == "unverified" and d["why"].startswith("No field tags were visible")
     d = CC.describe({"checked": True, "tags": 1, "moved_px": None})

@@ -5,7 +5,7 @@
  * dash/<ts>.json in replay (docs/DATA.md). Every block is optional: older files have fewer. */
 (function () {
   const H = s => esc(s), tn = t => num(t);          // (this file loads before app.js)
-  const n0 = (v, d = 0) => v == null ? "–" : Number(v).toFixed(d);
+  const n0 = (v, d = 0) => v == null ? "–" : Number(v).toFixed(d).replace(/^-(?=[0.]+$)/, "");
   const other = a => a === "red" ? "blue" : "red";
   const plansOf = d => d.plans || (d.next_match ? [d.next_match] : []);
   const isOpen = id => { try { return localStorage.getItem("cs:dash:" + id) === "1"; } catch (e) { return false; } };
@@ -22,14 +22,14 @@
    *  (our next opponent is open), out, done, over (older files: nothing left to play), early (no schedule yet) */
   const phaseOf = d => plansOf(d).length ? "match" : d.phase && d.phase !== "quals" ? d.phase : qualsDone(d) ? "over" : (d.schedule || []).some(s => s.played) ? "wait" : "early";
 
-  // a result only the livestream has so far (event.json rows with score_source "livestream"; live view only)
-  const streamRes = s => {
+  // a result dashboard.json doesn't have yet: read off the livestream, or newer than the last build (event.json rows; live view only)
+  const newRes = s => {
     const L = !s.played && S.live && S.live[s.key]; if (!L || !s.alliance) return null;
     const us = s.alliance, op = other(us), a = L[us] && L[us].score, b = L[op] && L[op].score;
     return a == null || b == null ? null : { [us]: a, [op]: b, won: L.winner === us, tie: L.winner === "tie" || (!L.winner && a === b), row: L };
   };
   /** the result of one of our matches, whoever said it: {ours, theirs, won, tie, rp, row} or null */
-  const resOf = s => { const r = (s.played && s.result) || streamRes(s); return r ? { ours: r[s.alliance], theirs: r[other(s.alliance)], won: r.won, tie: r.tie, rp: r.rp, row: r.row } : null; };
+  const resOf = s => { const r = (s.played && s.result) || newRes(s); return r ? { ours: r[s.alliance], theirs: r[other(s.alliance)], won: r.won, tie: r.tie, rp: r.rp, row: r.row } : null; };
   const verb = r => r.tie ? "tied" : r.won ? "won" : "lost";
   const recT = r => `<span class="nb">${H(r)}</span>`;       // 5-7-0 stays on one line
   const tag = r => `<span class="res ${r.tie ? "" : r.won ? "w" : "l"}">${r.tie ? "T" : r.won ? "W" : "L"}</span>`;
@@ -114,7 +114,7 @@
     const mark = `<li class="rl-now"><span>${d.event?.asof ? "replay" : fresh(d) ? "now" : "as of"}<b>${H(at(d, d.event?.now))}</b></span></li>`;
     const cells = items.map(s => {
       const r = resOf(s), i = ps.findIndex(p => p.key === s.key), pre = !r && !nowDone ? (nowDone = true, mark) : "";
-      if (r) { const t = `${s.label || s.short}: ${verb(r)} ${r.ours} to ${r.theirs} as ${s.alliance}${r.row ? ", score from the livestream" : ""}. Open the match`;
+      if (r) { const t = `${s.label || s.short}: ${verb(r)} ${r.ours} to ${r.theirs} as ${s.alliance}${CS.isStream(r.row) ? ", score from the livestream" : ""}. Open the match`;
         return `<li><a class="rl-p ${s.alliance}" href="${matchUrl(s.key)}" title="${H(t)}" aria-label="${H(t)}"><span class="rl-k">${H(s.short)}</span>${tag(r)}<span class="rl-sc">${r.ours}–${r.theirs}</span>${r.row ? CS.liveTag(r.row) : ""}</a></li>`; }
       const p = ps[i], g = p?.queue?.mode === "goal", when = at(d, p?.start_est || s.time);
       if (!p) return `${pre}<li><a class="rl-m later ${s.alliance || ""}" href="${matchUrl(s.key)}"><span class="rl-k">${H(s.short)}<small>${H(when)}</small></span><span class="rl-r">${W.wp5(s.win_prob)}</span></a></li>`;
@@ -147,7 +147,7 @@
   }
   function planDetails(d, p) {
     const pd = p.plan || {}, us = p.teams?.[p.alliance] || [], all = pd.defend || [], defs = all.filter(x => (x.expected_gain_fuel ?? 0) >= 2), small = all.filter(x => !defs.includes(x));
-    const D = defs.map(x => `<a class="lrow" href="#/${S.ev}/defense/${x.target}"><span class="lr-m"><b>Defend ${tn(x.target)} in ${H(W.shifts(x.when))}</b><small>${[x.where?.zone_ours ? `${H(x.where.zone_ours)}${x.where.share ? `, ${pct(x.where.share)} of the FUEL we saw it make` : ""}` : "no trusted shot locations yet"].join("")}</small></span><span class="lr-v">${n0(x.expected_gain_fuel)}<small>${x.basis === "measured" ? "measured" : "assumption"}</small></span></a>`).join("");
+    const D = defs.map(x => `<a class="lrow" href="#/${S.ev}/selection/defense/${x.target}"><span class="lr-m"><b>Defend ${tn(x.target)} in ${H(W.shifts(x.when))}</b><small>${[x.where?.zone_ours ? `${H(x.where.zone_ours)}${x.where.share ? `, ${pct(x.where.share)} of the FUEL we saw it make` : ""}` : "no trusted shot locations yet"].join("")}</small></span><span class="lr-v">${n0(x.expected_gain_fuel)}<small>${x.basis === "measured" ? "measured" : "assumption"}</small></span></a>`).join("");
     const hist = p.queue?.auto?.history || {}, mu = pd.auto?.matchups || [];
     const A = mu.map(x => { const m = / in (\d+) of (\d+) /.exec(x.note || "");
       return `<tr><td><a href="${teamUrl(x.team)}"><b>${tn(x.team)}</b></a> <span class="muted small">${us.includes(x.team) ? "us" : "them"}</span></td><td class="num">${n0(x.expected_fuel)}</td><td>${x.likely_routine ? `${H(x.likely_routine)}${m ? ` <span class="muted small">${m[1]} of ${m[2]}</span>` : ""}` : "–"}</td><td class="num">${(hist[x.team] || []).map(h => `<span title="${H(h.match)}">${n0(h.alliance_auto)}</span>`).join(", ") || "–"}</td></tr>`; }).join("");
@@ -158,10 +158,19 @@
   }
 
   // ---------------------------------------------------------------- how our event is going
-  const LAB = { cycle_s: "Cycle time (s)", accuracy: "Accuracy", fire_rate: "FUEL per second", auto_fuel: "Auto FUEL per match", teleop_fuel: "Teleop FUEL per match", volley_size: "FUEL per volley", on_move_rate: "Shots while moving", climb: "Climb rate", dead_rate: "Stops" };
+  const LAB = { cycle_s: "Cycle time (s)", accuracy: "Accuracy", fire_rate: "Fire rate (FUEL a second)", auto_fuel: "Auto points in our rating", teleop_fuel: "Teleop points in our rating", volley_size: "Average volley (FUEL)", on_move_rate: "Shoots while driving", climb: "Climbs", dead_rate: "Matches we stopped in" };
   const LOW = new Set(["cycle_s", "dead_rate"]), PCTS = new Set(["accuracy", "climb", "on_move_rate", "dead_rate"]);
-  const levText = (l, v) => PCTS.has(l.name) ? pct(v) : n0(v, 1);
-  const leversOf = d => (d.our_team?.levers || []).filter(l => l.gap_rank != null).sort((a, b) => a.gap_rank - b.gap_rank);
+  const levText = (l, v) => v == null ? "–" : PCTS.has(l.name) ? pct(v) : n0(v, /^(auto|teleop)_/.test(l.name) ? 0 : 1);
+  // the worker says what to work on first (most points to gain); the numbers next to it are the ones on the Teams page (its fields)
+  const FIELD_OF = { cycle_s: "cycle", accuracy: "acc", fire_rate: "fire", auto_fuel: "auto", teleop_fuel: "teleop", on_move_rate: "on_move", climb: "climb", dead_rate: "stops" };
+  function leversOf(d) {
+    const F = (CS.teams && CS.teams.fields) || [], sc = (S && S.scout) || {};
+    return (d.our_team?.levers || []).filter(l => l.gap_rank != null).sort((a, b) => a.gap_rank - b.gap_rank).map(l => {
+      const f = F.find(x => x.id === FIELD_OF[l.name]), all = !f ? [] : (d.ratings || []).map(r => ({ t: r.team, m: f.get({ sc: sc[r.team] || null, blend: r.blend, coverage: r.coverage }) })).filter(x => x.m && x.m.v != null), me = all.find(x => x.t === d.team);
+      const l3 = all.filter(x => x.m.n == null || x.m.n >= 3).sort((a, b) => LOW.has(l.name) ? a.m.v - b.m.v : b.m.v - a.m.v), h = l3.length >> 1; if (!me || l3.length < 4) return l;
+      return { ...l, ours: me.m.v, n_eff: me.m.n ?? null, event_best: l3[0].m.v, event_best_team: l3[0].t, event_median: l3.length % 2 ? l3[h].m.v : (l3[h - 1].m.v + l3[h].m.v) / 2 };
+    });
+  }
   /** our rating with its trend, and the biggest thing to work on */
   function ourNumbers(d) {
     const r = me(d), b = r.blend || {}, tr = (d.our_team?.trend || []).filter(x => x.blend_total != null), lv = leversOf(d)[0], pl = b.total == null ? null : 1 + d.ratings.filter(x => (x.blend?.total ?? -1) > b.total).length;
@@ -185,13 +194,14 @@
   // ---------------------------------------------------------------- what to work on, for the pit
   function lever(l) {
     const low = LOW.has(l.name), vals = [l.ours, l.event_best, l.event_median].filter(v => v != null), lo = Math.min(...vals) * .9, hi = Math.max(...vals) * 1.05, x = v => ((v - lo) / (hi - lo || 1) * 100).toFixed(1) + "%", mid = levText(l, l.event_median), better = low ? l.ours <= l.event_median : l.ours >= l.event_median;
-    return `<div class="lev"><div class="lh"><b>${H(LAB[l.name] || l.name)}</b><span class="lv-ours">${levText(l, l.ours)}</span><span class="small muted">${mid === levText(l, l.ours) ? "right in the middle" : `${better ? "better" : "worse"} than most (middle ${mid})`}, best ${levText(l, l.event_best)} by <a href="${teamUrl(l.event_best_team)}">${tn(l.event_best_team)}</a>${l.n_eff != null ? `. From ${n0(l.n_eff)} matches${l.n_eff < 3 ? ": a hint only" : ""}` : ""}</span></div>
+    return `<div class="lev"><div class="lh"><b>${H(LAB[l.name] || l.name)}</b><span class="lv-ours">${levText(l, l.ours)}</span><span class="small muted">${mid === levText(l, l.ours) ? "right in the middle" : `${better ? "better" : "worse"} than most (middle ${mid})`}, best ${levText(l, l.event_best)} by <a href="${teamUrl(l.event_best_team)}">${tn(l.event_best_team)}</a>${l.n_eff != null ? `. From ${W.plural(Math.round(l.n_eff), "match", "matches")}${l.n_eff < 3 ? ": a hint only" : ""}` : ""}</span></div>
       <div class="ltrack" aria-hidden="true"><i class="med" style="left:${x(l.event_median)}"></i><i class="best" style="left:${x(l.event_best)}"></i><i class="we" style="left:${x(l.ours)}"></i></div></div>`;
   }
   function levers(d) {
-    const l = leversOf(d), tr = (d.our_team?.trend || []).filter(x => x.fuel_made != null); if (!l.length) return "";
+    // FUEL per match: the credited count, like on our team page
+    const pm = Object.fromEntries((((S.scout || {})[d.team]?.video?.made_pm || {}).per_match || []).map(x => [x.m, x.made])), l = leversOf(d), tr = (d.our_team?.trend || []).map(x => ({ ...x, fuel_made: pm[x.short] ?? x.fuel_made })).filter(x => x.fuel_made != null); if (!l.length) return "";
     return `<div class="small muted lv-legend"><span class="lk"><i class="we"></i>us</span><span class="lk"><i class="med"></i>the middle team</span><span class="lk"><i class="best"></i>the best</span></div>${l.map(lever).join("")}
-      ${tr.length >= 2 ? `<div class="oe-spark"><h3>FUEL we made per match, tracked video only</h3>${spark(tr, "fuel_made")}<div class="small muted">${n0(tr[0].fuel_made)} in ${H(tr[0].short)}, ${n0(tr[tr.length - 1].fuel_made)} in ${H(tr[tr.length - 1].short)}</div></div>` : ""}`;
+      ${tr.length >= 2 ? `<div class="oe-spark"><h3>FUEL we made, match by match, in ${W.plural(tr.length, "tracked match", "tracked matches")}</h3>${spark(tr, "fuel_made")}<div class="small muted">${n0(tr[0].fuel_made)} in ${H(tr[0].short)}, ${n0(tr[tr.length - 1].fuel_made)} in ${H(tr[tr.length - 1].short)}</div></div>` : ""}`;
   }
 
   // ---------------------------------------------------------------- all our matches
@@ -351,7 +361,7 @@
   .rl { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; margin-right: calc(-1 * var(--gut)); padding-right: var(--gut); } .rl::-webkit-scrollbar { display: none; } .rl > li { flex: none; }
 }
 @media (max-width: 480px) { .q-top h2 { font-size: var(--fs-t3); } .q-top .actrow { gap: 6px; } .q-top .actrow > * { padding: 6px 10px; font-size: var(--fs-foot); } .q-top .actrow svg { display: none; } }
-@media (pointer: coarse) { .linkbtn, .lm-a { min-height: 44px; } }
+@media (pointer: coarse) { .linkbtn, .lm-a { min-height: 44px; } :is(.q-say, .db td, .lev) a:not([class]) { position: relative; } :is(.q-say, .db td, .lev) a:not([class])::after { content: ""; position: absolute; inset: -14px -8px; } }
 @media print { .ourm, #sec-ratings { break-inside: avoid; } }`;
     document.head.appendChild(st);
   }
@@ -388,10 +398,11 @@
     const load = () => api(ts ? `${ev}/dash/${ts}.json` : `${ev}/dashboard.json`), liveP = ts ? null : api(`${ev}/event.json`).catch(() => null);
     // recorder status in parallel with the page data (its only fallback is event.json, which api() shares)
     const lsP = !ts && CS.liveRecorder ? CS.liveRecorder.load(ev).catch(() => null) : null;
-    const [d, evj] = await Promise.all([load(), liveP]);
+    const [d, evj, sc] = await Promise.all([load(), liveP, ts ? api(`${ev}/scout/${ts}.json`).catch(() => null) : scoutData(ev)]);
     if (!here()) return;
+    S.scout = Object.fromEntries(((sc && sc.teams) || []).map(t => [t.team, t]));
     if (evj) {
-      S.live = Object.fromEntries((evj.matches || []).filter(m => CS.isStream(m)).map(m => [m.key, m]));
+      S.live = Object.fromEntries((evj.matches || []).filter(m => [m.red, m.blue].every(a => a && a.score != null && a.score >= 0)).map(m => [m.key, m]));
       // the recorder line has its own timer (below); the first status is used when it arrives within a moment
       const late = {}, st = await Promise.race([lsP, new Promise(r => setTimeout(r, 250, late))]); if (st && st !== late) my.lsrec = st;
       if (!here()) return;

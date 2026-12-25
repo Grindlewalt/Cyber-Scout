@@ -134,9 +134,53 @@ def test_a_competition_says_what_is_still_missing():
     assert got == [line, "", "Needs video setup", ""]
 
 
+@node
+def test_up_to_four_teams_can_be_compared_by_address():
+    f = "4911,2910,488,9990"
+    assert [bool(x) for x in run(f"['{f}', '{f},1318', '4911', 'x'].map(t => routeOk(['{EV}', 'selection', 'compare', t]))")] == [True, False, True, False]
+
+
+@node
+def test_every_link_in_the_scripts_leads_to_a_page_that_exists():
+    src = {p.name: p.read_text() for p in WEB.glob("*.js")}
+    code = "\n".join(src.values())
+    pages = set(re.findall(r"CS\.(?:globalRoute|route)\(\"([a-z]+)\"", code)) | {"dash", "m", "a", "t", "i"}      # (the last ones are app.js's own)
+    asked = {(f, m) for f, t in src.items() for m in re.findall(r"#/(?:\$\{[^}]*\}\)?\}?/)?([a-z][a-z0-9_-]*)(?=[\"'`/?])", t)}
+    assert len(asked) > 40
+    assert not sorted((f, m) for f, m in asked if m not in pages)
+
+
+def test_the_theme_files_are_what_the_design_lab_builds(tmp_path):
+    """web/themes.css and web/theme.js are generated (lab/tools/site-themes.mjs): an edit by hand would be lost by the next build."""
+    if not shutil.which("node"):
+        pytest.skip("node isn't installed")
+    for d in ("tools", "ext", "fonts"):
+        shutil.copytree(ROOT / "lab" / d, tmp_path / "lab" / d)
+    for f in ("themes.js", "lab.css"):
+        shutil.copy(ROOT / "lab" / f, tmp_path / "lab" / f)
+    r = subprocess.run(["node", str(tmp_path / "lab/tools/site-themes.mjs")], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    css = (tmp_path / "web/themes.css").read_text()
+    assert css == (WEB / "themes.css").read_text() and (tmp_path / "web/theme.js").read_text() == (WEB / "theme.js").read_text()
+    assert "lab only" not in css and css.count("{") == css.count("}")
+
+
+def test_no_style_is_for_something_no_page_draws():
+    """Every class a stylesheet names is written somewhere in the scripts or the page: rules of removed parts go with them."""
+    code = "\n".join(p.read_text() for p in WEB.glob("*.js")) + INDEX
+    words = set(re.findall(r"[\w-]+", code))
+    built = set(re.findall(r"([\w-]+-)\$\{", code)) | set(re.findall(r"[\"'`]([\w-]+-)[\"'`]\s*\+", code))      # "lo-" + id
+    for f in ("style.css", "themes.css"):
+        css = re.sub(r"/\*.*?\*/", "", (WEB / f).read_text(), flags=re.S)
+        sel = re.sub(r"\{[^{}]*\}", "{}", css)                                       # selectors only, no values
+        used = set(re.findall(r"\.(-?[A-Za-z_][\w-]*)", re.sub(r"url\([^)]*\)|\"[^\"]*\"", "", sel)))
+        assert len(used) > 40, f
+        assert not sorted(c for c in used if c not in words and not any(c.startswith(b) for b in built)), f
+
+
 ASKED = {"cameras": "sources", "laptop": "machines", "gpu": "machines", "add a laptop": "#/account", "invite": "#/account", "how do i add a phone": "#/account",
          "password": "#/account", "theme": "settings", "offline": "settings", "wifi": "settings", "help": "words", "glossary": "words",
-         "who changed": "activity", "print": "/brief", "disk": "admin", "update": "#/admin/updates", "tba key": "#/admin/settings"}
+         "who changed": "activity", "print": "/brief", "disk": "admin", "update": "#/admin/updates", "server status": "#/admin", "tba key": "#/admin/settings"}
 
 
 @node

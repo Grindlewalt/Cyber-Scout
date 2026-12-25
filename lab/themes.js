@@ -156,7 +156,7 @@
         spark: "#ffd23f", "field-bg": "#2b3036", cap: "#ffcc00",
       },
       rules: `
-:T :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 5px var(--accent-fill); }
+:T :focus-visible:not(main) { outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 5px var(--accent-fill); }
 :T .sidebar :focus-visible { outline-color: var(--plate-ink); }
 :T .sb-brand { font-family: var(--font-num); font-size: 22px; letter-spacing: .01em; text-transform: uppercase; }
 :T .sb-item[aria-current="page"] { background: var(--plate-2); box-shadow: none; }
