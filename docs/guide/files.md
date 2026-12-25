@@ -390,11 +390,13 @@ Explained in [deploy.md](deploy.md).
 | `updater/cs-updater.path` | starts it when Admin asks for an update |
 | `updater/cs-updater.timer` | starts it every minute |
 | `updater/install-updater.sh` | installs it |
+| `native/cs-native.sh` | a Linux server without Docker: does what `docker compose` does |
 | `macos/README.md` | a server on a Mac without Docker |
 | `macos/install-server.sh` | installs that |
 | `macos/deploy.sh` | updates it over ssh |
 | `tests/test-installers.sh` | checks of all installers |
 | `tests/test-server.sh` | installer and server command on a pretend server |
+| `tests/test-native.sh` | the install without Docker, for real (throwaway machines only) |
 | `tests/test-install.ps1` | the Windows server installer |
 | `tests/test-get-client.ps1` | the Windows Client installer |
 | `tests/fake-server.sh` | the pretend server |

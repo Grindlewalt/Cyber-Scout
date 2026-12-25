@@ -26,7 +26,8 @@ The Blue Alliance      match videos, livestream
 
 ## Set up a server
 
-You need a computer with Docker. Linux with an NVIDIA card is best; macOS and Windows work too, slower without a card.
+You need a computer that stays on. Linux with an NVIDIA card is best, with or without Docker; macOS and Windows work too, with
+Docker, slower without a card.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Grindlewalt/Cyber-Scout/main/deploy/install.sh | bash
@@ -35,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/Grindlewalt/Cyber-Scout/main/deploy
 It asks a few questions, shows one plan, and ends with a link to make your admin account. The setup page then wants a free key
 from The Blue Alliance, your team number and your event. The robot detector (`robot.onnx`) is not in this repository: without
 it you get results, notes and picklists, but no tracking. Upload it on the setup page or later. Windows, the detector and everything
-else: [deploy/README.md](deploy/README.md).
+else: [deploy/README.md](deploy/README.md). Linux without Docker: add `-s -- --native` after `bash`.
 
 ## Add a teammate
 

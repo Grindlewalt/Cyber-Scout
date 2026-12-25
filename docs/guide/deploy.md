@@ -23,6 +23,14 @@ Commands run in the install folder (`/opt/cyber-scout` by default), with `sudo` 
 A log of every run is in `install.log`. If one container can't start, the others still do, and it says why in plain words.
 Without the worker image (`--no-worker`) you get the app without tracking.
 
+**Without Docker** (`--native`, Linux only) the installer does the same steps, but `deploy/native/cs-native.sh` takes the place of
+`docker compose`: `build` makes `native/` (Python from uv, the packages at the versions of `server/routers/processing.py`, the web
+files, `nginx.conf` made from `web/nginx.conf`), `up` writes one systemd user unit per service (`cyber-scout-worker.service` and
+so on) and restarts only what changed. `install.conf` then says `MODE=native`, there is no `docker-compose.yml` in the folder,
+and `FORCE_CPU=1` in `.env` takes the place of the CPU compose file. `cyber-scout` works the same. Where this page says
+`docker compose exec worker ...`, use `bash app/deploy/native/cs-native.sh exec worker ...`; `... card worker` tries the card.
+`deploy/tests/test-native.sh` installs one for real on a throwaway machine; CI runs it.
+
 **Trying it next to a running server.** Use another prefix, folder and port; nothing is shared:
 
 ```bash
@@ -48,6 +56,7 @@ installed, the ones marked * can be changed in Admin, Settings, **This server's 
 | `TZ` * | `UTC` | the installer writes the machine's own |
 | `MEDIA_DIR` | `./data/media` | match video. Move it with `cyber-scout move-media DIR` |
 | `COMPOSE_FILE` | | `docker-compose.yml:docker-compose.cpu.yml` on a machine without an NVIDIA card |
+| `FORCE_CPU` | | `1` = no card, on a server without Docker |
 | `CS_PREFIX` | `cyber-scout` | the name in front of every container and image |
 | `GPU_IDS` * | `0` | card(s) for worker and recorder, numbered as in `nvidia-smi -L` |
 | `GPU_DRIVER` | | `cdi` where only CDI passes the card; the installer sets it |

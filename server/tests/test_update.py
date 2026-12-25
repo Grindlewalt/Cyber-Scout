@@ -548,3 +548,12 @@ def test_install_conf_never_holds_a_login(tmp_path):
 def test_updater_reads_env_values_like_compose():
     v = UPD.env_values("A=1   # shop\nB=\"x y\"  # c\nC='#1'\nD=a#b\nexport E=2\nF=\n")
     assert v == {"A": "1", "B": "x y", "C": "#1", "D": "a#b", "E": "2", "F": ""}
+
+
+def test_a_server_without_docker_is_told_the_command_that_works(admin, monkeypatch):
+    monkeypatch.setattr(U.cfg, "NATIVE", True)
+    st = admin.get("/admin/update").json()
+    assert st["native"] is True and st["installed"] is False and "cyber-scout update" in st["install_hint"] and "updater" not in st["install_hint"]
+    assert admin.get("/admin/server-env").json()["native"] is True
+    r = admin.post("/admin/update/apply", {})
+    assert r.status_code == 409

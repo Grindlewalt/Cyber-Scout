@@ -5,8 +5,8 @@ For whoever looks after the server: install it, update it, back it up. Every set
 
 ## Install
 
-One computer that stays on, with Docker. **Linux with an NVIDIA card** (and the NVIDIA Container Toolkit) is best; macOS and
-Windows work with Docker Desktop. The installer looks at the machine first, asks what it can't know, shows **one plan** and
+One computer that stays on. **Linux with an NVIDIA card** is best, with Docker (and the NVIDIA Container Toolkit) or
+[without it](#linux-without-docker); macOS and Windows work with Docker Desktop. The installer looks at the machine first, asks what it can't know, shows **one plan** and
 starts after one yes. The first build takes 5 to 20 minutes and wants 20 GB free for Docker. It ends with **one link**: open it
 and make your admin account.
 
@@ -56,6 +56,25 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 Uninstalling keeps the folder. With `--purge` (`-Purge`) it deletes the server's data too, after you type `DELETE`; `backups/` and
 files that aren't Cyber-Scout's stay. A Mac without Docker, using its own graphics chip: [macos/README.md](macos/README.md). ARM
 machines run the worker emulated, which is slow.
+
+### Linux without Docker
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Grindlewalt/Cyber-Scout/main/deploy/install.sh | bash -s -- --native
+```
+
+The same server as normal services of your user (systemd), with the same `cyber-scout` command. Python and every package go into
+`<folder>/native`; from the system it needs `nginx` and `ffmpeg`, which it installs with `sudo` after asking. Without Docker on
+the machine the installer offers this by itself.
+
+* **It needs** an x86-64 Linux with systemd and, for the card, NVIDIA driver 580 or newer. No CUDA and no container toolkit to
+  install. About 1.8 GB to download with a card, and 7 GB of disk instead of 20. Run it as your own user, not with `sudo`.
+* **Not there yet:** updating from the web app and changing This server's own settings there. Use `cyber-scout update`, and
+  `.env` with `cyber-scout restart`.
+* **Switching** keeps accounts, results and settings: run the installer with `--native` on a server that uses Docker, or with
+  `--docker` on one that doesn't. Back up first (`cyber-scout backup`).
+* Containers keep the parts further away from the rest of the machine. Without them the services still can't write outside their
+  own folders where the system allows that, but for a server with a public address Docker is the safer choice.
 
 ## First run
 
@@ -110,7 +129,7 @@ hashes and your TBA key: keep it private. A new server from a backup: `install.s
 | its second card | a card that works in containers | say yes in the installer, or Admin, Settings, This server's own settings, **Matches at once on graphics card 1** | the same, two at once |
 | a laptop or PC, tracking | NVIDIA (GTX 16xx or newer) or Apple silicon | Machines, **Add a machine** | by card; 5 to 6 min on an Apple M2 |
 | a laptop or PC, Recording only | any computer with a good connection | Machines, **Add a machine** | it cuts clips; another machine tracks them |
-| a server without a card | Docker | nothing | about 20 min |
+| a server without a card | | nothing | about 20 min |
 
 Measured on RTX 3060-class cards, not promised. The Machines page shows who works on what. **Pause and resume** everything: Admin,
 Settings, **Process matches**. It counts from the next match on (the one being tracked is finished) and wins over
@@ -125,6 +144,7 @@ Settings, **Process matches**. It counts from the next match on (the one being t
   .env                     port, disk, cards, limits: see app/deploy/env.example
   install.conf             where the code came from
   app/                     the code
+  native/                  only without Docker: Python, the packages, the web files (made again by the installer)
   updater/                 the update service, its settings and database backups (if installed)
   backups/                 what cyber-scout backup made
   data/                    everything that matters

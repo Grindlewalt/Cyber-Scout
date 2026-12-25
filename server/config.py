@@ -31,6 +31,7 @@ class Config:
         self.SYNC_CACHE_MB = float(e("SYNC_CACHE_MB", "256"))            # bundle cache budget (oldest first over it)
         self.SYNC_BUNDLE_MAX = int(float(e("SYNC_BUNDLE_MAX_MB", "64")) * 1024 * 1024)
         self.SERVER_NAME = e("SERVER_NAME", "")                          # /info display name (else team settings)
+        self.NATIVE = e("CS_MODE", "") == "native"                       # runs without Docker (deploy/native): no updater there
         self.VERSION = e("CS_VERSION", "")                               # else the VERSION file written at build time
         for k, v in over.items():
             setattr(self, k, v)

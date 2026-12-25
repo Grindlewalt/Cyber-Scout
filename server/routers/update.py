@@ -304,6 +304,11 @@ def current_status():
     t = time.time()
     st = parse_status(_read_json(_paths()[1], MAX_STATUS_BYTES), t)
     st["pending"] = _pending(t)
+    st["native"] = cfg.NATIVE
+    if cfg.NATIVE:                                  # no Docker here, and the updater only knows Docker
+        st["installed"] = False
+        st["install_hint"] = "This server runs without Docker. Update it on the server: cyber-scout update"
+        return st
     st["install_hint"] = None if st["installed"] else INSTALL_HINT.format(st.get("command") or "cyber-scout")
     return st
 
@@ -312,6 +317,7 @@ def current_status():
 class UpdateStatus(BaseModel):
     model_config = ConfigDict(extra="allow")
     installed: bool = Field(description="false: no updater heartbeat in the last 3 minutes (not installed / stopped)")
+    native: bool = Field(False, description="this server runs without Docker, where the updater doesn't work")
     state: Literal["idle", "checking", "ready", "applying", "done", "failed", "rolled_back"]
 
 
@@ -392,7 +398,7 @@ def server_env_status():
     mine = st.get("action") == "env" or (st["pending"] or {}).get("action") == "env"
     busy = st["state"] in ("checking", "applying") or bool(st["pending"])
     fresh = st["installed"] and st.get("services_at") and time.time() - st["services_at"] <= HEARTBEAT_STALE
-    return {"installed": st["installed"], "supported": "env" in st.get("features", []),
+    return {"installed": st["installed"], "native": st["native"], "supported": "env" in st.get("features", []),
             "install_hint": st["install_hint"], "busy": busy, "running": busy and mine, "other_task": busy and not mine,
             "schema": env.get("schema") or {}, "values": env.get("values") or {}, "error": env.get("error"),
             "progress": st.get("env_progress") or [], "result": st.get("env_result"),

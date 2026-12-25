@@ -95,7 +95,7 @@ settings() {  # settings SERVICE -> E
   E=("PATH=$NAT/venv/bin:/usr/local/bin:/usr/bin:/bin" "HOME=$home" "TMPDIR=$tmp" "LANG=C.UTF-8" "TZ=$(val TZ UTC)" \
      "PYTHONUNBUFFERED=1" "PYTHONDONTWRITEBYTECODE=1" "DATA=$DATA" "MEDIA=$MEDIA")
   if [ "$s" = api ]; then           # only these: a secret or a worker setting in .env never reaches it
-    E+=("CS_VERSION=$(cat "$NAT/version" 2>/dev/null || true)" "COOKIE_SECURE=$(val COOKIE_SECURE auto)" \
+    E+=("CS_MODE=native" "CS_VERSION=$(cat "$NAT/version" 2>/dev/null || true)" "COOKIE_SECURE=$(val COOKIE_SECURE auto)" \
         "SESSION_IDLE_DAYS=$(val SESSION_IDLE_DAYS 7)" "SESSION_MAX_DAYS=$(val SESSION_MAX_DAYS 30)" \
         "PASSWORD_MIN=$(val PASSWORD_MIN 10)" "MEMBER_PASSWORD_MIN=$(val MEMBER_PASSWORD_MIN 4)" \
         "SETUP_CODE_REQUIRED=$(val SETUP_CODE_REQUIRED 1)" "SERVER_NAME=$(val SERVER_NAME)" "SYNC_CACHE_MB=$(val SYNC_CACHE_MB 256)" \
@@ -142,6 +142,8 @@ cmd_exec() {
 cmd_card() {  # a convolution on the card, checked against its known result: driver, CUDA and cuDNN all have to work for that
   local s="${1:-worker}"; [[ "$s" != processor-gpu[01] ]] || s="$s-1"
   [ "$RUNTIME" = cuda ] && [ "$CPU" = 0 ] || { say "no graphics card is used"; return 1; }
+  # The services may not gain rights, so CUDA can't make this file itself as it would for a person: it has to be there
+  if [ -e /dev/nvidiactl ] && [ ! -e /dev/nvidia-uvm ]; then say "the driver's /dev/nvidia-uvm is missing: sudo nvidia-modprobe -u -c 0, then restart the server"; return 1; fi
   cmd_exec "$s" python - <<'P'
 import os, subprocess, sys
 import numpy as np, onnxruntime as ort

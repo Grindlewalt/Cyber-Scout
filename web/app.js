@@ -791,7 +791,7 @@ const downHow = () => `<span class="hl"><b>On the server, in a terminal:</b></sp
   <span class="hl">${CMD("cyber-scout doctor")} checks everything and says how to fix what is wrong.</span>
   <span class="hl">${CMD("cyber-scout logs worker")} shows why it stopped.</span>
   <span class="hl">${CMD("cyber-scout restart worker")} starts it again.</span>
-  <span class="hl"><b>Common cause:</b> Docker can't use the graphics card any more, often after an update and a reboot. Running the installer again tests every card and picks the ones that work.</span>
+  <span class="hl"><b>Common cause:</b> the graphics card can't be used any more, often after an update and a reboot. Running the installer again tests every card and picks the ones that work.</span>
   ${CS.noCmd("span", "hl")}`;
 CS.setProcessing = p => {
   const v = p && typeof p === "object" ? { paused: p.paused ?? null, paused_by: p.paused_by ?? null, worker_seen: p.worker_seen ?? null, reason: p.reason ?? null, why: p.why ?? null, worker_down: p.worker_down, worker: p.worker ?? null } : null;

@@ -39,7 +39,9 @@ match then takes around 20 minutes instead of a few.
 memory and process limits. `api` and `web` have a read-only file system. The worker, recorder and api run as `PUID:PGID`, so
 files in `data/` belong to a normal user on the host. Only `web` publishes a port. More in [security.md](security.md).
 
-**Other ways to run it.** [`deploy/macos/`](../../deploy/macos/README.md) runs the same worker on a Mac without Docker.
+**Other ways to run it.** [`deploy/native/`](../../deploy/native/cs-native.sh) runs the same services on Linux without Docker, as
+systemd services of one user (`install.sh --native`); the api then listens on a socket file instead of port 8000.
+[`deploy/macos/`](../../deploy/macos/README.md) runs the same worker on a Mac without Docker.
 [`client/`](../../client/README.md) is the program for laptops, [`android/`](../../android/README.md) the phone app: a window onto the server's web app.
 
 ---

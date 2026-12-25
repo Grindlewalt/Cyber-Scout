@@ -91,7 +91,7 @@
   // ---------------------------------------------------------------- status
   const CMDS = [["cyber-scout status", "is it well: address, tracking, disks, the last backup"], ["cyber-scout doctor", "more checks, each with how to fix it"], ["cyber-scout backup", "accounts, notes, picklists, settings and results in one file (no video)"],
     ["cyber-scout update", "get the newest version"], ["cyber-scout restart", "restart everything"], ["cyber-scout logs worker", "follow the log"], ["cyber-scout clients", "the program laptops download from this server"], ["cyber-scout password NAME", "a new password for somebody who can't sign in"]];
-  const noUpdater = what => `<p class="adm-note"><b>The updater isn't installed on this server</b> (or isn't running), so ${what}.</p>
+  const noUpdater = (what, native) => native ? `<p class="adm-note"><b>This server runs without Docker</b>, so ${what}.</p>` : `<p class="adm-note"><b>The updater isn't installed on this server</b> (or isn't running), so ${what}.</p>
     <p class="adm-note">To do it from here instead, install it once: in the Cyber-Scout folder on the server, run ${CS.cmd("sudo ./app/deploy/updater/install-updater.sh")}. The account it runs as has to be in the <span class="code">docker</span> group, which is as good as full control of that server, so only do this on a server you trust the app with.</p>`;
   async function status(el) {
     el.innerHTML = `<div data-p="health"></div>
@@ -444,7 +444,7 @@
     function render() {
       if (!st) { body.innerHTML = `<div class="muted">The server isn't answering${offline ? " (restarting?)" : ""}. Retrying…</div>`; return; }
       if (!st.installed) {
-        body.innerHTML = noUpdater("these settings can only be changed by hand: edit <span class=\"code\">.env</span> in the Cyber-Scout folder on the server, then run " + CS.cmd("cyber-scout restart"));
+        body.innerHTML = noUpdater("these settings can only be changed by hand: edit <span class=\"code\">.env</span> in the Cyber-Scout folder on the server, then run " + CS.cmd("cyber-scout restart"), st.native);
         return;
       }
       if (!st.supported) {
@@ -546,7 +546,7 @@
       if (!st) { body.innerHTML = `<div class="muted">The server isn't answering${offline ? " (restarting?)" : ""}. Retrying…</div>`; return; }
       const busy = st.state === "checking" || st.state === "applying" || !!st.pending;
       if (!st.installed) {
-        body.innerHTML = `${st.current ? `<p style="margin:0 0 var(--sp-2)">Version ${ver(st.current)}</p>` : ""}${noUpdater(`updates are made on the server: run ${CS.cmd("cyber-scout update")} there`)}`;
+        body.innerHTML = `${st.current ? `<p style="margin:0 0 var(--sp-2)">Version ${ver(st.current)}</p>` : ""}${noUpdater(`updates are made on the server: run ${CS.cmd("cyber-scout update")} there`, st.native)}`;
         return;
       }
       const cur = st.current, n = st.changelog.length + (st.changelog_more || 0), r = st.result;

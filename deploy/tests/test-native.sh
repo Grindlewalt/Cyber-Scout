@@ -77,6 +77,8 @@ is ".env isn't there" "$(code "$URL/.env")" 404; is "nor the api's own port" "$(
 v="$(curl -s -b "$W/jar" "$URL/app/v1/info")"; has "its version" "$v" '"version": *"[A-Za-z0-9-]{7,}"'
 [ "$(curl -s -H 'X-Real-IP: 8.8.8.8' -H 'X-Forwarded-For: 8.8.8.8' "$URL/app/v1/health")" != "" ] && pass "health" || fail "health"
 
+has "the app knows that it can't update itself" "$(curl -s -b "$W/jar" "$URL/app/v1/admin/update")" '"native": *true' '"installed": *false'
+
 # ---------------------------------------------------------------- the tracker and the command
 for _ in $(seq 1 45); do [ -s "$D/data/worker-status.json" ] && break; sleep 1; done
 has "the tracker reports" "$(cat "$D/data/worker-status.json" 2>/dev/null || true)" '"at"'

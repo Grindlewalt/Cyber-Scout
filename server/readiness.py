@@ -708,7 +708,9 @@ def _machines_check(C, db):
 def _updater_check(C):
     from .routers import update
     u = update.current_status()
-    if not u["installed"]:
+    if u["native"]:
+        C.add("updater", "Updates", "ok", "This server is updated with one command on the server itself.", "#/admin/updates")
+    elif not u["installed"]:
         C.add("updater", "Updates", "ok", "Updating from the app isn't set up (optional). How to add it is below, under Updates.", "#/admin/updates")
     elif u["state"] in ("failed", "rolled_back"):
         C.add("updater", "Updates", "warn", "The last update didn't work, and the version before it is running.", "#/admin/updates", "See what happened",

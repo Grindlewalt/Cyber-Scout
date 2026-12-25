@@ -39,6 +39,9 @@ disagree, the code is right: fix the note.
 ## Deploying
 - `deploy/push.sh user@host` from a laptop, or `cyber-scout update` on the server. `cyber-scout doctor` / `status` / `backup` first.
   Back up `data/app.db` before schema changes. The owner decides when to deploy, push, publish a release or restart anything.
+- Linux without Docker: `install.sh --native` (`MODE=native` in `install.conf`); `deploy/native/cs-native.sh` stands in for `docker
+  compose`. A setting or service added to `docker-compose.yml` goes there too (`test_deploy_files.py` checks). No updates from the
+  web app there yet.
 - The updater needs its own access to the repo: ask the owner before adding a deploy key.
 - `PAUSE_PROCESSING=1` in `.env` keeps tracking off after a restart; Machines or Admin resumes it without one.
 - Don't change the big `pip install` line in the root Dockerfile without need (3.3 GB layer). After builds remove only *our* dangling

@@ -9463,6 +9463,12 @@
       "title": "Installed",
       "description": "false: no updater heartbeat in the last 3 minutes (not installed / stopped)"
      },
+     "native": {
+      "type": "boolean",
+      "title": "Native",
+      "description": "this server runs without Docker, where the updater doesn't work",
+      "default": false
+     },
      "state": {
       "type": "string",
       "enum": [
