@@ -72,3 +72,24 @@ def test_fix_form_merges_with_applied_fixes_and_waits_for_review(team, data):
     assert sc.delete(f"/events/{EV}/overrides/{M}").status_code == 202
     assert s.delete(f"/events/{EV}/overrides/{M}").status_code == 204
     assert M not in json.loads(p.read_text())
+
+
+def test_plain_words_with_a_colon_are_a_note_but_links_are_not(team):
+    sc = team["scout"]
+    for text in ("Auto data: 5 made, 1 missed", "Log file: on their laptop", "Broke, Tippy: intake chain snapped in Q31", "Do not pick: tips over"):
+        r = sc.post(f"/events/{EV}/notes", {"team": "frc254", "text": text})
+        assert r.status_code == 201 and r.json()["text"] == text, r.text
+    for text in ("see data:text/html,hi", "file:///etc/passwd", "javascript: alert(1)"):
+        assert sc.post(f"/events/{EV}/notes", {"team": "frc254", "text": text}).status_code == 422, text
+
+
+def test_one_request_returns_every_note_of_the_event(team):
+    """web/notes.js CS.notesAll reads the whole event once and groups it by team and match itself."""
+    sc, v = team["scout"], team["viewer"]
+    sc.post(f"/events/{EV}/notes", {"team": "frc254", "text": "a"})
+    sc.post(f"/events/{EV}/notes", {"match": M, "text": "b"})
+    nid = sc.post(f"/events/{EV}/notes", {"match": M, "team": "frc4911", "text": "c"}).json()["id"]
+    assert [(n["team"], n["match"], n["text"]) for n in v.get(f"/events/{EV}/notes").json()] == [
+        ("frc4911", M, "c"), (None, M, "b"), ("frc254", None, "a")]                                  # newest first
+    sc.delete(f"/notes/{nid}")
+    assert len(v.get(f"/events/{EV}/notes").json()) == 2                                        # deleted ones stay out

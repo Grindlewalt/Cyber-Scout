@@ -128,12 +128,60 @@
     }
    }
   },
+  "/app/v1/auth/device-key": {
+   "post": {
+    "tags": [
+     "auth"
+    ],
+    "summary": "A one-time key that signs your own next device in (15 minutes; ends when this device signs out)",
+    "operationId": "device_key_app_v1_auth_device_key_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/DeviceKeyIn"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DeviceKeyOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/app/v1/auth/key-login": {
    "post": {
     "tags": [
      "auth"
     ],
-    "summary": "Sign in with a one-time connection key from an admin (rate-limited); sets the session cookie",
+    "summary": "Sign in with a one-time connection key (rate-limited); sets the session cookie",
     "operationId": "key_login_app_v1_auth_key_login_post",
     "requestBody": {
      "content": {
@@ -426,7 +474,7 @@
     "tags": [
      "users"
     ],
-    "summary": "Make a one-time connection key that signs this account in (admin; replaces its unused one)",
+    "summary": "Make a one-time connection key that signs this account in (admin; earlier unused keys keep working, up to 5)",
     "operationId": "create_connect_key_app_v1_users__uid__connect_key_post",
     "parameters": [
      {
@@ -483,7 +531,7 @@
     "tags": [
      "users"
     ],
-    "summary": "Revoke this account's unused connection key (admin; 204 also when there was none)",
+    "summary": "Revoke all of this account's unused connection keys (admin; 204 also when there were none)",
     "operationId": "revoke_connect_key_app_v1_users__uid__connect_key_delete",
     "parameters": [
      {
@@ -706,6 +754,66 @@
       "content": {
        "application/json": {
         "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/app/v1/addresses": {
+   "get": {
+    "tags": [
+     "settings"
+    ],
+    "summary": "The server's addresses for links, and the Client's downloads (viewer+)",
+    "operationId": "get_addresses_app_v1_addresses_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AddressesOut"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "settings"
+    ],
+    "summary": "Set the addresses links use (admin)",
+    "operationId": "put_addresses_app_v1_addresses_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AddressesIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AddressesOut"
+        }
        }
       }
      },
@@ -996,7 +1104,7 @@
     "tags": [
      "scouting"
     ],
-    "summary": "Create/replace a picklist (strategist+; every version is kept)",
+    "summary": "Create/replace a picklist (strategist+; every version is kept; taken / tiers merge with newer saves)",
     "operationId": "put_picklist_app_v1_events__ev__picklists__name__put",
     "parameters": [
      {
@@ -1793,6 +1901,7 @@
      "sources"
     ],
     "summary": "Video sources of an event (viewer+)",
+    "description": "Each livestream carries `setup` {state: ok | waiting | warn | bad, detail, href, action, needed}: can its matches\nbe tracked, what is missing and what happens by itself (server/readiness.py); needed false = its matches are tracked\nfrom another video anyway.  `camera` {file, auto, checked_at, checked_by, accepted_at, accepted_by, verdict,\ncan_undo}: the camera in use; auto without checked_at = set up automatically, not checked by a person yet.",
     "operationId": "list_sources_app_v1_events__ev__sources_get",
     "parameters": [
      {
@@ -1875,13 +1984,56 @@
     }
    }
   },
+  "/app/v1/events/{ev}/readiness": {
+   "get": {
+    "tags": [
+     "sources"
+    ],
+    "summary": "Is this competition ready, or what is missing? (viewer+)",
+    "description": "The whole chain from the server's tracker to today's stream, its recorder and its camera, checked with the\ntracker's own rule (live/liveingest.py trackable): `ready`, or `next` = the one thing left.  See server/readiness.py.",
+    "operationId": "get_readiness_app_v1_events__ev__readiness_get",
+    "parameters": [
+     {
+      "name": "ev",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Ev"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ReadinessOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/app/v1/events/{ev}/video-mode": {
    "get": {
     "tags": [
      "sources"
     ],
     "summary": "Match video mode + livestream-only readiness (viewer+)",
-    "description": "video_mode: auto (per-match uploads, plus the livestream clip when the stream is trackable) or livestream\n(offseason: TBA gives the match list; every match is tracked from the recorded livestream, never an upload).\nchecks: what livestream-only mode needs (stream source, recorder, layout field box, calibration, TBA).\nsuggested / suggested_why: the default the Video page offers (livestream for an offseason event without\nmatch videos on TBA); chosen: an admin has set the mode (else the event runs on the default, auto).",
+    "description": "video_mode: auto (per-match uploads, plus the livestream clip when the stream is trackable) or livestream\n(offseason: TBA gives the match list; every match is tracked from the recorded livestream, never an upload).\nchecks: GET .../readiness checks.\nsuggested / suggested_why: the default the Video page offers (livestream for an offseason event without\nmatch videos on TBA); chosen: an admin has set the mode (else the event runs on the default, auto).",
     "operationId": "get_video_mode_app_v1_events__ev__video_mode_get",
     "parameters": [
      {
@@ -2454,6 +2606,106 @@
     }
    }
   },
+  "/app/v1/events/{ev}/sources/{sid}/auto-setup/confirm": {
+   "post": {
+    "tags": [
+     "sources"
+    ],
+    "summary": "A person checked the automatic set-up in use (admin)",
+    "description": "\"Looks right\": the camera that was accepted by itself (a \"good\" result; Admin option auto_accept) is no longer\nlabelled \"not checked by a person yet\", and no later automatic run replaces it.",
+    "operationId": "auto_setup_confirm_app_v1_events__ev__sources__sid__auto_setup_confirm_post",
+    "parameters": [
+     {
+      "name": "sid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Sid"
+      }
+     },
+     {
+      "name": "ev",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Ev"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/app/v1/events/{ev}/sources/{sid}/auto-setup/undo": {
+   "post": {
+    "tags": [
+     "sources"
+    ],
+    "summary": "Take the accepted automatic set-up back (admin)",
+    "description": "Puts the camera, boxes, view and carried pose back to what they were before the automatic set-up (or none: the\nstream isn't tracked then).  Its result stays as a candidate to accept by hand; it isn't accepted by itself again.\nMatches tracked with it keep their results.",
+    "operationId": "auto_setup_undo_app_v1_events__ev__sources__sid__auto_setup_undo_post",
+    "parameters": [
+     {
+      "name": "sid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Sid"
+      }
+     },
+     {
+      "name": "ev",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Ev"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/app/v1/events/{ev}/layout": {
    "get": {
     "tags": [
@@ -2969,6 +3221,7 @@
      "sources"
     ],
     "summary": "Save the fitted camera for the pipeline (admin)",
+    "description": "overhead: saved for the video it was made on (`file`, `source`): a livestream's goes to camera.json when that is\nfree or its own, else to camera_<sid>.json, so calibrating a second video never replaces the first one's camera.  A\nlivestream without a field box gets one from the fitted camera (field_box_added): the tracker needs both.",
     "operationId": "calib_accept_app_v1_events__ev__calibration__target__accept_post",
     "parameters": [
      {
@@ -3264,6 +3517,28 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/app/v1/admin/health": {
+   "get": {
+    "tags": [
+     "admin"
+    ],
+    "summary": "Is everything on the server working, or what is missing? (admin)",
+    "description": "The server's tracker, the TBA key, the robot detector file, free disk space (app data, videos), the recorder,\nhelping machines, the updater, and each competition that is on or starts soon (its video set-up and the streams of its\nlater days).  The setup wizard's last step and Admin poll it, so rows turn green while things start.",
+    "operationId": "get_health_app_v1_admin_health_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HealthOut"
         }
        }
       }
@@ -3966,7 +4241,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Processing code + model versions for client processors (admin)",
+    "summary": "Processing code + model versions for client processors (machines)",
     "operationId": "pipeline_app_v1_processing_pipeline_get",
     "responses": {
      "200": {
@@ -3987,7 +4262,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "The pipeline code tarball (admin; Range-resumable)",
+    "summary": "The pipeline code tarball (machines; Range-resumable)",
     "operationId": "pipeline_code_file_app_v1_processing_pipeline_code_tar_gz_get",
     "parameters": [
      {
@@ -4036,7 +4311,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "The robot detector model (admin; Range-resumable)",
+    "summary": "The robot detector model (machines; Range-resumable)",
     "operationId": "pipeline_model_app_v1_processing_pipeline_model_onnx_get",
     "responses": {
      "200": {
@@ -4056,7 +4331,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Claim the next match to track (admin; same claims + order as the worker)",
+    "summary": "Claim the next match to track (machines; same claims + order as the worker)",
     "operationId": "claim_next_app_v1_processing_claim_post",
     "requestBody": {
      "content": {
@@ -4097,7 +4372,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "The claimed match's livestream clip (admin; Range-resumable)",
+    "summary": "The claimed match's livestream clip (machines; Range-resumable)",
     "operationId": "job_clip_app_v1_processing__ev___key__clip_get",
     "parameters": [
      {
@@ -4157,7 +4432,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "The stream camera's calibrated view (process.view_ref) for the claimed match (admin)",
+    "summary": "The stream camera's calibrated view (process.view_ref) for the claimed match (machines)",
     "operationId": "job_view_app_v1_processing__ev___key__view_png_get",
     "parameters": [
      {
@@ -4214,7 +4489,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Keep the claim fresh; report progress (admin)",
+    "summary": "Keep the claim fresh; report progress (machines)",
     "operationId": "job_heartbeat_app_v1_processing__ev___key__heartbeat_post",
     "parameters": [
      {
@@ -4273,7 +4548,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Upload one result file of the claimed match (admin; JSON, optionally gzip; staged until complete)",
+    "summary": "Upload one result file of the claimed match (machines; JSON, optionally gzip; staged until complete)",
     "operationId": "job_result_app_v1_processing__ev___key__results__kind__put",
     "parameters": [
      {
@@ -4341,7 +4616,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Publish the uploaded results (matches last), keep the clip, release the claim (admin)",
+    "summary": "Publish the uploaded results (matches last), keep the clip, release the claim (machines)",
     "operationId": "job_complete_app_v1_processing__ev___key__complete_post",
     "parameters": [
      {
@@ -4400,7 +4675,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Give a claimed match back (admin)",
+    "summary": "Give a claimed match back (machines)",
     "operationId": "job_release_app_v1_processing__ev___key__release_post",
     "parameters": [
      {
@@ -4459,7 +4734,8 @@
     "tags": [
      "processing"
     ],
-    "summary": "Matches being tracked by processors right now (admin)",
+    "summary": "Matches being tracked by processors right now (machines)",
+    "description": "(a machine token sees its own claims only, and no failure reasons)",
     "operationId": "processing_status_app_v1_processing_status_get",
     "responses": {
      "200": {
@@ -4478,7 +4754,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "N random bytes: download speed to this server (admin; processors)",
+    "summary": "N random bytes: download speed to this server (machines)",
     "operationId": "speedtest_get_app_v1_processing_speedtest_get",
     "parameters": [
      {
@@ -4517,7 +4793,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Upload speed check: the body is read and dropped (admin; processors)",
+    "summary": "Upload speed check: the body is read and dropped (machines)",
     "operationId": "speedtest_post_app_v1_processing_speedtest_post",
     "responses": {
      "200": {
@@ -4536,7 +4812,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "A short sample of a recent livestream clip for the benchmark (admin)",
+    "summary": "A short sample of a recent livestream clip for the benchmark (machines)",
     "operationId": "sample_info_app_v1_processing_sample_get",
     "responses": {
      "200": {
@@ -4555,7 +4831,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "The first bytes of that clip (admin; Range-resumable)",
+    "summary": "The first bytes of that clip (machines; Range-resumable)",
     "operationId": "sample_file_app_v1_processing_sample_mp4_get",
     "parameters": [
      {
@@ -4607,7 +4883,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Clip only: get a livestream to record and cut (admin)",
+    "summary": "Clip only: get a livestream to record and cut (machines)",
     "operationId": "stream_claim_app_v1_processing_streams_claim_post",
     "requestBody": {
      "content": {
@@ -4646,7 +4922,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Clip only: keep the stream; -> TBA match start times and which clips to upload (admin)",
+    "summary": "Clip only: keep the stream; -> TBA match start times and which clips to upload (machines)",
     "operationId": "stream_heartbeat_app_v1_processing_streams__ev___aid__heartbeat_post",
     "parameters": [
      {
@@ -4705,7 +4981,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Clip only: stop recording this stream (admin)",
+    "summary": "Clip only: stop recording this stream (machines)",
     "operationId": "stream_release_app_v1_processing_streams__ev___aid__release_post",
     "parameters": [
      {
@@ -4764,7 +5040,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Clip only: start or resume a chunked clip upload -> the offset to send from (admin)",
+    "summary": "Clip only: start or resume a chunked clip upload -> the offset to send from (machines)",
     "operationId": "clip_begin_app_v1_processing_streams__ev___aid__clips__mid__post",
     "parameters": [
      {
@@ -4832,7 +5108,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Clip only: one chunk of the clip at ?offset= (admin; at most chunk_max bytes)",
+    "summary": "Clip only: one chunk of the clip at ?offset= (machines; at most chunk_max bytes)",
     "operationId": "clip_chunk_app_v1_processing_streams__ev___aid__clips__mid__data_put",
     "parameters": [
      {
@@ -4911,7 +5187,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Clip only: check the uploaded clip and register it as a livestream match record (admin)",
+    "summary": "Clip only: check the uploaded clip and register it as a livestream match record (machines)",
     "operationId": "clip_finish_app_v1_processing_streams__ev___aid__clips__mid__finish_post",
     "parameters": [
      {
@@ -4974,6 +5250,352 @@
     }
    }
   },
+  "/app/v1/machines": {
+   "get": {
+    "tags": [
+     "machines"
+    ],
+    "summary": "Every machine that tracks or records, what waits and what finished",
+    "operationId": "get_machines_app_v1_machines_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "machines"
+    ],
+    "summary": "Add a computer: a one-time machine key (admin)",
+    "operationId": "add_machine_app_v1_machines_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MachineIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/KeyOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/app/v1/machines/{mid}/key": {
+   "post": {
+    "tags": [
+     "machines"
+    ],
+    "summary": "A new one-time key for a computer (admin; replaces its unused one)",
+    "operationId": "new_machine_key_app_v1_machines__mid__key_post",
+    "parameters": [
+     {
+      "name": "mid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Mid"
+      }
+     }
+    ],
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/KeyOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/app/v1/machines/{mid}": {
+   "patch": {
+    "tags": [
+     "machines"
+    ],
+    "summary": "Pause, rename or prioritise a machine (admin) -> its entry of GET /machines",
+    "operationId": "patch_machine_app_v1_machines__mid__patch",
+    "parameters": [
+     {
+      "name": "mid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Mid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MachinePatch"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "machines"
+    ],
+    "summary": "Remove a computer: its token ends now, its matches are free (admin)",
+    "operationId": "remove_machine_app_v1_machines__mid__delete",
+    "parameters": [
+     {
+      "name": "mid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Mid"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/app/v1/machines/next": {
+   "put": {
+    "tags": [
+     "machines"
+    ],
+    "summary": "Track this match next (admin)",
+    "operationId": "track_next_app_v1_machines_next_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NextIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/app/v1/machines/failures/{ev}/{match}": {
+   "delete": {
+    "tags": [
+     "machines"
+    ],
+    "summary": "Let the machines try a match again (admin)",
+    "operationId": "forget_failures_app_v1_machines_failures__ev___match__delete",
+    "parameters": [
+     {
+      "name": "ev",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Ev"
+      }
+     },
+     {
+      "name": "match",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Match"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/app/v1/machines/join": {
+   "post": {
+    "tags": [
+     "machines"
+    ],
+    "summary": "Spend a one-time machine key -> the machine's token (public, rate-limited)",
+    "operationId": "join_app_v1_machines_join_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/JoinIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JoinOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/app/v1/machines/checkin": {
+   "post": {
+    "tags": [
+     "machines"
+    ],
+    "summary": "A computer says how it is (machine token or admin session; every interval_s)",
+    "operationId": "checkin_app_v1_machines_checkin_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CheckinIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/app/v1/admin/logs": {
    "get": {
     "tags": [
@@ -4994,6 +5616,25 @@
        "title": "Since"
       },
       "description": "role:seq pairs, comma separated: only newer lines"
+     },
+     {
+      "name": "role",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "maxLength": 80
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "only this role",
+       "title": "Role"
+      },
+      "description": "only this role"
      }
     ],
     "responses": {
@@ -5023,7 +5664,7 @@
     "tags": [
      "admin"
     ],
-    "summary": "Everything running and queued, per processor (admin)",
+    "summary": "Everything running and queued, per processor (admin; older pages: see GET /machines)",
     "operationId": "get_jobs_app_v1_admin_jobs_get",
     "responses": {
      "200": {
@@ -5040,6 +5681,84 @@
  },
  "components": {
   "schemas": {
+   "AddressOut": {
+    "properties": {
+     "url": {
+      "type": "string",
+      "title": "Url"
+     },
+     "kind": {
+      "type": "string",
+      "title": "Kind",
+      "description": "'internet' (opens anywhere) | 'lan' (only on the team network or Tailscale)"
+     },
+     "secure": {
+      "type": "boolean",
+      "title": "Secure",
+      "description": "https: phones can keep pages offline and copy with one tap"
+     }
+    },
+    "type": "object",
+    "required": [
+     "url",
+     "kind",
+     "secure"
+    ],
+    "title": "AddressOut"
+   },
+   "AddressesIn": {
+    "properties": {
+     "addresses": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 8,
+      "title": "Addresses",
+      "description": "[] = go back to the addresses admins open the app on"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "addresses"
+    ],
+    "title": "AddressesIn"
+   },
+   "AddressesOut": {
+    "properties": {
+     "addresses": {
+      "items": {
+       "$ref": "#/components/schemas/AddressOut"
+      },
+      "type": "array",
+      "title": "Addresses",
+      "description": "best first"
+     },
+     "share": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Share",
+      "description": "the one to put in a link; null when none is known yet"
+     },
+     "downloads": {
+      "$ref": "#/components/schemas/DownloadsOut"
+     }
+    },
+    "type": "object",
+    "required": [
+     "addresses",
+     "share",
+     "downloads"
+    ],
+    "title": "AddressesOut"
+   },
    "ApplyIn": {
     "properties": {
      "ytdlp": {
@@ -5134,6 +5853,232 @@
     "type": "object",
     "title": "CalibAcceptIn"
    },
+   "Check": {
+    "properties": {
+     "key": {
+      "type": "string",
+      "title": "Key"
+     },
+     "label": {
+      "type": "string",
+      "title": "Label"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "ok",
+       "waiting",
+       "warn",
+       "bad"
+      ],
+      "title": "State",
+      "description": "waiting = happens by itself; warn = works, worth a look; bad = no tracking until somebody acts"
+     },
+     "detail": {
+      "type": "string",
+      "title": "Detail"
+     },
+     "href": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Href",
+      "description": "the page that fixes it"
+     }
+    },
+    "type": "object",
+    "required": [
+     "key",
+     "label",
+     "state",
+     "detail"
+    ],
+    "title": "Check"
+   },
+   "CheckinIn": {
+    "properties": {
+     "processor": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$",
+      "title": "Processor"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "mode": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Mode"
+     },
+     "state": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "State"
+     },
+     "line": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Line"
+     },
+     "gpu": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Gpu"
+     },
+     "per_match_min": {
+      "anyOf": [
+       {
+        "type": "number",
+        "maximum": 100000.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Per Match Min"
+     },
+     "per_match_from": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Per Match From"
+     },
+     "done": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 1000000000.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Done"
+     },
+     "failed": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 1000000000.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Failed"
+     },
+     "current": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Current"
+     },
+     "client_version": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Client Version"
+     },
+     "platform": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Platform"
+     },
+     "last_error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Error"
+     },
+     "free_gb": {
+      "anyOf": [
+       {
+        "type": "number",
+        "maximum": 1000000000.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Free Gb"
+     }
+    },
+    "type": "object",
+    "required": [
+     "processor"
+    ],
+    "title": "CheckinIn",
+    "description": "Lenient on purpose: a newer Client may say more, and long text is clipped, not refused."
+   },
    "ClaimIn": {
     "properties": {
      "processor": {
@@ -5214,6 +6159,12 @@
        }
       ],
       "title": "Why"
+     },
+     "paused": {
+      "type": "boolean",
+      "title": "Paused",
+      "description": "no job because processing, or this machine, is paused (or was removed)",
+      "default": false
      },
      "counts": {
       "additionalProperties": true,
@@ -5439,6 +6390,31 @@
     ],
     "title": "ConnectKeyOut"
    },
+   "DeviceKeyIn": {
+    "properties": {},
+    "additionalProperties": false,
+    "type": "object",
+    "title": "DeviceKeyIn"
+   },
+   "DeviceKeyOut": {
+    "properties": {
+     "key": {
+      "type": "string",
+      "title": "Key",
+      "description": "XXXX-XXXX-XXXX-XXXX: shown once (only its hash is stored); signs one device in, once"
+     },
+     "expires_at": {
+      "type": "number",
+      "title": "Expires At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "key",
+     "expires_at"
+    ],
+    "title": "DeviceKeyOut"
+   },
    "DoneIn": {
     "properties": {
      "processor": {
@@ -5468,6 +6444,46 @@
      "processor"
     ],
     "title": "DoneIn"
+   },
+   "DownloadsOut": {
+    "properties": {
+     "url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Url"
+     },
+     "version": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Version"
+     },
+     "files": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Files"
+     }
+    },
+    "type": "object",
+    "required": [
+     "url",
+     "version",
+     "files"
+    ],
+    "title": "DownloadsOut"
    },
    "EnvIn": {
     "properties": {
@@ -5803,8 +6819,26 @@
      "needs_setup": {
       "type": "boolean",
       "title": "Needs Setup",
-      "description": "no camera calibration yet: matches are not tracked until Video setup",
+      "description": "matches can't be tracked yet: neither the match uploads nor the stream of the day (camera + field box) are set up",
       "default": true
+     },
+     "ready": {
+      "type": "boolean",
+      "title": "Ready",
+      "description": "GET /events/{ev}/readiness: a match played now is tracked",
+      "default": false
+     },
+     "ready_line": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Ready Line",
+      "description": "... its headline: ready, what we wait for, or the one thing left"
      }
     },
     "type": "object",
@@ -5984,6 +7018,50 @@
     "type": "object",
     "title": "HTTPValidationError"
    },
+   "HealthOut": {
+    "properties": {
+     "ok": {
+      "type": "boolean",
+      "title": "Ok",
+      "description": "nothing needs a person"
+     },
+     "headline": {
+      "type": "string",
+      "title": "Headline"
+     },
+     "next": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Next"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "what a person has to do first (with ok true: worth a look)"
+     },
+     "checks": {
+      "items": {
+       "$ref": "#/components/schemas/Check"
+      },
+      "type": "array",
+      "title": "Checks"
+     },
+     "at": {
+      "type": "number",
+      "title": "At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "ok",
+     "headline",
+     "next",
+     "checks",
+     "at"
+    ],
+    "title": "HealthOut"
+   },
    "InfoOut": {
     "properties": {
      "app": {
@@ -6020,6 +7098,79 @@
     ],
     "title": "InfoOut"
    },
+   "JoinIn": {
+    "properties": {
+     "key": {
+      "type": "string",
+      "maxLength": 200,
+      "title": "Key",
+      "default": ""
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 200
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name",
+      "description": "the computer's own name"
+     },
+     "platform": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 200
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Platform"
+     },
+     "client_version": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 200
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Client Version"
+     }
+    },
+    "type": "object",
+    "title": "JoinIn"
+   },
+   "JoinOut": {
+    "properties": {
+     "machine_id": {
+      "type": "string",
+      "title": "Machine Id"
+     },
+     "token": {
+      "type": "string",
+      "title": "Token",
+      "description": "csm_...: send as Authorization: Bearer on /processing/* and /machines/checkin"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     }
+    },
+    "type": "object",
+    "required": [
+     "machine_id",
+     "token",
+     "name"
+    ],
+    "title": "JoinOut"
+   },
    "KeyIn": {
     "properties": {
      "key": {
@@ -6044,7 +7195,7 @@
       "maxLength": 64,
       "minLength": 1,
       "title": "Key",
-      "description": "a connection key from an admin (XXXX-XXXX-XXXX-XXXX; case, spaces and dashes don't matter, O=0, I=L=1)"
+      "description": "a connection key from an admin or your other device (XXXX-XXXX-XXXX-XXXX; case, spaces and dashes don't matter, O=0, I=L=1)"
      }
     },
     "additionalProperties": false,
@@ -6053,6 +7204,35 @@
      "key"
     ],
     "title": "KeyLoginIn"
+   },
+   "KeyOut": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "key": {
+      "type": "string",
+      "title": "Key",
+      "description": "shown once, works once: M-XXXX-XXXX-XXXX-XXXX"
+     },
+     "expires_at": {
+      "type": "number",
+      "title": "Expires At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "key",
+     "expires_at"
+    ],
+    "title": "KeyOut"
    },
    "LayoutIn": {
     "properties": {
@@ -6116,6 +7296,65 @@
      "username"
     ],
     "title": "LoginIn"
+   },
+   "MachineIn": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 200,
+      "title": "Name",
+      "description": "what the page calls it, e.g. Sam's laptop"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "name"
+    ],
+    "title": "MachineIn"
+   },
+   "MachinePatch": {
+    "properties": {
+     "paused": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Paused"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 200
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "priority": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^(first|normal|last)$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Priority",
+      "description": "who gets the next ready match"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "MachinePatch"
    },
    "ManifestFile": {
     "properties": {
@@ -6232,6 +7471,68 @@
      "match"
     ],
     "title": "MediaItem"
+   },
+   "Next": {
+    "properties": {
+     "text": {
+      "type": "string",
+      "title": "Text"
+     },
+     "detail": {
+      "type": "string",
+      "title": "Detail"
+     },
+     "href": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Href"
+     },
+     "action": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Action",
+      "description": "button text for href"
+     }
+    },
+    "type": "object",
+    "required": [
+     "text",
+     "detail"
+    ],
+    "title": "Next"
+   },
+   "NextIn": {
+    "properties": {
+     "event": {
+      "type": "string",
+      "maxLength": 24,
+      "title": "Event"
+     },
+     "match": {
+      "type": "string",
+      "maxLength": 40,
+      "title": "Match"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "event",
+     "match"
+    ],
+    "title": "NextIn"
    },
    "NoteIn": {
     "properties": {
@@ -6475,6 +7776,18 @@
       ],
       "title": "Paused",
       "description": "pause match processing and site builds (null = PAUSE_PROCESSING in .env); the worker and processors follow it on their next check"
+     },
+     "auto_accept": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Auto Accept",
+      "description": "use a camera setup that measured well without waiting for an admin to accept it (null = on)"
      }
     },
     "additionalProperties": false,
@@ -6527,6 +7840,42 @@
    },
    "PicklistData": {
     "properties": {
+     "taken": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array",
+        "maxItems": 200
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Taken",
+      "description": "teams already on an alliance (alliance selection)"
+     },
+     "tiers": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "type": "integer",
+         "enum": [
+          1,
+          2
+         ]
+        },
+        "type": "object",
+        "maxProperties": 200
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tiers",
+      "description": "{team: 1 first pick | 2 second pick}"
+     },
      "stars": {
       "anyOf": [
        {
@@ -6592,13 +7941,13 @@
     "additionalProperties": false,
     "type": "object",
     "title": "PicklistData",
-    "description": "Strict shape (web/event.js): team keys and numeric weights only -- anything else is rejected, so a\nstrategist can't store markup that another user's browser renders (security audit finding 1)."
+    "description": "Strict shape (web/picks.js): team keys and numeric weights only -- anything else is rejected, so a\nstrategist can't store markup that another user's browser renders (security audit finding 1)."
    },
    "PicklistIn": {
     "properties": {
      "data": {
       "$ref": "#/components/schemas/PicklistData",
-      "description": "{stars:[team], dnp:[team], order:[team], weights:{metric: number}} (web/event.js)"
+      "description": "{stars:[team], dnp:[team], order:[team], weights:{metric: number}, taken:[team], tiers:{team: 1|2}} (web/picks.js); taken / tiers left out = keep the stored ones"
      },
      "base_version": {
       "anyOf": [
@@ -6610,7 +7959,18 @@
        }
       ],
       "title": "Base Version",
-      "description": "optimistic concurrency: 409 if the stored version differs"
+      "description": "optimistic concurrency: 409 if the stored version differs and both changed more than taken / tiers (those merge team by team)"
+     },
+     "base_marks": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PicklistMarks"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "taken / tiers as this device last got them from the server: what it changed is told from these (default: base_version's)"
      }
     },
     "additionalProperties": false,
@@ -6619,6 +7979,50 @@
      "data"
     ],
     "title": "PicklistIn"
+   },
+   "PicklistMarks": {
+    "properties": {
+     "taken": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array",
+        "maxItems": 200
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Taken",
+      "description": "teams already on an alliance (alliance selection)"
+     },
+     "tiers": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "type": "integer",
+         "enum": [
+          1,
+          2
+         ]
+        },
+        "type": "object",
+        "maxProperties": 200
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tiers",
+      "description": "{team: 1 first pick | 2 second pick}"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "PicklistMarks",
+    "description": "The per-team marks of a picklist. Two devices' marks merge team by team (merge_picklist), never a conflict."
    },
    "PicklistOut": {
     "properties": {
@@ -6807,6 +8211,23 @@
      "max_upload_bytes": {
       "type": "integer",
       "title": "Max Upload Bytes"
+     },
+     "media_writable": {
+      "type": "boolean",
+      "title": "Media Writable",
+      "description": "false: Clip only can't deliver and tracked matches keep no video",
+      "default": true
+     },
+     "media_why": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Media Why"
      }
     },
     "type": "object",
@@ -6905,6 +8326,67 @@
      "total"
     ],
     "title": "Progress"
+   },
+   "ReadinessOut": {
+    "properties": {
+     "event": {
+      "type": "string",
+      "title": "Event"
+     },
+     "ready": {
+      "type": "boolean",
+      "title": "Ready",
+      "description": "a match played now is tracked (after the event: its matches were)"
+     },
+     "headline": {
+      "type": "string",
+      "title": "Headline",
+      "description": "one sentence: ready, what we wait for, or the one thing left to do"
+     },
+     "next": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Next"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "what a person has to do first; with ready true: worth a look, not needed"
+     },
+     "checks": {
+      "items": {
+       "$ref": "#/components/schemas/Check"
+      },
+      "type": "array",
+      "title": "Checks"
+     },
+     "phase": {
+      "type": "string",
+      "enum": [
+       "before",
+       "on",
+       "after"
+      ],
+      "title": "Phase",
+      "description": "on = the days the recorder records (event dates +- 1 day)"
+     },
+     "at": {
+      "type": "number",
+      "title": "At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "event",
+     "ready",
+     "headline",
+     "next",
+     "checks",
+     "phase",
+     "at"
+    ],
+    "title": "ReadinessOut"
    },
    "Region": {
     "properties": {
@@ -7994,7 +9476,7 @@
        }
       ],
       "title": "Connect Key Expires",
-      "description": "expiry of the account's unused connection key, or null"
+      "description": "when the last of the account's unused connection keys runs out, or null"
      }
     },
     "type": "object",

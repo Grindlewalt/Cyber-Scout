@@ -1,13 +1,16 @@
-"""Team settings (team number, season goal, worker options), the TBA key, and TBA lookups for the wizard.
+"""Team settings (team number, season goal, worker options), the TBA key, TBA lookups for the wizard, and the server's own
+addresses (what a link, QR code or install line should point at).
 
 The TBA key is validated against TBA, stored server-side, and never returned (only `tba_key_set` + last 4 chars)."""
-import datetime
+import datetime, ipaddress, os, re, time
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .. import audit, db as DB, tba, textrules, workerconf
-from ..deps import User, require_role
+from ..config import cfg
+from ..deps import User, _trusted_addr, is_https, require_role
 
 router = APIRouter(tags=["settings"])
 
@@ -21,6 +24,8 @@ class Options(BaseModel):
     hubcam: bool | None = Field(None, description="optional driver-station camera pass (~1-2 min/match extra)")
     paused: bool | None = Field(None, description="pause match processing and site builds (null = PAUSE_PROCESSING "
                                                    "in .env); the worker and processors follow it on their next check")
+    auto_accept: bool | None = Field(None, description="use a camera setup that measured well without waiting for an "
+                                                       "admin to accept it (null = on)")
 
 
 class SettingsOut(BaseModel):
@@ -53,7 +58,7 @@ class KeyIn(BaseModel):
 
 # settings an admin can revert from the audit log (settings.* entries); never the TBA key
 REVERTIBLE_KEYS = ("team_number", "team_name", "season_goal", "setup_complete", "options",
-                   "lockdown", "passwordless_login", "scout_overrides")
+                   "lockdown", "passwordless_login", "scout_overrides", "addresses")
 
 
 def settings_snap(db, keys):
@@ -198,3 +203,155 @@ def tba_events(year: int | None = Query(None, ge=1992, le=2100), user: User = De
         except tba.TBAError:
             mine = []
     return {"year": year, "team_number": team, "team_events": mine, "events": allev}
+
+
+# ------------------------------------------------------------------ this server's addresses
+# What a link, a QR code or an install line should point at. The api sits behind nginx in a container and can't see the
+# machine's own addresses, so it learns them: the admin's list (setting "addresses") when there is one, else every address
+# a signed-in admin has opened the app on (setting "addresses_seen"). Only an admin's browser teaches it one: a teammate
+# must not be able to put a look-alike site into everybody's invite links.
+MAX_ADDR = 8
+SEEN_DAYS = 60
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOST_RE = re.compile(rf"^(?=.{{1,253}}$)(?:{_LABEL}\.)*(?!\d+$){_LABEL}$")
+_LAN_NAMES = (".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa", ".ts.net")
+_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$")
+
+
+def origin(url) -> str | None:
+    """http(s)://host[:port] of an address, written one way; None if it isn't one (or carries a user name)."""
+    try:
+        u = urlsplit(str(url).strip())
+        host, port = (u.hostname or "").lower().rstrip("."), u.port
+    except ValueError:
+        return None
+    if u.scheme not in ("http", "https") or "@" in u.netloc or "%" in host:
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+        host = f"[{ip}]" if ip.version == 6 else str(ip)
+    except ValueError:
+        if not _HOST_RE.match(host):
+            return None
+    return f"{u.scheme}://{host}" + ("" if port in (None, {"http": 80, "https": 443}[u.scheme]) else f":{port}")
+
+
+def _host(o):
+    try:
+        return (urlsplit(o).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _loopback(o) -> bool:
+    """Opens on the machine itself only."""
+    h = _host(o)
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+        return ip.is_loopback or ip.is_unspecified
+    except ValueError:
+        return False
+
+
+def _kind(o) -> str:
+    h = _host(o)
+    return "lan" if _trusted_addr(h) or ("." not in h and ":" not in h) or h.endswith(_LAN_NAMES) else "internet"
+
+
+def _here(request: Request) -> str | None:
+    """The address this request came in on, as the browser knows it, or None when that isn't certain. nginx passes the
+    host without its port; the page's own Referer has it, and only counts when it names the same host and scheme."""
+    raw = request.headers.get("host") or ""
+    o = origin(f"{'https' if is_https(request) else 'http'}://{raw}")
+    ref = origin(request.headers.get("referer") or "")
+    if o and ref and _host(o) == _host(ref) and o.split(":")[0] == ref.split(":")[0]:
+        return ref
+    return o if o and re.search(r":\d+$", raw) else None
+
+
+def _downloads(base) -> dict:
+    """The Client's files on this server (DATA/downloads, nginx serves them at /downloads/); its VERSION file says they
+    are complete."""
+    d = os.path.join(cfg.DATA, "downloads")
+    try:
+        with open(os.path.join(d, "VERSION")) as f:
+            v = re.sub(r"[^A-Za-z0-9._+-]", "", f.read(80).strip().split("\n")[0])[:40]
+        files = sorted(n for n in os.listdir(d) if n != "VERSION" and _FILE_RE.match(n)
+                       and os.path.isfile(os.path.join(d, n)) and not os.path.islink(os.path.join(d, n)))
+    except OSError:
+        return {"url": None, "version": None, "files": []}
+    return {"url": f"{base}/downloads" if base else None, "version": v or None, "files": files}
+
+
+class AddressOut(BaseModel):
+    url: str
+    kind: str = Field(description="'internet' (opens anywhere) | 'lan' (only on the team network or Tailscale)")
+    secure: bool = Field(description="https: phones can keep pages offline and copy with one tap")
+
+
+class DownloadsOut(BaseModel):
+    url: str | None
+    version: str | None
+    files: list[str]
+
+
+class AddressesOut(BaseModel):
+    addresses: list[AddressOut] = Field(description="best first")
+    share: str | None = Field(description="the one to put in a link; null when none is known yet")
+    downloads: DownloadsOut
+
+
+class AddressesIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    addresses: list[str] = Field(max_length=MAX_ADDR, description="[] = go back to the addresses admins open the app on")
+
+
+def _addresses_out(db, here) -> AddressesOut:
+    now = time.time()
+    urls = list(DB.get_setting(db, "addresses") or [])
+    if not urls:
+        seen = DB.get_setting(db, "addresses_seen", {}) or {}
+        urls = sorted((u for u, at in seen.items() if now - at < SEEN_DAYS * 86400), key=lambda u: -seen[u])
+    if here and here not in urls and not _loopback(here):
+        urls.append(here)
+    urls.sort(key=lambda u: (not u.startswith("https:"), _kind(u) != "internet"))       # stable: the admin's order stays
+    share = urls[0] if urls else here
+    return AddressesOut(addresses=[AddressOut(url=u, kind=_kind(u), secure=u.startswith("https:")) for u in urls],
+                        share=share, downloads=_downloads(share))
+
+
+@router.get("/addresses", response_model=AddressesOut, summary="The server's addresses for links, and the Client's downloads (viewer+)")
+def get_addresses(request: Request, user: User = Depends(require_role("viewer")), db=Depends(DB.get_db)):
+    here, now = _here(request), time.time()
+    if here and user.can("admin") and not _loopback(here):
+        seen = DB.get_setting(db, "addresses_seen", {}) or {}
+        if now - seen.get(here, 0) > 86400:                # once a day is enough to keep it
+            seen[here] = now
+            keep = sorted(seen, key=lambda u: -seen[u])[:MAX_ADDR]
+            DB.set_setting(db, "addresses_seen", {u: seen[u] for u in keep if now - seen[u] < SEEN_DAYS * 86400})
+    return _addresses_out(db, here)
+
+
+@router.put("/addresses", response_model=AddressesOut, summary="Set the addresses links use (admin)")
+def put_addresses(body: AddressesIn, request: Request, user: User = Depends(require_role("admin")),
+                  db=Depends(DB.get_db)):
+    urls = []
+    for raw in body.addresses:
+        s = raw.strip()[:300]
+        if s and "://" not in s:                           # "192.168.1.20:7560", "scout.example.org"
+            s = ("http://" if _kind("http://" + s) == "lan" else "https://") + s
+        o = origin(s)
+        if not o:
+            raise HTTPException(422, f"that isn't an address: {raw.strip()[:80]!r} (like https://scout.example.org or "
+                                     "http://192.168.1.20:7560)")
+        if _loopback(o):
+            raise HTTPException(422, f"{o} only opens on the server itself: use the address other devices open")
+        if o not in urls:
+            urls.append(o)
+    with DB.tx(db):
+        before = settings_snap(db, ["addresses"])
+        DB.set_setting(db, "addresses", urls or None)
+        audit.record(db, request, user, "settings.update", "addresses", None, before, settings_snap(db, ["addresses"]))
+    return _addresses_out(db, _here(request))

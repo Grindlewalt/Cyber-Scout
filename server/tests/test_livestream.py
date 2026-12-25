@@ -1,7 +1,7 @@
 """GET /events/{ev}/livestream: the recorder service's status file (live/liveingest.py)."""
 import json, time
 
-from server.routers import sources as R
+from server import readiness as R
 
 
 def _stream(data):
@@ -18,7 +18,7 @@ def _beat(data, age=0.0, **kw):
 
 
 def test_livestream_status(admin, data, monkeypatch):
-    monkeypatch.setattr(R, "_API_STARTED", time.time() - 3600)
+    monkeypatch.setattr(R, "API_STARTED", time.time() - 3600)
     r = admin.get("/events/2026wasam/livestream")
     assert r.status_code == 200 and r.json()["state"] == "no_source"
     evd = _stream(data)
@@ -40,7 +40,7 @@ def test_livestream_status(admin, data, monkeypatch):
 
 def test_livestream_status_starting(admin, data, monkeypatch):
     """A stream the service hasn't written a status for yet: starting while its heartbeat is fresh, never an outage."""
-    monkeypatch.setattr(R, "_API_STARTED", time.time() - 3600)
+    monkeypatch.setattr(R, "API_STARTED", time.time() - 3600)
     _stream(data)
     _beat(data, age=5)
     j = admin.get("/events/2026wasam/livestream").json()
@@ -63,10 +63,10 @@ def test_livestream_status_starting(admin, data, monkeypatch):
 
 def test_livestream_status_fresh_api_and_slow_check(admin, data, monkeypatch):
     evd = _stream(data)
-    monkeypatch.setattr(R, "_API_STARTED", time.time())          # the whole stack just started: no heartbeat yet
+    monkeypatch.setattr(R, "API_STARTED", time.time())          # the whole stack just started: no heartbeat yet
     j = admin.get("/events/2026wasam/livestream").json()
     assert j["state"] == "starting" and j["message"] == "The recorder service is starting."
-    monkeypatch.setattr(R, "_API_STARTED", time.time() - 3600)
+    monkeypatch.setattr(R, "API_STARTED", time.time() - 3600)
     # a stream-link check announced 120 s of work: 100 s without a write is not stale, 200 s is
     (evd / "livestream.json").write_text(json.dumps({"state": "starting", "updated": time.time() - 100, "expect_next_s": 120,
                                                      "message": "checking the stream link (YouTube @x live)"}))

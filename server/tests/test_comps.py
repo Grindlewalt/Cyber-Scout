@@ -96,7 +96,13 @@ def test_followed_events_carry_switcher_info(admin, data, monkeypatch):
                                                  "city": "Sammamish", "state_prov": "WA", "n_done": 54, "n_total": 74,
                                                  "updated": 1.0e9, "calibrated": True, "matches": [], "teams": []}))
     (data / "events" / B).mkdir(parents=True, exist_ok=True)
-    (data / "events" / B / "camera_url-abc.json").write_text("{}")         # a livestream camera counts
+    cam = data / "events" / B / "camera_url-abc.json"; cam.write_text("{}")
+    b = {e["key"]: e for e in admin.get("/events").json()}[B]
+    assert b["calibrated"] is True and b["needs_setup"] is True          # a stream's camera alone isn't enough to track it
+    (data / "events" / B / "sources.json").write_text(json.dumps({"sources": [{"id": "url-abc", "kind": "livestream",
+        "url": "https://www.twitch.tv/x", "enabled": True, "primary": True}]}))
+    (data / "events" / B / "layout.json").write_text(json.dumps({"sources": {"url-abc": {"W": 1920, "H": 1080, "regions": [
+        {"kind": "field", "box": [0, 0, 1920, 800]}]}}}))                   # ... with its field box it is
     evs = {e["key"]: e for e in admin.get("/events").json()}
     a = evs[A]
     assert (a["n_done"], a["n_total"], a["end_date"], a["city"]) == (54, 74, "2026-03-08", "Sammamish")

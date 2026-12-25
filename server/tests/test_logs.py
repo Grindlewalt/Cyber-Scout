@@ -33,6 +33,13 @@ def test_roles_and_since(team, data):
     assert [l["seq"] for l in r[0]["lines"]] == [4, 5] and r[1]["lines"] == [] and len(r[2]["lines"]) == 1
 
 
+def test_one_role_only(team, data):
+    put(data, "worker", 5); put(data, "recorder", 2)
+    r = team["admin"].get("/admin/logs?role=recorder&since=recorder:1").json()["roles"]
+    assert [x["role"] for x in r] == ["recorder"] and len(r[0]["lines"]) == 1
+    assert team["admin"].get("/admin/logs?role=../x").json()["roles"] == []
+
+
 def test_stale_is_not_alive(team, data):
     put(data, "worker", 2, at=time.time() - 200)
     put(data, "processor-old", 1, at=time.time() - 3 * 86400)

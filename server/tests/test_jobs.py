@@ -34,13 +34,14 @@ def busy(data):
     # claims: processor (live), a Client (live, progress), a stale one, a dead processor's
     w(ev / "claims" / f"{EV}_qm5.json", dict(by="gpu1", at=now - 5))
     w(ev / "claims" / f"{EV}_qm7.json", dict(by="app-u1-laptop", at=now - 5))
-    w(data / "processing" / EV / f"{EV}_qm7" / "job.json", dict(by="app-u1-laptop", progress=0.4, stage="processing", started=now - 70))
+    w(data / "processing" / EV / f"{EV}_qm7" / "job.json", dict(by="app-u1-laptop", progress=0.4, stage="processing", claimed_at=now - 70))
     w(ev / "claims" / f"{EV}_qm8.json", dict(by="app-u1-old", at=now - 5000))
     w(ev / "claims" / f"{EV}_qm6.json", dict(by="gpu0", at=now - 1000))
     w(ev / "status.json", {f"{EV}_qm1": dict(state="done", at=now - 100), f"{EV}_qm2": dict(state="failed", at=now - 50, note="could not read the clip"),
                            f"{EV}_qm9": dict(state="processing", at=now - 20)})
     w(data / "site" / "api" / EV / "event.json", dict(matches=[
-        dict(key=f"{EV}_qm3", short="Q3", state="pending", wait="queued", state_note="queued: tracked in match order"),
+        dict(key=f"{EV}_qm3", short="Q3", state="pending", wait="queued", state_note="queued: tracked in match order", live_ready=True),
+        dict(key=f"{EV}_qm11", short="Q11", state="pending", wait="queued", live_ready=False),
         dict(key=f"{EV}_qm4", short="Q4", state="pending", wait="video", state_note="no match video yet"),
         dict(key=f"{EV}_qm5", short="Q5", state="processing"),
         dict(key=f"{EV}_qm10", short="Q10", state="pending", wait="not_played"),
@@ -77,6 +78,9 @@ def test_snapshot(team, busy):
     assert not R["processor:gpu0"]["alive"] and R["processor:gpu0"]["current"] is None
     c = R["client:app-u1-laptop"]
     assert c["kind"] == "client" and c["current"]["progress"] == 0.4 and c["current"]["stage"] == "processing"
+    assert c["label"] == "laptop" and c["alive"] and 60 < d["now"] - c["current"]["since"] < 80        # (not the last heartbeat)
+    assert R["worker"]["label"] == "This server" and p["label"] == "This server, GPU 1 (RTX 3080)"
+    assert (p["gpu"]["device"], [c["index"] for c in p["gpu"]["cards"]]) == ("1", [1])     # not its container's 0
     assert "client:app-u1-old" not in R                                   # a stale claim is nobody's
     assert R["recorder"]["alive"]
     run = {(x["type"], x["key"]): x for x in d["running"]}
@@ -86,11 +90,24 @@ def test_snapshot(team, busy):
     assert run[("match", f"{EV}_qm9")]["by"] == "worker" and run[("match", f"{EV}_qm7")]["by"] == "client:app-u1-laptop"
     q = d["queued"]
     assert [v["id"] for v in q["videos"]] == ["a1"]                       # expired a5 dropped
-    assert [(m["label"], m["wait"]) for m in q["matches"]] == [("Q3", "queued"), ("Q4", "video")]
-    assert q["matches"][0]["note"] and "Clients" in q["matches"][0]["takers"] and q["counts"][EV] == {"queued": 1, "video": 1}
+    assert [(m["label"], m["wait"]) for m in q["matches"]] == [("Q3", "queued"), ("Q11", "queued"), ("Q4", "video")]
+    assert q["matches"][0]["note"] and "Clients" in q["matches"][0]["takers"] and q["counts"][EV] == {"queued": 2, "video": 1}
+    assert "this server only" in q["matches"][1]["takers"]                 # an upload is never handed to a Client
     rec = {(x["type"], x["key"]): x for x in d["recent"]}
     assert rec[("video", "a3")]["ok"] is False and rec[("video", "a3")]["error"] == "no video"
     assert rec[("match", f"{EV}_qm2")]["error"] == "could not read the clip" and rec[("match", f"{EV}_qm1")]["ok"]
+
+
+def test_a_silent_client_is_not_green(team, busy):
+    now, ev = time.time(), busy / "events" / EV
+    get = lambda: next((r for r in team["admin"].get("/admin/jobs").json()["runners"] if r["id"] == "client:app-u1-laptop"), None)
+    w(ev / "claims" / f"{EV}_qm7.json", dict(by="app-u1-laptop", at=now - 200, since=now - 900))
+    r = get()
+    assert r["alive"] and "asleep or offline" in r["note"]
+    w(ev / "claims" / f"{EV}_qm7.json", dict(by="app-u1-laptop", at=now - 400, since=now - 900))
+    assert get()["alive"] is False and get()["current"] is None
+    w(ev / "claims" / f"{EV}_qm7.json", dict(by="app-u1-laptop", at=now - 700, since=now - 900))
+    assert get() is None                                                   # its match is free again
 
 
 def test_garbage_and_symlinks(team, data, busy, tmp_path_factory):

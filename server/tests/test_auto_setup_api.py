@@ -1,6 +1,6 @@
 """Automatic set-up of a stream on the Video page: GET/POST /events/{ev}/sources/{sid}/auto-setup, .../overlay.jpg,
 .../accept (camera + layout + view like the wizard's accept, audited), PATCH dynamic (true / false / null = auto),
-and what GET /sources and the livestream-only checklist say about it.  The candidate files are written by hand here
+.../confirm and .../undo of one that was accepted by itself, and what GET /sources and the readiness checks say about it.  The candidate files are written by hand here
 (the job itself: tests/test_auto_setup.py)."""
 import json
 import time
@@ -97,7 +97,7 @@ def test_accept_saves_the_candidate_and_is_audited(admin, data, stream):
     r = admin.get(f"/events/{EV}/sources/{sid}/auto-setup/overlay.jpg")
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
     C = {c["key"]: c for c in admin.get(f"/events/{EV}/video-mode").json()["checks"]}
-    assert C["calibration"]["state"] == "bad" and "Accept" in C["calibration"]["detail"]
+    assert C["camera"]["state"] == "bad" and "accept it" in C["camera"]["detail"]
     assert C["source"]["state"] == "ok" and "every camera" in C["source"]["detail"]          # a broadcast, detected feed
     r = admin.post(f"/events/{EV}/sources/{sid}/auto-setup/accept")
     assert r.status_code == 200, r.text
@@ -113,7 +113,7 @@ def test_accept_saves_the_candidate_and_is_audited(admin, data, stream):
     src = next(s for s in admin.get(f"/events/{EV}/sources").json()["sources"] if s["id"] == sid)
     assert src["calibration"] == "camera.json" and src["auto_setup"]["accepted_file"] == "camera.json"
     C = {c["key"]: c for c in admin.get(f"/events/{EV}/video-mode").json()["checks"]}
-    assert C["calibration"]["state"] == "ok" and C["layout"]["state"] == "ok" and C["clock"]["state"] == "ok"
+    assert C["camera"]["state"] == "ok"
 
 
 def test_no_camera_candidate_cannot_be_accepted(admin, data, stream):
@@ -121,7 +121,7 @@ def test_no_camera_candidate_cannot_be_accepted(admin, data, stream):
     r = admin.post(f"/events/{EV}/sources/{stream}/auto-setup/accept")
     assert r.status_code == 409 and "locked-off" in r.json()["detail"]
     C = {c["key"]: c for c in admin.get(f"/events/{EV}/video-mode").json()["checks"]}
-    assert "calibrate by hand" in C["calibration"]["detail"]
+    assert C["camera"]["state"] == "bad" and "locked-off" in C["camera"]["detail"]
 
 
 def test_dynamic_patch_true_false_auto(admin, data, stream):
@@ -140,3 +140,29 @@ def test_dynamic_patch_true_false_auto(admin, data, stream):
     assert "dynamic" not in next(s for s in doc["sources"] if s["id"] == sid)
     e = [x for x in admin.get(f"/audit?event={EV}").json()["entries"] if x["action"] == "sources.dynamic"]
     assert len(e) == 2 and e[0]["target"] == sid
+
+
+def test_confirm_and_undo_of_an_accepted_set_up(admin, data, stream):
+    sid, evd = stream, data / "events" / EV
+    import server.readiness as RD
+    for what in ("confirm", "undo"):
+        assert admin.post(f"/events/{EV}/sources/{sid}/auto-setup/{what}").status_code == 409        # nothing in use
+    candidate(data, sid)
+    RD.SRC.accept_auto(str(evd), sid, RD.SRC.AUTO_BY, auto=True)                                     # the worker's sweep
+    src = lambda: next(s for s in admin.get(f"/events/{EV}/sources").json()["sources"] if s["id"] == sid)
+    assert src()["camera"]["auto"] and src()["camera"]["can_undo"] and not src()["camera"]["checked_at"]
+    r = admin.post(f"/events/{EV}/sources/{sid}/auto-setup/confirm")
+    assert r.status_code == 200 and r.json()["camera"]["checked_by"] == "Coach" and src()["setup"]["state"] == "ok"
+    r = admin.post(f"/events/{EV}/sources/{sid}/auto-setup/undo")
+    assert r.status_code == 200 and r.json()["restored"] is False and r.json()["in_use"] is None
+    assert not (evd / "camera.json").exists() and src()["camera"] is None and src()["auto_setup"]["undone_by"] == "Coach"
+    acts = {x["action"] for x in admin.get(f"/audit?event={EV}").json()["entries"]}
+    assert {"sources.auto_setup_confirm", "sources.auto_setup_undo"} <= acts
+
+
+def test_confirm_and_undo_are_for_admins(team, data, monkeypatch):
+    monkeypatch.setenv("MEDIA", str(data / "media"))
+    sid = team["admin"].post(f"/events/{EV}/sources", {"url": URL, "role": "dynamic"}).json()["id"]
+    for role in ("strategist", "scout", "viewer"):
+        for what in ("confirm", "undo"):
+            assert team[role].post(f"/events/{EV}/sources/{sid}/auto-setup/{what}").status_code == 403

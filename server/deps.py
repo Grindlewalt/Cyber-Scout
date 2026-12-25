@@ -37,6 +37,7 @@ class User:
     display_name: str
     role: str
     csrf: str = ""
+    net_locked: bool = False             # signed in without a password: this session only works on the team network
 
     def can(self, role: str) -> bool:
         return RANK[self.role] >= RANK[role]
@@ -147,7 +148,7 @@ def load_session(db, request: Request) -> User | None:
             return None
     if now - r["last_seen"] > 300:                       # throttle writes (auth_request hits this per file)
         db.execute("UPDATE sessions SET last_seen=? WHERE token_hash=?", (now, th))
-    return User(r["id"], r["username"], r["display_name"], r["role"], r["csrf"])
+    return User(r["id"], r["username"], r["display_name"], r["role"], r["csrf"], bool(r["net_locked"]))
 
 
 def check_csrf(request: Request, user: User | None):

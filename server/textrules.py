@@ -11,8 +11,9 @@ _INVISIBLE = re.compile("[­͏؜ᅟᅠ឴឵᠋-᠏​-‏‪-‮"
                         "⁠-⁯ㅤ︀-️﻿ﾠ￰-￻]")
 # something that would be a tag / comment / doctype if rendered as HTML ("<3" and "a < b" stay allowed)
 _TAG = re.compile(r"<(?:[/!?]?[A-Za-z]|!--)")
-# link schemes that execute or embed content if anything ever auto-links note text
-_SCHEME = re.compile(r"\b(?:javascript|vbscript|data|file)\s*:", re.I)
+# link schemes that execute or embed content if anything ever auto-links note text. data / file only with something right
+# after the colon: "auto data: 5 made" is a sentence, "data:text/html" a link
+_SCHEME = re.compile(r"\b(?:(?:javascript|vbscript)\s*:|(?:data|file)\s*:(?=\S))", re.I)
 _ENTITY = re.compile(r"&#?[A-Za-z0-9]{1,10};")
 
 MAX_NOTE_LINES = 60

@@ -1,6 +1,7 @@
 """Shared scouting data: picklists (with full version history), notes (plain text, soft delete / hide), identity
 overrides (scouts' fixes queued for strategist approval by default). Every change is in the audit log."""
 import json, os, re, threading, time
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -44,10 +45,23 @@ class PicklistVersionOut(BaseModel):
 WEIGHT_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,23}$")
 
 
-class PicklistData(BaseModel):
-    """Strict shape (web/event.js): team keys and numeric weights only -- anything else is rejected, so a
-    strategist can't store markup that another user's browser renders (security audit finding 1)."""
+class PicklistMarks(BaseModel):
+    """The per-team marks of a picklist. Two devices' marks merge team by team (merge_picklist), never a conflict."""
     model_config = ConfigDict(extra="forbid")
+    taken: list[str] | None = Field(None, max_length=200, description="teams already on an alliance (alliance selection)")
+    tiers: dict[str, Literal[1, 2]] | None = Field(None, max_length=200, description="{team: 1 first pick | 2 second pick}")
+
+    @field_validator("taken", "tiers")
+    @classmethod
+    def _mark_teams(cls, v):
+        if v is not None and not all(isinstance(t, str) and TEAM_RE.match(t) for t in v):
+            raise ValueError("team keys only, e.g. frc4911")
+        return v
+
+
+class PicklistData(PicklistMarks):
+    """Strict shape (web/picks.js): team keys and numeric weights only -- anything else is rejected, so a
+    strategist can't store markup that another user's browser renders (security audit finding 1)."""
     stars: list[str] | None = Field(None, max_length=200)
     dnp: list[str] | None = Field(None, max_length=200)
     order: list[str] | None = Field(None, max_length=200, description="custom (dragged) ranking, best first")
@@ -72,8 +86,47 @@ class PicklistData(BaseModel):
 
 class PicklistIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    data: PicklistData = Field(description="{stars:[team], dnp:[team], order:[team], weights:{metric: number}} (web/event.js)")
-    base_version: int | None = Field(None, description="optimistic concurrency: 409 if the stored version differs")
+    data: PicklistData = Field(description="{stars:[team], dnp:[team], order:[team], weights:{metric: number}, taken:[team], "
+                                           "tiers:{team: 1|2}} (web/picks.js); taken / tiers left out = keep the stored ones")
+    base_version: int | None = Field(None, description="optimistic concurrency: 409 if the stored version differs and both "
+                                                       "changed more than taken / tiers (those merge team by team)")
+    base_marks: PicklistMarks | None = Field(None, description="taken / tiers as this device last got them from the server: "
+                                             "what it changed is told from these (default: base_version's)")
+
+
+# ---- two devices, one list. Stars, do-not-picks, the order and the weights are one decision: when both sides changed them,
+# a strategist chooses (409). Taken marks and tiers are per team: each device's own changes are applied to the newest list, so
+# during alliance selection two people can tap teams off (also offline, sent late) without a question; the last write per team
+# wins.
+def _pl_list(d):
+    return (set(d.get("stars") or []), set(d.get("dnp") or []), d.get("order") or [], d.get("weights") or {})
+
+
+def merge_marks(base: dict, mine: dict, cur: dict) -> dict:
+    """-> {"taken", "tiers"}: what `mine` changed since `base`, applied to `cur` (a key `mine` leaves out didn't change)."""
+    out = {}
+    if "taken" in mine or "taken" in cur:
+        b, c = base.get("taken") or [], cur.get("taken") or []
+        m = mine.get("taken") if mine.get("taken") is not None else b
+        out["taken"] = [t for t in c if t in m or t not in b] + [t for t in m if t not in b and t not in c]
+    if "tiers" in mine or "tiers" in cur:
+        b, c = base.get("tiers") or {}, cur.get("tiers") or {}
+        m = mine.get("tiers") if mine.get("tiers") is not None else b
+        new = {t: m[t] if t in m and m[t] != b.get(t) else c.get(t) for t in {**c, **m} if t in m or t not in b}
+        out["tiers"] = {t: v for t, v in new.items() if v}
+    return out
+
+
+def merge_picklist(base: dict | None, mine: dict, cur: dict, base_marks: dict | None = None) -> dict | None:
+    """`mine` was made from `base` (None: there was no list yet), but the list is `cur` by now -> the merged list, or None
+    when both changed the list itself."""
+    if _pl_list(mine) in (_pl_list(base or {}), _pl_list(cur)):
+        out = dict(cur)
+    elif base is not None and _pl_list(cur) == _pl_list(base):
+        out = dict(mine)
+    else:
+        return None
+    return {**out, **merge_marks((base or {}) if base_marks is None else base_marks, mine, cur)}
 
 
 def _pl_name(name):
@@ -139,18 +192,28 @@ def get_picklist(name: str, ev: str = Depends(valid_event), user: User = Depends
 
 
 @router.put("/events/{ev}/picklists/{name}", response_model=PicklistOut,
-            summary="Create/replace a picklist (strategist+; every version is kept)")
+            summary="Create/replace a picklist (strategist+; every version is kept; taken / tiers merge with newer saves)")
 def put_picklist(name: str, body: PicklistIn, request: Request, ev: str = Depends(valid_event),
                  user: User = Depends(require_role("strategist")), db=Depends(DB.get_db)):
     _pl_name(name)
-    blob = json.dumps(body.data.model_dump(exclude_unset=True), separators=(",", ":"))
-    if len(blob) > MAX_PICKLIST_BYTES:
-        raise HTTPException(413, "picklist too large")
+    data = body.data.model_dump(exclude_unset=True)
+    marks = body.base_marks.model_dump(exclude_none=True) if body.base_marks else None
     rate_limit(user, "picklist")
     with DB.tx(db):
         r = _pl_row(db, ev, name)
-        if r and body.base_version is not None and body.base_version != r["version"]:
-            raise HTTPException(409, {"message": "changed by someone else", "current": _pl_out(db, r).model_dump()})
+        if r:
+            cur = json.loads(r["data"])
+            if body.base_version is None or body.base_version == r["version"]:
+                data.update(merge_marks(cur if marks is None else marks, data, cur))
+            else:
+                b = db.execute("SELECT data FROM picklist_versions WHERE event=? AND name=? AND version=?",
+                               (ev, name, body.base_version)).fetchone()
+                data = merge_picklist(json.loads(b["data"]) if b else None, data, cur, marks)
+                if data is None:
+                    raise HTTPException(409, {"message": "changed by someone else", "current": _pl_out(db, r).model_dump()})
+        blob = json.dumps(data, separators=(",", ":"))
+        if len(blob) > MAX_PICKLIST_BYTES:
+            raise HTTPException(413, "picklist too large")
         v = _pl_save(db, ev, name, blob, user)
         audit.record(db, request, user, "picklist.save", f"{ev}/{name}", ev,
                      {"version": r["version"]} if r else None, {"version": v})

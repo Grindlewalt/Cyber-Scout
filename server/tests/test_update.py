@@ -1,7 +1,7 @@
 """Admin -> Updates: the api only writes a fixed-schema request file and reads the host updater's status file.
 Covers permissions, the request file (schema, no injection, round trip through the updater's own validator), status
 parsing (whitelist / types / stale heartbeat), lockdown, CSRF, rate limit; plus the updater's pure helpers."""
-import importlib.util, json, os, sys, time
+import functools, hashlib, http.server, importlib.util, io, json, os, shutil, sys, tarfile, threading, time
 
 import pytest
 
@@ -272,7 +272,9 @@ def test_updater_conf_is_strict(tmp_path):
     p.write_text("REMOTE=git@github.com:Grindlewalt/Cyber-Scout.git\nBRANCH=main\nSSH_KEY=/opt/x/updater/deploy_key\n")
     c = UPD.load_conf(str(p))
     assert c["REMOTE"].startswith("git@") and c["MIN_FREE_GB"] == 1.0
-    for bad in ("REMOTE=--upload-pack=touch /tmp/x", "BRANCH=-x", "BRANCH=a..b", "SSH_KEY=key with space",
+    p.write_text("SITE=http://192.168.1.20:7580\n")
+    assert UPD.load_conf(str(p))["SITE"] == "http://192.168.1.20:7580"
+    for bad in ("SITE=file:///etc", "SITE=http://x/$(id)", "SITE=ftp://x", "SITE=http://a b", "REMOTE=--upload-pack=touch /tmp/x", "BRANCH=-x", "BRANCH=a..b", "SSH_KEY=key with space",
                 "NOPE=1", "MIN_FREE_GB=lots", "REMOTE=https://x/$(id)"):
         p.write_text(bad + "\n")
         with pytest.raises(UPD.Fail):
@@ -351,3 +353,110 @@ def test_updater_reads_containers(tmp_path, monkeypatch):
     assert ["docker", "inspect", "c1", "c2"] in calls                  # the one-off container isn't looked at
     assert not any(a[:3] in (["docker", "compose", "up"], ["docker", "compose", "start"]) for a in calls)
     assert U.parse_status({"heartbeat": time.time(), "services": sv}, time.time())["services"][0]["problem"]
+
+
+# ------------------------------------------------------------------ code from a downloads site (SITE in updater.conf)
+@pytest.fixture
+def site(tmp_path):
+    """A downloads site on this computer; site.publish(version, files) puts a new version on it."""
+    root = tmp_path / "www"
+    (root / "downloads").mkdir(parents=True)
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            got.append(self.path)
+    got = []
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(root)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    class Site:
+        url, asked, dir = f"http://127.0.0.1:{srv.server_port}", got, root / "downloads"
+
+        def publish(self, version, files, entry=None, checksum=None):
+            b = io.BytesIO()
+            with tarfile.open(fileobj=b, mode="w:gz") as t:
+                for n, body in files.items():
+                    i = tarfile.TarInfo("cyber-scout/" + n)
+                    i.size, i.mode = len(body), 0o755 if n.endswith(".sh") else 0o644
+                    t.addfile(i, io.BytesIO(body.encode()))
+                if entry:
+                    t.addfile(entry, io.BytesIO(b"x" * entry.size))
+            (self.dir / "cyberscout-src.tar.gz").write_bytes(b.getvalue())
+            (self.dir / "SHA256SUMS").write_text((checksum or hashlib.sha256(b.getvalue()).hexdigest()) + "  cyberscout-src.tar.gz\n")
+            (self.dir / "VERSION").write_text(f"{version} 2026-01-02 {self.url}\n")
+    yield Site()
+    srv.shutdown()
+    srv.server_close()
+
+
+V1 = {"deploy/docker-compose.yml": "services: {}\n", "web/a.js": "1\n", "run.sh": "#!/bin/sh\n", ".gitignore": "data/\n",
+      "live/data/kept": "ignored by .gitignore, still part of the code\n"}
+
+
+def stack_from(tmp_path, files, site_url):
+    st = tmp_path / "stack"
+    for n, body in files.items():
+        f = st / "app" / n
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(body)
+        f.chmod(0o755 if n.endswith(".sh") else 0o644)
+    for d in ("data", "updater"):
+        (st / d).mkdir()
+    (st / "docker-compose.yml").write_text("services: {}\n")
+    (st / "updater" / "updater.conf").write_text(f"SITE={site_url}\nAUTO_CHECK_HOURS=0\n")
+    u = UPD.Updater(str(st))
+    u.disk = lambda t: {"free_gb": 9, "need_gb": 1, "ok": True, "path": "/"}
+    u._active = lambda t: t
+    return u
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+def test_updates_from_a_downloads_site(tmp_path, site):
+    site.publish("aaaaaaa", V1)
+    old = {k: v for k, v in V1.items() if k != "live/data/kept"}                 # (.gitignore hides it in a plain copy)
+    u = stack_from(tmp_path, old, site.url)
+    u.do("check")
+    st = u.state
+    assert st["result"]["ok"], st["result"]
+    assert u.status_doc()["source"] == site.url and U.parse_status(u.status_doc(), UPD.now())["source"] == site.url
+    # files that aren't exactly the published ones: what was here before, so the published version is an update
+    assert [c["subject"] for c in st["changelog"]] == ["Version aaaaaaa"] and st["state"] == "ready"
+    first = u.fetch()
+    u.checkout(first)
+    assert (tmp_path / "stack/app/live/data/kept").exists() and os.access(tmp_path / "stack/app/run.sh", os.X_OK)
+    assert u.version_label() == "aaaaaaa"
+    n = len(site.asked)
+    u.do("check")
+    assert st["changelog"] == [] and "Up to date" in st["result"]["message"]
+    assert not any("src.tar.gz" in p for p in site.asked[n:])                      # the same version isn't downloaded again
+
+    site.publish("bbbbbbb", {**V1, "web/a.js": "2\n"})
+    u.do("check")
+    assert [c["subject"] for c in st["changelog"]] == ["Version bbbbbbb"]
+    assert st["touches"]["web"] and not st["touches"]["api"] and st["touches"]["worker"] is None
+    assert u.git("rev-parse", u.fetch() + "^") == first                            # one after the other, like commits
+    assert not [f for f in os.listdir(u.udir) if f.startswith(".site-")]
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+def test_a_site_cannot_plant_anything(tmp_path, site):
+    u = stack_from(tmp_path, V1, site.url)
+    link = tarfile.TarInfo("cyber-scout/link")
+    link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+    bad = [link] + [tarfile.TarInfo(n) for n in ("cyber-scout/../../escaped", "/abs/x", "cyber-scout/.git/hooks/post-checkout",
+                                                 "cyber-scout/.GIT/config", "top-level-file")]
+    for e in bad:
+        site.publish("ccccccc", V1, entry=e)
+        u.do("check")
+        assert u.state["result"]["ok"] is False and "unexpected entry" in u.state["result"]["message"], e.name
+    site.publish("ccccccc", V1, checksum="0" * 64)
+    u.do("check")
+    assert "doesn't match its checksum" in u.state["result"]["message"]
+    site.publish("ccccccc", {"readme": "something else"})
+    u.do("check")
+    assert "isn't Cyber-Scout" in u.state["result"]["message"]
+    (site.dir / "VERSION").unlink()
+    u.do("check")
+    assert "Couldn't get VERSION" in u.state["result"]["message"]
+    assert not (tmp_path / "escaped").exists() and not (tmp_path / "stack" / "escaped").exists()
+    assert not os.path.isdir(os.path.join(u.app, ".git"))                          # and app/ is as it was

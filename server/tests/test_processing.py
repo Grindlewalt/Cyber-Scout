@@ -60,6 +60,15 @@ def setup(admin, data, monkeypatch):
     return {"data": data, "evd": evd, "media": media, "ms": ms}
 
 
+def w_ready(setup, rows=None):
+    """The site's match rows (live/worker.py build_site): (match, wait, live_ready, note)."""
+    p = setup["data"] / "site" / "api" / EV / "event.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    rows = rows or [(f"qm{n}", "queued", True, None) for n in (1, 2, 3)]
+    p.write_text(json.dumps({"matches": [{"key": f"{EV}_{k}", "short": k.upper().replace("QM", "Q"), "time": i, "state": "pending", "wait": w,
+                                          "live_ready": r, "state_note": n} for i, (k, w, r, n) in enumerate(rows)]}))
+
+
 def claim(c, pid="lap1", **kw):
     r = c.post(P + "/claim", {"processor": pid, **kw})
     assert r.status_code == 200, r.text
@@ -129,7 +138,7 @@ def test_claim_job_contents(admin, setup):
     assert {"key": f"{EV}_qm2", "red": ["frc20", "frc21", "frc22"], "blue": ["frc23", "frc24", "frc25"]} in j["event"]["matches"]
     assert j["clip"]["url"] == f"/app/v1{P}/{EV}/{EV}_qm1/clip?processor=lap1" and j["clip"]["size"] == 256 * 40 + 5
     assert j["view_ref"]["url"].endswith("/view.png?processor=lap1")
-    assert j["heartbeat_s"] == 60 and j["claim_s"] == CL.CLAIM_S and j["pipeline"].startswith("p-")
+    assert j["heartbeat_s"] == 60 and j["claim_s"] == CL.APP_CLAIM_S and j["pipeline"].startswith("p-")
     s = json.dumps(j)
     assert "k" * 60 not in s and "tba_key" not in s       # no secrets
 

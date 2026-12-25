@@ -8,8 +8,8 @@ from .. import audit, db as DB, textrules, workerconf, workerstatus
 from ..config import cfg, CSRF_COOKIE, SESSION_COOKIE
 from ..deps import (User, client_ip, csrf_anonymous, load_session, lockdown_state, passwordless_policy, rate_limit,
                     require_role, set_csrf_cookie, set_session_cookies, via_public, USERNAME_RE)
-from ..security import (consteq, hash_password, login_limiter, new_token, normalize_connect_key, token_hash,
-                        verify_password)
+from ..security import (consteq, hash_password, login_limiter, new_connect_key, new_token, normalize_connect_key,
+                        token_hash, verify_password)
 
 router = APIRouter(tags=["auth"])
 
@@ -45,7 +45,7 @@ class LoginIn(BaseModel):
 
 class KeyLoginIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    key: str = Field(min_length=1, max_length=64, description="a connection key from an admin (XXXX-XXXX-XXXX-XXXX; "
+    key: str = Field(min_length=1, max_length=64, description="a connection key from an admin or your other device (XXXX-XXXX-XXXX-XXXX; "
                                                               "case, spaces and dashes don't matter, O=0, I=L=1)")
 
 
@@ -254,10 +254,52 @@ def login(body: LoginIn, request: Request, response: Response, db=Depends(DB.get
 
 
 KEY_INVALID = "that connection key isn't valid (it works once and expires; ask your admin for a new one)"
+MAX_KEYS = 5                 # unused connection keys per account
+DEVICE_KEY_S = 15 * 60       # a key someone makes for their own next device
+
+
+def add_connect_key(db, uid: int, by: int, ttl: float, session: str | None = None):
+    """A new one-time key for account uid (inside a transaction) -> (key, expires_at, expiry of the key it pushed out |
+    None). Unused keys keep working next to it; past MAX_KEYS the one that runs out first goes, so a person making
+    device keys (15 min) can't push out the invite an admin sent them (days)."""
+    key, now = new_connect_key(), time.time()
+    db.execute("DELETE FROM connect_keys WHERE expires_at<?", (now,))
+    live = db.execute("SELECT key_hash, expires_at FROM connect_keys WHERE user_id=? AND used_at IS NULL "
+                      "ORDER BY expires_at, created_at", (uid,)).fetchall()
+    out = live[:max(0, len(live) - MAX_KEYS + 1)]
+    db.executemany("DELETE FROM connect_keys WHERE key_hash=?", [(r["key_hash"],) for r in out])
+    db.execute("INSERT INTO connect_keys(key_hash,user_id,created_at,expires_at,created_by,by_session) VALUES(?,?,?,?,?,?)",
+               (token_hash(normalize_connect_key(key)), uid, now, now + ttl, by, session))
+    return key, now + ttl, out[-1]["expires_at"] if out else None
+
+
+class DeviceKeyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class DeviceKeyOut(BaseModel):
+    key: str = Field(description="XXXX-XXXX-XXXX-XXXX: shown once (only its hash is stored); signs one device in, once")
+    expires_at: float
+
+
+@router.post("/auth/device-key", response_model=DeviceKeyOut, status_code=201,
+             summary="A one-time key that signs your own next device in (15 minutes; ends when this device signs out)")
+def device_key(request: Request, body: DeviceKeyIn | None = None, user: User = Depends(require_role("viewer")),
+               db=Depends(DB.get_db)):
+    if user.net_locked:      # the key gives a full session: it must not turn a sign-in without a password into one
+        raise HTTPException(403, "you signed in without a password here, so this device can't sign others in: set a "
+                                 "password first, or sign in on the other device with your username")
+    rate_limit(user, "device_key")
+    with DB.tx(db):
+        key, exp, _ = add_connect_key(db, user.id, user.id, DEVICE_KEY_S,
+                                      token_hash(request.cookies.get(SESSION_COOKIE, "")))
+        audit.record(db, request, user, "auth.key_created", f"user:{user.id}",
+                     after={"expires_at": exp, "own_device": True})
+    return DeviceKeyOut(key=key, expires_at=exp)
 
 
 @router.post("/auth/key-login", response_model=SessionOut, dependencies=[Depends(csrf_anonymous)],
-             summary="Sign in with a one-time connection key from an admin (rate-limited); sets the session cookie")
+             summary="Sign in with a one-time connection key (rate-limited); sets the session cookie")
 def key_login(body: KeyLoginIn, request: Request, response: Response, db=Depends(DB.get_db)):
     ip = client_ip(request)
     wait = login_limiter.blocked(ip, "#key")
@@ -266,11 +308,15 @@ def key_login(body: KeyLoginIn, request: Request, response: Response, db=Depends
     k, now = normalize_connect_key(body.key), time.time()
     kh = token_hash(k) if k else None
     with DB.tx(db):          # BEGIN IMMEDIATE: of two parallel sign-ins with one key, the second sees used_at set
-        r = db.execute("SELECT k.user_id, k.expires_at, k.used_at, u.username, u.display_name, u.role, u.disabled "
+        # a device key ends with the session that made it: password change, "sign everyone out" and signing out cover it
+        r = db.execute("SELECT k.user_id, k.expires_at, k.used_at, u.username, u.display_name, u.role, u.disabled, "
+                       "k.by_session IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.token_hash=k.by_session "
+                       "AND s.net_locked=0) AS orphan "
                        "FROM connect_keys k JOIN users u ON u.id = k.user_id WHERE k.key_hash=?",
                        (kh,)).fetchone() if kh else None
         why = ("malformed" if not k else "unknown" if not r else "used" if r["used_at"] is not None
-               else "expired" if r["expires_at"] <= now else "disabled" if r["disabled"] else None)
+               else "expired" if r["expires_at"] <= now else "disabled" if r["disabled"]
+               else "device signed out" if r["orphan"] else None)
         if not why and db.execute("UPDATE connect_keys SET used_at=? WHERE key_hash=? AND used_at IS NULL",
                                   (now, kh)).rowcount != 1:
             why = "used"

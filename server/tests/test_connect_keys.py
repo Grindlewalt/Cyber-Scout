@@ -1,8 +1,9 @@
-"""One-time connection keys: an admin makes one for a teammate (POST /users/{uid}/connect-key), it signs that account
-in once (POST /auth/key-login), then it's spent; one per account, expires, revocable, never stored or logged."""
-import json, re, threading, time
+"""One-time connection keys: an admin makes one for a teammate (POST /users/{uid}/connect-key), or a signed-in person makes
+a short one for their own next device (POST /auth/device-key); it signs that account in once (POST /auth/key-login), then
+it's spent. Up to 5 unused ones per account, they expire, are revocable, and are never stored or logged."""
+import json, re, sqlite3, threading, time
 
-from server import db as DB
+from server import db as DB, idempotency
 from server.security import normalize_connect_key, token_hash
 
 from .conftest import new_client
@@ -71,17 +72,50 @@ def test_expired_key_is_refused_and_purged(team, app):
     assert c.execute("SELECT COUNT(*) FROM connect_keys").fetchone()[0] == 0     # purged on the way
 
 
-def test_new_key_replaces_the_old_one(team, app):
+def test_keys_work_next_to_each_other_up_to_five(team, app):
+    """One for the phone, one for the laptop: a new key doesn't cancel the one that was sent a minute ago."""
     admin = team["admin"]
     uid = uid_of(admin, "scout1")
     k1, k2 = make_key(admin, uid), make_key(admin, uid, hours=2)
     assert k1["key"] != k2["key"]
-    assert DB.connect().execute("SELECT COUNT(*) FROM connect_keys WHERE user_id=?", (uid,)).fetchone()[0] == 1
+    assert user_row(admin, uid)["connect_key_expires"] == k1["expires_at"]       # the one that lasts longest
+    assert log(admin, "auth.key_created")[0]["before"] is None
+    assert key_login(app, k1["key"])[1].status_code == 200
     assert user_row(admin, uid)["connect_key_expires"] == k2["expires_at"]
+    # past five unused ones the one that would run out first goes (k2: 2 hours)
+    ks = [make_key(admin, uid, hours=10 + i) for i in range(5)]
     e = log(admin, "auth.key_created")[0]
-    assert e["before"] == {"expires_at": k1["expires_at"]} and e["after"] == {"expires_at": k2["expires_at"]}
-    assert key_login(app, k1["key"])[1].status_code == 401
-    assert key_login(app, k2["key"])[1].status_code == 200
+    assert e["before"] == {"expires_at": k2["expires_at"]} and e["after"] == {"expires_at": ks[-1]["expires_at"]}
+    assert DB.connect().execute("SELECT COUNT(*) FROM connect_keys WHERE user_id=? AND used_at IS NULL", (uid,)).fetchone()[0] == 5
+    assert key_login(app, k2["key"])[1].status_code == 401
+    assert [key_login(app, k["key"])[1].status_code for k in ks] == [200] * 5
+    # another account's keys are never touched, and revoking takes all of one account's
+    other = make_key(admin, uid_of(admin, "viewer1"))
+    a, b = make_key(admin, uid), make_key(admin, uid)
+    assert admin.delete(f"/users/{uid}/connect-key").status_code == 204
+    assert [key_login(app, k["key"])[1].status_code for k in (a, b, other)] == [401, 401, 200]
+
+
+def test_old_database_drops_the_one_key_limit(data):
+    """A database from before several keys per account: rebuilt once, its keys keep working."""
+    c = sqlite3.connect(data / "app.db")
+    c.executescript("""
+      CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, display_name TEXT NOT NULL
+        DEFAULT '', pw_hash TEXT NOT NULL, role TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL,
+        updated_at REAL NOT NULL, last_login REAL, pw_strength INTEGER NOT NULL DEFAULT 2);
+      CREATE TABLE connect_keys (key_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE
+        CASCADE, created_at REAL NOT NULL, expires_at REAL NOT NULL, created_by INTEGER, used_at REAL);
+      INSERT INTO users(id,username,pw_hash,role,created_at,updated_at) VALUES (1,'coach','x','admin',0,0),(2,'kid','x','scout',0,0);
+      INSERT INTO connect_keys VALUES ('h1',1,10,4e9,1,NULL),('h2',2,20,4e9,1,30);
+    """)
+    c.commit(); c.close()
+    DB.init(); DB.init()                                                        # idempotent
+    c = DB.connect()
+    assert [tuple(r) for r in c.execute("SELECT key_hash,user_id,created_at,created_by,used_at,by_session FROM connect_keys "
+                                        "ORDER BY key_hash")] == [("h1", 1, 10, 1, None, None), ("h2", 2, 20, 1, 30, None)]
+    c.execute("INSERT INTO connect_keys(key_hash,user_id,created_at,expires_at) VALUES('h3',1,0,4e9)")      # a second one
+    c.execute("DELETE FROM users WHERE id=1")                                    # deleting the account still takes its keys
+    assert [r[0] for r in c.execute("SELECT key_hash FROM connect_keys")] == ["h2"]
 
 
 def test_revoke(team, app):
@@ -150,19 +184,20 @@ def test_hours_validation(team):
 
 
 def test_normalization(team, app, monkeypatch):
-    from server.routers import users
+    from server.routers import auth
     assert normalize_connect_key("7oql m9xa-p4hd w8ie") == "70Q1M9XAP4HDW81E"
     assert normalize_connect_key(" 70Q1-M9XA-P4HD-W81E\n") == "70Q1M9XAP4HDW81E"
     for bad in ("", "70Q1-M9XA-P4HD-W81", "70Q1-M9XA-P4HD-W81EE", "U0Q1-M9XA-P4HD-W81E", "70Q1_M9XA_P4HD_W81E",
                 "70Q1-M9XA-P4HD-W8!E", "７0Q1-M9XA-P4HD-W81E"):
         assert normalize_connect_key(bad) is None, bad
-    monkeypatch.setattr(users, "new_connect_key", lambda: "70Q1-M9XA-P4HD-W81E")
+    keys = iter(["70Q1-M9XA-P4HD-W81E", "70Q1-M9XA-P4HD-W81F"])
+    monkeypatch.setattr(auth, "new_connect_key", lambda: next(keys))
     admin = team["admin"]
     uid = uid_of(admin, "scout1")
     assert make_key(admin, uid)["key"] == "70Q1-M9XA-P4HD-W81E"
     assert key_login(app, "7oql m9xa-p4hd w8ie")[1].status_code == 200          # lowercase, O/0, L/1, I/1, spaces
     make_key(admin, uid)
-    assert key_login(app, "70q1m9xap4hdw81e")[1].status_code == 200             # no dashes
+    assert key_login(app, "70q1m9xap4hdw81f")[1].status_code == 200             # no dashes
     # not 16 characters of the alphabet: the same 401 (and it counts as a failed sign-in)
     for bad in ("70Q1-M9XA-P4HD-W81", "U0Q1-M9XA-P4HD-W81E"):
         _, r = key_login(app, bad)
@@ -270,3 +305,151 @@ def test_audit_and_storage_never_hold_the_key(team, app):
     # Activity "changes only": making / revoking a key is a change, signing in with one isn't
     ch = {e["action"] for e in admin.get("/audit?changes=true&limit=500").json()["entries"]}
     assert {"auth.key_created", "auth.key_revoked"} <= ch and not ch & {"auth.key_login", "auth.key_login_failed"}
+
+
+# ---- device keys: a signed-in person adds their own next device (POST /auth/device-key)
+def device_key(c):
+    r = c.post("/auth/device-key", {})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_device_key_signs_in_the_same_account_once(team, app):
+    scout = team["scout"]
+    t0 = time.time()
+    k = device_key(scout)
+    assert set(k) == {"key", "expires_at"} and KEY_RE.match(k["key"])
+    assert abs(k["expires_at"] - (t0 + 15 * 60)) < 30                            # short: it's for the phone in your hand
+    c, r = key_login(app, k["key"])
+    assert r.status_code == 200 and r.json()["user"]["username"] == "scout1" and r.json()["user"]["role"] == "scout"
+    assert scout.get("/auth/check").status_code == 204 and c.get("/auth/check").status_code == 204      # both stay in
+    assert key_login(app, k["key"])[1].status_code == 401
+    assert device_key(c)["key"] != k["key"]                                      # the new device can add the next one
+    e = log(team["admin"], "auth.key_created")[-1]
+    assert e["user"]["username"] == "scout1" and e["target"] == f"user:{uid_of(team['admin'], 'scout1')}"
+    assert e["after"] == {"expires_at": k["expires_at"], "own_device": True}
+
+
+def test_device_key_is_only_ever_for_yourself(team, app):
+    """Nobody can ask for someone else's, longer, or stronger: the body takes nothing, and the role is the account's own at
+    the moment the key is used."""
+    admin, scout = team["admin"], team["scout"]
+    uid = uid_of(admin, "scout1")
+    for body in ({"user_id": 1}, {"username": "coach"}, {"hours": 720}, {"role": "admin"}, {"expires_at": 4e9}, [1]):
+        assert scout.post("/auth/device-key", body).status_code == 422, body
+    anon = new_client(app)
+    anon.get("/session")
+    assert anon.post("/auth/device-key", {}).status_code == 401
+    assert scout.post("/auth/device-key", {}, csrf=False).status_code == 403
+    assert DB.connect().execute("SELECT COUNT(*) FROM connect_keys").fetchone()[0] == 0
+    k = device_key(scout)
+    assert admin.patch(f"/users/{uid}", {"role": "viewer"}).status_code == 200
+    assert key_login(app, k["key"])[1].json()["user"]["role"] == "viewer"
+
+
+def test_no_password_sign_in_cant_be_turned_into_a_full_one(team, app):
+    """Signed in without a password, a session only works on the team network. A key gives a full session, so such a
+    session must not be able to make one."""
+    admin = team["admin"]
+    assert admin.post("/users", {"username": "rookie", "display_name": "Rookie Ray", "role": "scout"}).status_code == 201
+    c = new_client(app)
+    assert c.login("rookie", "").status_code == 200
+    r = c.post("/auth/device-key", {})
+    assert r.status_code == 403 and "password" in r.json()["detail"]
+    assert DB.connect().execute("SELECT COUNT(*) FROM connect_keys").fetchone()[0] == 0
+    # with a password set, this same session is a full one
+    assert c.post("/auth/password", {"current_password": "", "new_password": "mine"}).status_code == 204
+    assert device_key(c)["key"]
+
+
+def test_device_key_dies_with_the_session_that_made_it(team, app):
+    """Whoever used an open laptop for a minute keeps nothing: signing it out, changing the password or "sign everyone out"
+    also ends the keys it made."""
+    admin, scout = team["admin"], team["scout"]
+
+    def refused(key):
+        r = key_login(app, key)[1]
+        return r.status_code == 401 and r.json()["detail"] == BAD and \
+            log(admin, "auth.key_login_failed")[0]["after"] == {"reason": "device signed out"}
+
+    def second():
+        c = new_client(app)
+        assert c.login("scout1", "password-scout").status_code == 200
+        return c
+    stolen = second()
+    k = device_key(stolen)
+    assert stolen.post("/auth/logout").status_code == 204 and refused(k["key"])
+    stolen = second()
+    k, mine = device_key(stolen), device_key(scout)
+    assert scout.post("/auth/password", {"current_password": "password-scout", "new_password": "another good one"}).status_code == 204
+    assert refused(k["key"])
+    assert key_login(app, mine["key"])[1].status_code == 200                       # the device that changed it stays in
+    k = device_key(scout)
+    assert admin.post("/admin/sessions/revoke", {}).status_code == 200 and refused(k["key"])
+    # ... while an admin's invite has no session behind it
+    k = make_key(admin, uid_of(admin, "scout1"))
+    assert admin.post("/admin/sessions/revoke", {}).status_code == 200
+    assert key_login(app, k["key"])[1].status_code == 200
+
+
+def test_device_keys_cant_push_out_an_invite_or_pile_up(team, app):
+    admin, scout = team["admin"], team["scout"]
+    uid = uid_of(admin, "scout1")
+    invite = make_key(admin, uid, hours=24)
+    codes = [scout.post("/auth/device-key", {}).status_code for _ in range(9)]
+    assert codes[:6] == [201] * 6 and set(codes[6:]) == {429}                     # 6 a minute
+    n = DB.connect().execute("SELECT COUNT(*) FROM connect_keys WHERE user_id=? AND used_at IS NULL", (uid,)).fetchone()[0]
+    assert n == 5
+    assert key_login(app, invite["key"])[1].status_code == 200
+
+
+def test_device_key_and_disabled_accounts_and_lockdown(team, app):
+    admin, scout = team["admin"], team["scout"]
+    uid = uid_of(admin, "scout1")
+    k = device_key(scout)
+    assert admin.patch(f"/users/{uid}", {"disabled": True}).status_code == 200
+    assert key_login(app, k["key"])[1].status_code == 401
+    assert scout.post("/auth/device-key", {}).status_code == 401
+    assert admin.patch(f"/users/{uid}", {"disabled": False}).status_code == 200
+    assert key_login(app, k["key"])[1].status_code == 401                          # still dead
+    assert admin.patch("/admin/security", {"lockdown": True}).status_code == 200    # an admin is looking into something:
+    assert team["viewer"].post("/auth/device-key", {}).status_code == 423           # no new ways in for the others
+    assert device_key(admin)["key"]
+
+
+def test_device_key_is_never_stored(team, app):
+    scout = team["scout"]
+    h = {"X-CSRF-Token": scout.tc.cookies.get("cs_csrf"), "Idempotency-Key": "same-key-2"}
+    r1, r2 = (scout.tc.post("/app/v1/auth/device-key", json={}, headers=h) for _ in range(2))
+    assert r1.status_code == r2.status_code == 201 and "Idempotent-Replayed" not in r2.headers
+    assert r1.headers["cache-control"] == "no-store"
+    ks = [r.json()["key"] for r in (r1, r2)]
+    assert ks[0] != ks[1]
+    secrets_ = ks + [normalize_connect_key(k) for k in ks]
+    db = DB.connect()
+    for table in ("audit_log", "connect_keys", "idempotency", "sessions", "settings"):
+        blob = json.dumps([list(r) for r in db.execute(f"SELECT * FROM {table}")], default=str)
+        assert not any(s in blob for s in secrets_), table
+
+
+def test_every_route_that_answers_with_a_secret_is_never_replayed_from_storage(app):
+    """An Idempotency-Key answer is stored for 48 h: no route that hands out a key or token may be among them."""
+    spec = app.openapi()
+
+    def props(schema):
+        ref = (schema or {}).get("$ref")
+        return (spec["components"]["schemas"][ref.rsplit("/", 1)[1]] if ref else schema or {}).get("properties", {})
+    found = set()
+    for path, ops in spec["paths"].items():
+        for m, op in ops.items():
+            if m not in ("post", "put", "patch", "delete"):
+                continue
+            for code, r in op.get("responses", {}).items():
+                ps = props(((r.get("content") or {}).get("application/json") or {}).get("schema")) if code[0] == "2" else {}
+                if any(n in ("token", "secret", "password") or "shown once" in str(p.get("description")) for n, p in ps.items()):
+                    found.add(path)
+    assert {"/app/v1/users/{uid}/connect-key", "/app/v1/auth/device-key"} <= found
+    real = [re.sub(r"\{[^}]+\}", "7", p) for p in found] + [
+        "/app/v1/machines", "/app/v1/machines/7/key", "/app/v1/machines/join"]
+    for p in real:
+        assert p in idempotency.EXCLUDE or idempotency.EXCLUDE_RE.fullmatch(p), p

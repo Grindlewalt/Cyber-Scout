@@ -8,8 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from .. import audit, db as DB, textrules
 from ..config import cfg
 from ..deps import User, require_role
-from ..security import hash_password, new_connect_key, normalize_connect_key, token_hash
-from .auth import check_display_name, check_password_policy, check_username
+from ..security import hash_password
+from .auth import add_connect_key, check_display_name, check_password_policy, check_username
 
 router = APIRouter(prefix="/users", tags=["users"])
 Role = Literal["viewer", "scout", "strategist", "admin"]
@@ -25,7 +25,7 @@ class UserOut(BaseModel):
     last_login: float | None
     active_sessions: int
     has_password: bool
-    connect_key_expires: float | None = Field(description="expiry of the account's unused connection key, or null")
+    connect_key_expires: float | None = Field(description="when the last of the account's unused connection keys runs out, or null")
 
 
 class UserCreate(BaseModel):
@@ -60,7 +60,7 @@ class ConnectKeyOut(BaseModel):
 def _out(db, uid=None):
     now = time.time()
     q = ("SELECT u.*, (SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id AND s.expires_at>?) AS n, "
-         "(SELECT k.expires_at FROM connect_keys k WHERE k.user_id=u.id AND k.used_at IS NULL AND k.expires_at>?) "
+         "(SELECT MAX(k.expires_at) FROM connect_keys k WHERE k.user_id=u.id AND k.used_at IS NULL AND k.expires_at>?) "
          "AS ck FROM users u" + (" WHERE u.id=?" if uid else "") + " ORDER BY u.username")
     rows = db.execute(q, (now, now, uid) if uid else (now, now)).fetchall()
     return [UserOut(id=r["id"], username=r["username"], display_name=r["display_name"], role=r["role"],
@@ -70,10 +70,9 @@ def _out(db, uid=None):
 
 
 def _active_key(db, uid, now):
-    """Expiry of the account's unused, unexpired connection key, or None."""
-    r = db.execute("SELECT expires_at FROM connect_keys WHERE user_id=? AND used_at IS NULL AND expires_at>?",
-                   (uid, now)).fetchone()
-    return r["expires_at"] if r else None
+    """Expiry of the last of the account's unused, unexpired connection keys, or None."""
+    return db.execute("SELECT MAX(expires_at) FROM connect_keys WHERE user_id=? AND used_at IS NULL AND expires_at>?",
+                      (uid, now)).fetchone()[0]
 
 
 def _snap(r):
@@ -175,30 +174,26 @@ def delete_user(uid: int, request: Request, user: User = Depends(require_role("a
 
 
 @router.post("/{uid}/connect-key", response_model=ConnectKeyOut, status_code=201,
-             summary="Make a one-time connection key that signs this account in (admin; replaces its unused one)")
+             summary="Make a one-time connection key that signs this account in (admin; earlier unused keys keep working, "
+                     "up to 5)")
 def create_connect_key(uid: int, request: Request, body: ConnectKeyIn | None = None,
                        user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
     hours = (body or ConnectKeyIn()).hours
-    key, now = new_connect_key(), time.time()
-    exp = now + hours * 3600
     with DB.tx(db):
         r = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
         if not r:
             raise HTTPException(404, "no such user")
         if r["disabled"]:
             raise HTTPException(409, "that account is disabled: enable the account first")
-        old = _active_key(db, uid, now)
-        db.execute("DELETE FROM connect_keys WHERE user_id=? OR expires_at<?", (uid, now))
-        db.execute("INSERT INTO connect_keys(key_hash,user_id,created_at,expires_at,created_by) VALUES(?,?,?,?,?)",
-                   (token_hash(normalize_connect_key(key)), uid, now, exp, user.id))
-        # never the key itself: only when it stops working (and the one it replaced)
+        key, exp, old = add_connect_key(db, uid, user.id, hours * 3600)
+        # never the key itself: only when it stops working (and the one it pushed out)
         audit.record(db, request, user, "auth.key_created", f"user:{uid}",
                      before={"expires_at": old} if old else None, after={"expires_at": exp})
     return ConnectKeyOut(key=key, user_id=uid, username=r["username"], display_name=r["display_name"], expires_at=exp)
 
 
 @router.delete("/{uid}/connect-key", status_code=204,
-               summary="Revoke this account's unused connection key (admin; 204 also when there was none)")
+               summary="Revoke all of this account's unused connection keys (admin; 204 also when there were none)")
 def revoke_connect_key(uid: int, request: Request, user: User = Depends(require_role("admin")),
                        db=Depends(DB.get_db)):
     now = time.time()

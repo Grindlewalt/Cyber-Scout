@@ -9,9 +9,9 @@ A signed-in POST/PUT/PATCH/DELETE with `Idempotency-Key: <1-128 chars of A-Z a-z
   * same key while the first is still running: waits up to ~10 s for it, then 429 + Retry-After (not 409, so an
     outbox never mistakes it for a picklist conflict; retry later and get the replay).
 Not stored (so a retry runs again): 5xx and transient refusals (401, 403, 408, 423, 425, 429). Requests without
-the header, without a session, and sign-in / sign-out / password / setup, /sync/bundle (a download) and
-/users/<id>/connect-key (its answer is a one-time key: never stored) are passed through unchanged. Runs inside the
-CSRF guard (main.py), so a replay still needs a valid CSRF header."""
+the header, without a session, and sign-in / sign-out / password / setup, /sync/bundle (a download) and every route
+that answers with a key or token (connection keys, device keys, machine keys: a secret is never stored) are passed
+through unchanged. Runs inside the CSRF guard (main.py), so a replay still needs a valid CSRF header."""
 import asyncio, hashlib, re, time
 
 from starlette.concurrency import run_in_threadpool
@@ -47,8 +47,9 @@ SAFE = {"GET", "HEAD", "OPTIONS"}
 # sign-in / out / password / setup set cookies (not replayed); the bundle is a download
 EXCLUDE = {PREFIX + p for p in ("/sync/bundle", "/setup", "/auth/login", "/auth/key-login", "/auth/logout",
                                 "/auth/password")}
-# a new connection key is a secret shown once: its answer must not sit in the idempotency table for 48 h
-EXCLUDE_RE = re.compile(re.escape(PREFIX) + r"/users/[^/]+/connect-key")
+# answers that hold a key or token (shown once) must not sit in the idempotency table for 48 h: a new route that hands one
+# out belongs here (test_connect_keys.py checks every such route of the app)
+EXCLUDE_RE = re.compile(re.escape(PREFIX) + r"/(?:users/[^/]+/connect-key|auth/device-key|machines(?:/[^/]+/key|/join)?)")
 NOT_STORED = {401, 403, 408, 423, 425, 429}
 _last_purge = [0.0]
 

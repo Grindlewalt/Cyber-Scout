@@ -29,14 +29,16 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
--- one-time connection keys: an admin hands one to a teammate, it signs their Client in once; one per account
+-- one-time connection keys: each signs one device in, once. An admin makes one for a teammate, or a signed-in person
+-- makes a short one for their own next device; up to routers/auth.py MAX_KEYS unused ones per account
 CREATE TABLE IF NOT EXISTS connect_keys (
   key_hash TEXT PRIMARY KEY,             -- sha256 of the normalized key; the key itself is never stored
-  user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at REAL NOT NULL,
   expires_at REAL NOT NULL,
-  created_by INTEGER,                    -- the admin who made it (no FK)
-  used_at REAL                           -- set by the sign-in that spent it; kept until expiry so a reuse is audited
+  created_by INTEGER,                    -- who made it (no FK)
+  used_at REAL,                          -- set by the sign-in that spent it; kept until expiry so a reuse is audited
+  by_session TEXT                        -- device keys: the session (token_hash) that made it; the key dies with it
 );
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -148,6 +150,7 @@ MIGRATIONS = [
     ("events", "city", "ALTER TABLE events ADD COLUMN city TEXT"),
     ("events", "state_prov", "ALTER TABLE events ADD COLUMN state_prov TEXT"),
     ("events", "country", "ALTER TABLE events ADD COLUMN country TEXT"),
+    ("connect_keys", "by_session", "ALTER TABLE connect_keys ADD COLUMN by_session TEXT"),
 ]
 
 _extra = []
@@ -166,6 +169,25 @@ def connect():
     return c
 
 
+def _many_keys(c):
+    """connect_keys used to allow one key per account (UNIQUE user_id). SQLite can't drop a constraint, so the table is
+    rebuilt, once, with its rows."""
+    def one_each():
+        return any(r["unique"] and [i["name"] for i in c.execute(f"PRAGMA index_info('{r['name']}')")] == ["user_id"]
+                   for r in c.execute("PRAGMA index_list(connect_keys)").fetchall())
+    if not one_each():
+        return
+    with tx(c):
+        if not one_each():
+            return
+        cols = "key_hash, user_id, created_at, expires_at, created_by, used_at, by_session"
+        ddl = CORE_SCHEMA.split("CREATE TABLE IF NOT EXISTS connect_keys", 1)[1].split(");", 1)[0]
+        c.execute("CREATE TABLE connect_keys_new" + ddl + ")")
+        c.execute(f"INSERT INTO connect_keys_new({cols}) SELECT {cols} FROM connect_keys")
+        c.execute("DROP TABLE connect_keys")
+        c.execute("ALTER TABLE connect_keys_new RENAME TO connect_keys")
+
+
 def init():
     os.makedirs(os.path.dirname(cfg.DB_PATH), exist_ok=True)
     c = connect()
@@ -175,6 +197,8 @@ def init():
         for table, col, ddl in MIGRATIONS:
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
                 c.execute(ddl)
+        _many_keys(c)
+        c.execute("CREATE INDEX IF NOT EXISTS connect_keys_user ON connect_keys(user_id)")
         # picklists saved before version history existed: keep their current version as history
         c.execute("INSERT OR IGNORE INTO picklist_versions(event,name,version,data,updated_at,updated_by) "
                   "SELECT event,name,version,data,updated_at,updated_by FROM picklists")

@@ -42,7 +42,8 @@ ENV_FORMATS = {
 ENV_KINDS = ("bool", "int", "choice", *ENV_FORMATS)
 ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,40}$")
 INSTALL_HINT = ("On the server, in the Cyber-Scout folder (e.g. /opt/cyber-scout): "
-                "sudo ./app/deploy/updater/install-updater.sh   (or re-run install.sh and answer yes to the updater)")
+                "sudo ./app/deploy/updater/install-updater.sh   (or run the installer again and say yes to the update "
+                "helper). Without it: cyber-scout update, on the server.")
 
 # admins skip the generic write budget; update requests get their own small one
 limiter = WriteLimiter()
@@ -238,6 +239,7 @@ def parse_status(raw, t_now=None):
         "state": st,
         "action": raw.get("action") if raw.get("action") in ACTIONS else None,
         "branch": _s(raw.get("branch"), 100),
+        "source": _s(raw.get("source"), 300),              # shown only; it is chosen in updater.conf on the host
         "current": _commit(raw.get("current")),
         "latest": _commit(raw.get("latest")),
         "previous": _commit(raw.get("previous")),

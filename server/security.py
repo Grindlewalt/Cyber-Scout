@@ -112,6 +112,7 @@ class WriteLimiter:
         "picklist": [(60, 60), (3600, 1200)],       # picklist saves / deletes / restores
         "override": [(60, 20), (3600, 200)],        # identity fixes + requests
         "profile": [(3600, 10)],                    # display-name changes
+        "device_key": [(60, 6), (3600, 30)],        # sign-in keys for your own next device
     }
 
     def __init__(self):

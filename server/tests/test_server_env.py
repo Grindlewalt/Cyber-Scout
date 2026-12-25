@@ -2,7 +2,7 @@
 Covers the api (permissions, strict values, request round trip through the updater's validator, busy rules, status
 parsing), the updater's pure .env helpers, and a whole env run against a fake `docker` (apply, health with scaled
 processors, automatic rollback of .env)."""
-import json, os, re, stat, sys, time
+import json, os, re, stat, sys, time, types
 
 import pytest
 
@@ -240,7 +240,10 @@ def stack(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_DOCKER_LOG", str(tmp_path / "docker.log"))
     clock = [1_800_000_000.0]                                # health waits 10 s of "good": a fake clock, no real sleep
     monkeypatch.setattr(UPD, "now", lambda: clock[0])
-    monkeypatch.setattr(UPD.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    # only the updater's own sleeps move the clock: patching time.sleep itself also caught subprocess's wait loop, which
+    # ran the fake 300 s out on a busy computer
+    monkeypatch.setattr(UPD, "time", types.SimpleNamespace(**{
+        **vars(time), "sleep": lambda s: clock.__setitem__(0, clock[0] + s)}))
     return st
 
 
@@ -279,6 +282,16 @@ def test_env_run_applies_and_rolls_back(stack, tmp_path):
     u.do("env", env={"PROCESSORS_GPU1": "2"})
     assert u.state["env_result"]["ok"] is True and "Nothing to change" in u.state["env_result"]["message"]
     assert (tmp_path / "docker.log").read_text().count("compose up") == n
+
+
+def test_changing_only_the_tracking_jobs_leaves_the_recorder_alone(stack, tmp_path):
+    u = UPD.Updater(str(stack))
+    u.do("env", env=UPD.validate_env({"PROCESSORS_GPU1": "1"}))
+    assert u.state["env_result"]["ok"] is True, u.state["env_result"]
+    ups = [l for l in (tmp_path / "docker.log").read_text().splitlines() if l.startswith("compose up")]
+    assert ups == ["compose up -d --no-build --no-deps processor-gpu1"]
+    u.do("env", env=UPD.validate_env({"PROCESSORS_GPU1": "2", "LIVESTREAM": "0"}))       # with anything else: everything
+    assert (tmp_path / "docker.log").read_text().splitlines().count("compose up -d --no-build") == 1
 
 
 def test_env_run_interrupted_is_reported(stack):
