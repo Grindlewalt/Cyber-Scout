@@ -12,7 +12,7 @@ param([string]$Client)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Text = [IO.File]::ReadAllText((Join-Path $Root 'site/tools/get-client.ps1.in'))
-$Exe = (Get-Process -Id $PID).Path   # the same PowerShell (5.1 or 7) that runs this test
+$Shell = (Get-Process -Id $PID).Path   # ($exe below is another thing, and names ignore case) the same PowerShell (5.1 or 7) that runs this test
 $script:Fails = 0
 function Write-Pass([string]$m) { Write-Host "ok    $m" }
 function Write-Fail([string]$m) { Write-Host "FAIL  $m" -ForegroundColor Red; $script:Fails++ }
@@ -39,7 +39,7 @@ function Invoke-It([string]$code, [hashtable]$set) {
   [IO.File]::WriteAllText($run, 'try { & "$PSScriptRoot\get-client.ps1" } catch { Write-Host "STOPPED: $($_.Exception.Message)"; exit 1 }')
   foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $set[$n]) }
   $ErrorActionPreference = 'Continue'
-  $out = & $Exe -NoProfile -ExecutionPolicy Bypass -File $run 2>&1 | ForEach-Object { "$_" }
+  $out = & $Shell -NoProfile -ExecutionPolicy Bypass -File $run 2>&1 | ForEach-Object { "$_" }
   $r = @{ Code = $LASTEXITCODE; Out = @($out) -join "`n" }
   foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $null) }
   $r

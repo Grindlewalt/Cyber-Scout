@@ -10,6 +10,7 @@ import mimetypes
 import os
 import re
 import socket
+import socketserver
 import sqlite3
 import threading
 import time
@@ -74,6 +75,12 @@ class LocalHTTPServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != "nt"     # Windows: SO_REUSEADDR would let a second copy bind the same port
     app = None
+
+    def server_bind(self):
+        """Without HTTPServer's own look-up of this computer's full name, which nothing here uses: where the network doesn't
+        answer it (some Macs, venue Wi-Fi), the start waited for it, up to half a minute."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

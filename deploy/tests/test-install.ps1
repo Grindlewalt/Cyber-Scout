@@ -21,8 +21,9 @@ function Invoke-Installer([string[]]$a) {
   return @{ Code = $LASTEXITCODE; Out = (@($out) -join "`n") }
 }
 function Test-Output([string]$name, $r, [string[]]$patterns) {
+  $flat = $r.Out -replace '\s+', ' '         # (the plan is wrapped to the window: a sentence may go on in the next line)
   foreach ($p in $patterns) {
-    if ($r.Out -notmatch $p) { Write-Fail "${name}: output lacks /$p/"; Write-Host $r.Out; return }
+    if ($r.Out -notmatch $p -and $flat -notmatch $p) { Write-Fail "${name}: output lacks /$p/"; Write-Host $r.Out; return }
   }
   Write-Pass $name
 }

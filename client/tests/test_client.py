@@ -615,6 +615,7 @@ class TestOutbox(Base):
         self.assertEqual([(n["text"], n["by"]) for n in self.fs.state.notes],
                          [("by the coach", "Coach"), ("by the scout", "Scout One")])
         self.assertEqual(self.status()["outbox_others"], [])
+        self.wait(lambda: self.app.db.pending() == 0, "the server's answer to it")
         # nobody here to write it for: refused, not kept for whoever signs in next
         self.c.req("POST", "/client/v1/logout", {})
         self.assertEqual(self.post_note("by nobody")[0], 401)

@@ -7,6 +7,7 @@ import os
 import plistlib
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -21,7 +22,8 @@ pytestmark = pytest.mark.skipif(os.name == "nt" or not BASH or not shutil.which(
 
 # the "program": --join answers like the Client does; otherwise it serves the page + PUT client/v1/* on --port
 PROGRAM = r'''#!%(py)s
-import http.server, json, os, sys
+import http.server, json, os, socket, sys
+socket.getfqdn = lambda n="": n        # (the look-up http.server does at its start takes very long on some Macs)
 a, home = sys.argv[1:], os.environ["HOME"]
 open(os.path.join(home, "calls"), "a").write(json.dumps(a) + "\n")
 data = os.path.join(home, %(data)r)
@@ -62,6 +64,12 @@ if n == "loginctl" and "disable-linger" in a: os.remove(f)
 '''
 
 
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):                       # no look-up of this computer's name, as above
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 class Box:
     def __init__(self, tmp, system):
         self.mac = system == "Darwin"
@@ -78,7 +86,7 @@ class Box:
         builds.mkdir()
         (builds / name).write_text(PROGRAM % {"py": sys.executable, "data": self.data})
         h = type("H", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *a: None})
-        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *a, **k: h(*a, directory=str(self.www), **k))
+        self.srv = Server(("127.0.0.1", 0), lambda *a, **k: h(*a, directory=str(self.www), **k))
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.site = f"http://127.0.0.1:{self.srv.server_address[1]}"
         subprocess.run([BASH, str(ROOT / "deploy/client-downloads.sh"), "--out", str(self.www / "downloads"), "--from", str(builds),

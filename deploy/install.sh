@@ -541,7 +541,7 @@ if [ "$EXISTING" = 0 ] && [ "$DIR_GIVEN" = 0 ]; then
 fi
 # A new install into a folder that already holds something else: ask first (the containers would take over a data/
 # folder there, ownership included). Leftovers of an earlier Cyber-Scout attempt are fine.
-if [ "$EXISTING" = 0 ] && [ -d "$CS_DIR" ] && [ -n "$(ls -A "$CS_DIR" 2>/dev/null | grep -vx backups || true)" ] \
+if [ "$EXISTING" = 0 ] && [ -d "$CS_DIR" ] && [ -n "$(find "$CS_DIR" -mindepth 1 -maxdepth 1 ! -name backups 2>/dev/null || true)" ] \
    && [ ! -f "$CS_DIR/data/app.db" ] && ! grep -qs 'cyber-scout' "$CS_DIR/docker-compose.yml"; then
   warn "$CS_DIR isn't empty and isn't a Cyber-Scout install. It holds:"
   find "$CS_DIR" -mindepth 1 -maxdepth 1 2>/dev/null | sed -n '1,8s#^.*/#    #p'
@@ -789,7 +789,7 @@ elif have nvidia-smi && nvidia-smi -L >/dev/null 2>&1; then
   GPU_COUNT="${#GPU_NAME[@]}"
   toolkit=0
   # shellcheck disable=SC2016  # a Go template, not shell
-  if [ "$DOCKER_OK" = 1 ] && dk info --format '{{range $k, $v := .Runtimes}}{{$k}} {{end}}' 2>/dev/null | grep -q nvidia; then toolkit=1; fi
+  if [ "$DOCKER_OK" = 1 ] && grep -q nvidia < <(dk info --format '{{range $k, $v := .Runtimes}}{{$k}} {{end}}' 2>/dev/null); then toolkit=1; fi
   { have nvidia-ctk || have nvidia-container-cli; } && toolkit=1
   echo
   bold "GPUs"
@@ -916,13 +916,13 @@ DOCKER_PORTS=""; [ "$DOCKER_OK" = 1 ] && DOCKER_PORTS="$(dk ps --format '{{.Port
 port_busy() {  # 0 = something listens on port $1 (or a container publishes it)
   local p="$1"
   case "$DOCKER_PORTS" in *":$p->"*) return 0;; esac
-  if have ss; then ss -Hltn "sport = :$p" 2>/dev/null | grep -q . && return 0
+  if have ss; then grep -q . < <(ss -Hltn "sport = :$p" 2>/dev/null) && return 0
   elif have lsof; then lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1 && return 0; fi
   (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null && return 0
   return 1
 }
 our_port() {  # our own web container already publishes it (a re-run)
-  [ "$SAME_STACK" = 1 ] && dk port "$CS_PREFIX-web" 80 2>/dev/null | grep -q ":$1\$"
+  [ "$SAME_STACK" = 1 ] && grep -q ":$1\$" < <(dk port "$CS_PREFIX-web" 80 2>/dev/null)
 }
 if port_busy "$CS_PORT" && ! our_port "$CS_PORT"; then
   alt="$CS_PORT"; while [ "$alt" -lt $((CS_PORT + 100)) ]; do alt=$((alt + 1)); port_busy "$alt" || break; done
@@ -936,7 +936,7 @@ fi
 JOIN_GROUP=0; IN_GROUP=1
 AGAIN=0; [ -z "$(conf_get SOURCE)" ] || AGAIN=1                # an update: what was answered at the install isn't asked again
 if [ "$DOCKER_SUDO" = 1 ]; then
-  IN_GROUP=0; id -nG "$HOST_USER" 2>/dev/null | tr ' ' '\n' | grep -qx docker && IN_GROUP=1     # (added, not signed in again yet)
+  IN_GROUP=0; grep -qx docker < <(id -nG "$HOST_USER" 2>/dev/null | tr ' ' '\n') && IN_GROUP=1     # (added, not signed in again yet)
   if [ "$IN_GROUP" = 0 ] && have usermod; then
     if [ "$CS_DOCKER_GROUP" = 1 ]; then JOIN_GROUP=1
     elif asks && [ "$AGAIN" = 0 ]; then
@@ -1341,11 +1341,11 @@ else
       if [ "$GPU_DRV" = cdi ]; then set_env GPU_DRIVER cdi; info "GPU_DRIVER=cdi in .env (the card works only through CDI here)"
       else del_env GPU_DRIVER; info "removed GPU_DRIVER from .env (the card works without CDI)"; fi
     fi
-    if env_get COMPOSE_FILE | grep -q docker-compose.cpu.yml; then
+    if grep -q docker-compose.cpu.yml < <(env_get COMPOSE_FILE); then
       if [ "$MODE_CPU" = gpu ]; then del_env COMPOSE_FILE; info "switched .env to GPU mode"
       else info "GPU available, but .env is CPU-only; re-run with --gpu to switch"; fi
     fi
-  elif ! env_get COMPOSE_FILE | grep -q docker-compose.cpu.yml; then
+  elif ! grep -q docker-compose.cpu.yml < <(env_get COMPOSE_FILE); then
     set_env COMPOSE_FILE "$CPU_FILES"; info "added the CPU-only override to .env"
   fi
   [ -n "$PLATFORM" ] && [ -z "$(env_get DOCKER_DEFAULT_PLATFORM)" ] && set_env DOCKER_DEFAULT_PLATFORM "$PLATFORM"
@@ -1553,7 +1553,7 @@ else
     *) t0=$SECONDS
        for _ in $(seq 1 90); do
          [ "$TTY" = 1 ] && printf '\r\033[K  waiting for the app to answer on %s  %s' "$BASE" "$(mmss $((SECONDS - t0)))"
-         if curl -fsS --max-time 5 "$BASE/app/v1/health" 2>/dev/null | grep -q '"ok": *true' \
+         if grep -q '"ok": *true' < <(curl -fsS --max-time 5 "$BASE/app/v1/health" 2>/dev/null) \
             && curl -fsS --max-time 5 -o /dev/null "$BASE/" 2>/dev/null; then OK=1; break; fi
          sleep 2
        done

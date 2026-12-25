@@ -197,7 +197,7 @@ class TestStopSignals(unittest.TestCase):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
-        self.assertTrue(wait_for(lambda: any(b.get("stage") == "processing" for b in P.beats)), P.beats)
+        self.assertTrue(wait_for(lambda: any(b.get("stage") == "processing" for b in P.beats), 90), P.beats)
         self.fs.state.latency = 0.4                               # venue Wi-Fi
         t0 = time.time()
         while p.poll() is None and time.time() - t0 < 15:

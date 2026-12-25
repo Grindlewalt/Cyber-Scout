@@ -80,7 +80,7 @@ bold "Cyber-Scout updater for $STACK"
 [ "$OWNER_UID" != 0 ] || [ "${CS_UPDATER_ALLOW_ROOT:-0}" = 1 ] \
   || die "$STACK is owned by root. The updater runs as the folder's owner and must not be root: chown -R <user>: $STACK (a user in the docker group), then re-run."
 SOCK_GROUP="$(stat -c %G /var/run/docker.sock 2>/dev/null || echo docker)"
-id -nG "$OWNER" | tr ' ' '\n' | grep -qx "$SOCK_GROUP" \
+grep -qx "$SOCK_GROUP" < <(id -nG "$OWNER" | tr ' ' '\n') \
   || die "$OWNER isn't in the '$SOCK_GROUP' group, so it can't run docker: sudo usermod -aG $SOCK_GROUP $OWNER (then re-run). That makes $OWNER as good as root on this machine; without it, update here with: cyber-scout update"
 PY="$(command -v python3 || true)"
 [ -n "$PY" ] && "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 8))' || die "python3 (3.8+) is required on the host"

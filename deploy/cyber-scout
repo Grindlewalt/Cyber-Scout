@@ -155,7 +155,7 @@ check_all() {  # check_all quick|full
       case "$st" in *"processor-gpu$s running"*) ok "tracking on GPU $s is running";; *) bad "tracking on GPU $s isn't running" "$NAME logs processor-gpu$s shows why; the installer tests each card again";; esac
     done
   else bad "can't reach Docker, so nothing runs" "sudo systemctl start docker"; fi
-  if curl -fsS --max-time 5 "$BASE/app/v1/health" 2>/dev/null | grep -q '"ok": *true'; then ok "the app answers on $BASE"
+  if grep -q '"ok": *true' < <(curl -fsS --max-time 5 "$BASE/app/v1/health" 2>/dev/null); then ok "the app answers on $BASE"
   else bad "the app doesn't answer on $BASE" "$NAME restart   (then: $NAME logs api)"; fi
   f="$DATA/worker-status.json"; at="$(sed -n 's/.*"at": *\([0-9][0-9]*\).*/\1/p' "$f" 2>/dev/null | head -n 1 || true)"
   if [ -n "$at" ]; then

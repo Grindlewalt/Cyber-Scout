@@ -40,11 +40,11 @@ jobs:
           - os: ubuntu-latest
             artifact: cyberscout-client-linux-x64
             file: cyberscout-client-linux-x64
-          - os: macos-14            # Apple silicon
+          - os: macos-15            # Apple silicon
             artifact: cyberscout-client-macos-arm64
             file: cyberscout-client-macos-arm64
           # Intel Mac. GitHub retired the macos-13 image (Dec 2025); macos-15-intel is the x86_64 image that replaced
-          # it. If that one is gone too: build on macos-14 with CS_TARGET_ARCH=x86_64 (setup-python's macOS Python is
+          # it. If that one is gone too: build on macos-15 with CS_TARGET_ARCH=x86_64 (setup-python's macOS Python is
           # universal2) and smoke-test under Rosetta (`softwareupdate --install-rosetta --agree-to-license`).
           - os: macos-15-intel
             artifact: cyberscout-client-macos-x64
@@ -136,7 +136,7 @@ jobs:
             runtime: cuda
           - os: windows-latest
             runtime: cuda
-          - os: macos-14            # Apple silicon, macOS 14
+          - os: macos-15            # Apple silicon
             runtime: coreml
           - os: macos-15-intel      # Intel Mac: no tracking, Recording only tools
             runtime: clip

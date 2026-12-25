@@ -109,6 +109,7 @@ class TestProcessing(Base):
         b = P.claim_bodies[0]
         self.assertEqual((b["pipeline"], b["processor"]), (P.version, self.app.config["process_id"]))
         self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "idle"))
+        wait_for(lambda: "nothing to track" in self.pstatus()["line"])          # (it asks the server once more first)
         s = self.pstatus()
         self.assertEqual((s["done"], s["failed"], s["last"]["key"]), (2, 0, f"{EV}_qm2"))
         self.assertTrue(s["line"] == "Ready: nothing to track right now. Done 2", s["line"])
@@ -209,6 +210,7 @@ class TestServerAway(Base):
         self.app.processor.wake.set()
         self.assertTrue(wait_for(lambda: P.completed == [f"{EV}_qm2"]), self.pstatus())
         self.assertNotIn(self.K, P.uploads)
+        wait_for(lambda: self.kept() == [])                     # (removed right after the server has the last one)
         self.assertEqual((P.claims[self.K], self.kept()), ("another-laptop", []))
 
     def test_giving_a_match_back_waits_for_the_server(self):

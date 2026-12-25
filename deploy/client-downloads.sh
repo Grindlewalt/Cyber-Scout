@@ -82,7 +82,7 @@ for f in get-client.sh get-client.ps1; do
       -e "s|@SHA_macos_arm64@|$(csum cyberscout-client-macos-arm64)|g" -e "s|@SHA_macos_x64@|$(csum cyberscout-client-macos-x64)|g" \
       -e "s|@SHA_linux_x64@|$(csum cyberscout-client-linux-x64)|g" \
       -e "s|@SHA_windows_x64@|$(csum cyberscout-client-windows-x64.exe)|g" "$t" > "$work/$f"
-  if grep -o '@[A-Za-z_0-9]*@' "$work/$f" | grep -qv '^@SITE@$'; then die "unfilled placeholder in $t: $(grep -o '@[A-Za-z_0-9]*@' "$work/$f" | grep -v '^@SITE@$' | head -n 1)"; fi
+  if grep -qv '^@SITE@$' < <(grep -o '@[A-Za-z_0-9]*@' "$work/$f"); then die "unfilled placeholder in $t: $(grep -o '@[A-Za-z_0-9]*@' "$work/$f" | grep -v '^@SITE@$' | head -n 1)"; fi
   if [ "$SITE" != @SITE@ ] && grep -q '@SITE@' "$work/$f"; then die "unfilled @SITE@ in $t"; fi
   take "$work/$f" "$f" >/dev/null
 done

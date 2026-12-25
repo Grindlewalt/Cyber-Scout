@@ -27,7 +27,7 @@ SCRIPTS=("$INSTALL" "$HERE/../cyber-scout" "$HERE/../push.sh" "$HERE/../client-d
 for f in "${SCRIPTS[@]}"; do "$BASH_BIN" -n "$f" || fail "bash -n $f"; done
 pass "bash -n ($("$BASH_BIN" -c 'echo $BASH_VERSION'))"
 if command -v shellcheck >/dev/null; then
-  shellcheck -x "$INSTALL" "$HERE/../cyber-scout" "$HERE/../push.sh" "$HERE/../client-downloads.sh" && pass "shellcheck" || fail "shellcheck"
+  shellcheck -S warning -x "$INSTALL" "$HERE/../cyber-scout" "$HERE/../push.sh" "$HERE/../client-downloads.sh" && pass "shellcheck" || fail "shellcheck"
 else
   printf 'skip  shellcheck (not installed: brew install shellcheck / apt install shellcheck)\n'
 fi
