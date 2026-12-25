@@ -44,7 +44,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("data"); ap.add_argument("event")
     ap.add_argument("--jobs", type=int, default=6); ap.add_argument("--force", action="store_true")
-    ap.add_argument("--scratch", default="/mnt/nas/autoscout-scratch/enrich-tmp")   # root disk is nearly full
+    ap.add_argument("--scratch", required=True, help="a folder on a disk with room for the downloaded videos")
     ap.add_argument("--only", default="", help="comma-separated match keys (e.g. a dev set)")
     ap.add_argument("--media", default="", help="keep videos here (MEDIA_DIR) instead of deleting them")
     a = ap.parse_args()

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build site/demo/: an offline, no-login copy of the real Cyber-Scout web app with frozen event data.
 
-    python3 site/tools/build_demo.py                       # web/ + .work/site_staging/api -> site/demo
-    python3 site/tools/build_demo.py --data /path/to/data/site/api --matches qm12,qm17,qm40
+    python3 site/tools/build_demo.py --data /path/to/data/site/api                    # web/ + data -> site/demo
+    python3 site/tools/build_demo.py --data ... --matches qm12,qm17,qm40
 
 What it does
   * copies the app from web/ unchanged (index.html, page scripts, CSS, theme fonts, field image), minus the
@@ -10,9 +10,9 @@ What it does
   * adds three small files from site/tools/demo/ (demo-boot.js answers the app's API calls in the browser with a
     signed-in "Demo visitor", demo-tail.js shows "not in the demo" for pages whose data isn't copied, demo.css)
     plus a generated demo-config.js (event, replay time, which teams / matches / snapshots are included);
-  * copies the event's site JSON (minified): event, schedule, rankings, selection, scout, defense, every team page
-    and spec sheet, the replay snapshots (dash/, selection/, scout/), and a few match pages with the video
-    references removed (the match page then opens in field view).
+  * copies the event's site JSON (minified): event, schedule, rankings, selection, scout, defense, every match plan
+    (mp/), every team page and spec sheet, the replay snapshots (dash/, selection/, scout/), and a few match recordings
+    with the video references removed (the match page then opens in field view).
 
 Stdlib only. Re-run it after changing web/ or to refresh the data; the output folder is replaced.
 """
@@ -67,7 +67,7 @@ def patch_index(html: str) -> str:
     html = html.replace("</body>", '<script src="demo-tail.js"></script>\n</body>', 1)
     html = html.replace("<title>Cyber-Scout</title>", "<title>Cyber-Scout demo</title>", 1)
     html = html.replace('<meta name="viewport"',
-                        '<meta name="description" content="Live demo of Cyber-Scout, autonomous FRC scouting from the broadcast video, with frozen data from PNW District Sammamish 2026.">\n<meta name="robots" content="noindex">\n<meta name="viewport"', 1)
+                        '<meta name="description" content="Live demo of Cyber-Scout, autonomous FRC scouting from the broadcast video, with frozen data from one past competition.">\n<meta name="robots" content="noindex">\n<meta name="viewport"', 1)
     for need in ("demo-boot.js", "demo-tail.js", "demo.css"):
         if need not in html:
             sys.exit(f"build_demo: could not patch web/index.html for {need}: its structure changed; update patch_index()")
@@ -77,8 +77,8 @@ def patch_index(html: str) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--web", default=str(REPO / "web"), help="the app's web/ folder (default: repo web/)")
-    ap.add_argument("--data", default=str(REPO / ".work" / "site_staging" / "api"),
-                    help="a site api/ folder: events.json + <event>/... (e.g. a copy of data/site/api from the server)")
+    ap.add_argument("--data", required=True,
+                    help="a site api/ folder: events.json + <event>/... (a copy of data/site/api from the server)")
     ap.add_argument("--out", default=str(SITE / "demo"), help="output folder (default: site/demo)")
     ap.add_argument("--event", default="2026wasam")
     ap.add_argument("--ts", default="1774195200", help="replay snapshot the demo opens at (default Sun 09:00)")
@@ -115,7 +115,7 @@ def main() -> None:
     # ---- data
     api = out / "api"
     n = minify(data / "events.json", api / "events.json")
-    for f in ("event.json", "schedule.json", "rankings.json", "selection.json", "scout.json", "defense.json", "dashboard.json"):
+    for f in ("event.json", "schedule.json", "rankings.json", "selection.json", "scout.json", "defense.json", "defense_clips.json", "dashboard.json"):
         if (evd / f).exists():
             n += minify(evd / f, api / ev / f)
 
@@ -142,7 +142,7 @@ def main() -> None:
             n += minify(idx, api / ev / sub / "index.json", keep)
 
     teams = []
-    for sub in ("t", "spec"):
+    for sub in ("t", "spec", "mp"):
         for f in sorted((evd / sub).glob("*.json")):
             n += minify(f, api / ev / sub / f.name)
             if sub == "t":

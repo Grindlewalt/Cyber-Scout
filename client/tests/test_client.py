@@ -883,9 +883,12 @@ class TestSignedOutByTheServer(Base):
 
     def test_a_disabled_account_ends_it(self):
         self.login()
+        self.assertEqual(self.c.req("GET", self.NOTES)[0], 200)
+        self.assertIsNotNone(self.app.db.cache_get(self.NOTES))
         ss = self.app.session
         ss.absorb_session_json({"user": None, "csrf": "x", "ended": "disabled"})
         self.assertIsNone(ss.local_user)
+        self.assertIsNone(self.app.db.cache_get(self.NOTES))              # like a sign-out: also with no network
 
 
 class TestDeadWifi(Base):

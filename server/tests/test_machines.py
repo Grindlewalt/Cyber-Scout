@@ -4,7 +4,7 @@ import json, os, re, sqlite3, threading, time
 
 import pytest
 
-from server import db as DB
+from server import db as DB, workerstatus
 from server.config import cfg
 from server.routers import machines as M, processing as PR
 from server.security import token_hash
@@ -364,7 +364,8 @@ def test_page_shows_every_machine_in_any_state(team, admin, app, setup, bot):
     add(admin, "Pit PC")                                                 # never connected
     assert machine(admin, "m2")["state"] == "offline" and "key" in machine(admin, "m2")["line"]
     d = checkin(bot, state="needs_setup", line="Press Set up on this computer", last_error="/Users/sam/x: no disk", per_match_min=5.2, per_match_from="benchmark")
-    assert d == {"id": "m1", "name": "Sam's laptop", "paused": False, "server_paused": False, "why": None, "priority": "normal", "interval_s": M.CHECKIN_S}
+    assert d == {"id": "m1", "name": "Sam's laptop", "paused": False, "server_paused": False, "why": None, "priority": "normal", "interval_s": M.CHECKIN_S,
+                 "addresses": []}
     m = machine(admin, "m1")
     assert m["state"] == "attention" and m["line"] == "Press Set up on this computer" and m["gpu"] == "Apple M3"
     assert (m["per_match_min"], m["per_match_from"]) == (5.2, "estimate") and m["last_error"] and m["version"] == "1.4"
@@ -421,17 +422,23 @@ def test_finished_matches_name_the_machine_and_its_speed(admin, setup, bot):
     assert d["recent"][0] | {"at": 0, "took_s": 0} == {"event": EV, "match": k, "label": "Q1", "by": "Sam's laptop", "took_s": 0, "at": 0, "media": True}
     m = machine(admin, bot.id)
     assert m["done_today"] == 1 and (m["per_match_min"], m["per_match_from"]) == (5.5, "measured")
-    assert admin.get("/admin/jobs").json()["recent"][0]["took_s"] >= 330
+    assert d["recent"][0]["took_s"] >= 330
     e = admin.get("/audit?action=processing.upload").json()["entries"][0]
     assert e["user"]["display_name"] == "Sam's laptop" and e["user"]["role"] == "machine" if "user" in e else e["display_name"] == "Sam's laptop"
     admin.delete(f"/machines/{bot.id}")
     assert admin.get("/machines").json()["recent"][0]["by"] == "Sam's laptop"
 
 
-def test_queue_says_who_can_take_what(admin, setup, bot):
+def test_queue_says_who_can_take_what(admin, setup, bot, monkeypatch):
     w_ready(setup, [("qm1", "queued", True, "queued: tracked in match order"), ("qm2", "queued", False, None), ("qm3", "setup", False, "waiting for video setup (x)")])
     (setup["data"] / "worker-status.json").write_text(json.dumps({"at": time.time(), "paused": False, "tracks_here": True, "reason": "ok"}))
     checkin(bot)
+    def off(started):                                  # no tracker reports: the list is still the last one it left
+        (setup["data"] / "worker-status.json").rename(setup["data"] / "away.json"); monkeypatch.setattr(workerstatus, "STARTED", started)
+        line = admin.get("/machines").json()["queue"]["line"]
+        (setup["data"] / "away.json").rename(setup["data"] / "worker-status.json"); return line
+    assert off(time.time()) == "2 ready to track once this server's tracker has started"
+    assert off(time.time() - 2 * workerstatus.FIRST_S) == "2 ready to track"          # (the laptop takes them)
     q = admin.get("/machines").json()["queue"]
     g = {x["matches"][0]["label"]: x for x in q["groups"]}
     assert q["total"] == 3 and g["Q1"]["takers"] == ["This server", "Sam's laptop"] and g["Q1"]["reason"] == "Ready to track"
@@ -459,6 +466,32 @@ def test_an_admins_own_client_is_a_machine_too(admin, setup):
     r = claim(admin, "old-laptop")
     assert r["job"] is None and r["why"] == M.REMOVED and admin.get("/machines").json()["machines"][1:] == []
     assert claim(admin, "another")["job"]["key"] == f"{EV}_qm1"
+
+
+def test_a_joined_computer_learns_the_addresses_and_shows_its_set_up(team, bot):
+    """It has no account, so GET /addresses is closed to it: the check-in answer carries them."""
+    assert bot.get("/addresses").status_code == 401
+    assert team["admin"].put("/addresses", {"addresses": ["https://scout.example.org", "192.168.1.20:7560"]}).status_code == 200
+    d = checkin(bot, state="installing", line="Setting itself up (one time): 40%")
+    assert d["addresses"] == ["https://scout.example.org", "http://192.168.1.20:7560"]
+    m = next(x for x in team["viewer"].get("/machines").json()["machines"] if x["id"] == "m1")
+    assert m["state"] == "working" and m["line"] == M.STATE_LINE["installing"]
+
+
+def test_the_trackers_state_is_the_same_sentence_everywhere(team, data, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(workerstatus, "STARTED", now)
+    v = team["viewer"]
+    line = lambda: v.get("/session").json()["processing"]["worker"]["line"]
+    s = machine(v, "server")
+    assert s["state"] == "offline" and s["line"] == line() and "starting" in s["line"]
+    assert "starting" in v.get("/machines").json()["queue"]["line"]
+    monkeypatch.setattr(workerstatus, "STARTED", now - 2 * workerstatus.FIRST_S)
+    assert machine(v, "server")["line"] == line() == "This server's tracker has never started, so nothing is tracked."
+    (data / "worker-status.json").write_text(json.dumps({"at": now - 900, "paused": False}))
+    assert machine(v, "server")["line"] == line() and "isn't running" in line()
+    (data / "worker-status.json").write_text(json.dumps({"at": now, "paused": False}))
+    assert machine(v, "server")["state"] == "idle"
 
 
 def test_garbage_state_files(team, data):

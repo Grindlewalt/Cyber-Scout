@@ -6,21 +6,22 @@
   var C = window.DEMO || {};
   var EV = C.ev, HOME = "#/" + EV + "/dash/" + C.ts;
   var times = (C.times || []).map(String), teams = C.teams || [], matches = C.matches || [];
-  var SITE = "../index.html";
+  var SITE = "../index.html", NAME = (((C.events || [])[0] || {}).name || "one competition") + " " + String(EV).slice(0, 4);
   var parts = function () { return location.hash.replace(/^#\/?/, "").split("/").filter(Boolean); };
   var h = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); };
   var short = function (k) { var x = String(k || "").split("_").pop().match(/^([a-z]+)(\d+)(?:m(\d+))?$/); if (!x) return k; return ({ qm: "Qualification ", sf: "Playoff ", f: "Final " }[x[1]] || x[1].toUpperCase() + " ") + x[2]; };
 
   function allowed(p) {
     if (!p.length) return true;
-    if (p[0] === "settings") return true;
+    if (p[0] === "settings" || p[0] === "words") return true;
     if (p[0] !== EV) return false;
     var s = p[1], a = (p[2] || "").split("?")[0];
     switch (s) {
       case undefined: return true;
       case "dash": return !a || a === "live" || times.indexOf(a) >= 0;
-      case "selection": case "picklist": return !a || times.indexOf(a) >= 0;
-      case "schedule": case "rankings": case "teams": case "compare": case "matches": case "defense": return true;
+      case "selection": case "picklist": return !/^\d+$/.test(a) || times.indexOf(a) >= 0;      // (a tab, or a replay time)
+      // (every match has its plan; its recording only when it is one of C.matches: the page itself says so)
+      case "schedule": case "match": case "rankings": case "teams": case "compare": case "matches": case "defense": case "brief": return true;
       case "specs": return !a || teams.indexOf(a) >= 0;
       case "t": return teams.indexOf(a) >= 0;
       case "m": case "a": return matches.indexOf(a) >= 0;
@@ -29,10 +30,10 @@
   }
   function what(p) {
     var s = p[1], a = (p[2] || "").split("?")[0];
-    if (p[0] !== EV) return ({ admin: "Admin", activity: "Activity", account: "Your account", connect: "Connection", fixes: "Identity fixes" }[p[0]] || "This page");
+    if (p[0] !== EV) return ({ admin: "Admin", machines: "Machines", activity: "Activity", account: "Your account", connect: "Connection", fixes: "Identity fixes" }[p[0]] || "This page");
     if (s === "m" || s === "a") return short(a);
     if (s === "t" || s === "specs") return "Team " + a.replace("frc", "");
-    return ({ sources: "Video setup", fixes: "Identity fixes" }[s] || "This page");
+    return ({ sources: "Video setup", fixes: "Identity fixes", notes: "Notes" }[s] || "This page");
   }
   function notInDemo(p, scroll) {
     try { cleanup.forEach(function (f) { f(); }); } catch (e) { }
@@ -45,7 +46,7 @@
     $app.innerHTML = '<div class="empty demo-gap" role="status"><b>' + h(what(p)) + " isn't in the demo</b>" +
       (isMatch
         ? "The demo keeps the match pages of " + mlinks + " (field view, no video). On your own server every tracked match has one, with the broadcast video and its overlay."
-        : "The demo is a frozen, read-only copy of PNW District Sammamish 2026. Setup, video and account pages need a running server.") +
+        : "The demo is a frozen, read-only copy of " + h(NAME) + ". Setup, video, notes and account pages need a running server.") +
       '<div class="acts"><a class="cmp-btn primary" href="' + HOME + '">Open the Dashboard</a><a class="cmp-btn" href="' + SITE.replace("index.html", "download.html") + '">Run your own server</a></div></div>';
     if (scroll !== false) window.scrollTo(0, 0);
   }
@@ -98,5 +99,5 @@
   }, 4000);
 
   var foot = document.querySelector(".foot");
-  if (foot) foot.insertAdjacentHTML("afterbegin", '<p class="demo-foot"><b>Demo.</b> Frozen data from PNW District Sammamish 2026, opened at the Sunday 09:00 replay. Nothing you change leaves this browser. <a href="' + SITE + '">About Cyber-Scout</a></p>');
+  if (foot) foot.insertAdjacentHTML("afterbegin", '<p class="demo-foot"><b>Demo.</b> Frozen data from ' + h(NAME) + ', opened as it was in the middle of the event. Nothing you change leaves this browser. <a href="' + SITE + '">About Cyber-Scout</a></p>');
 })();

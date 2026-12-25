@@ -1,16 +1,26 @@
-# Installer checks: deploy/install.sh (Linux + macOS) and deploy/install.ps1 (Windows), dry-run only.
-# Nothing is installed or started; see deploy/tests/.
+# The installers and the server command, with nothing installed on the runner:
+#   Linux, macOS   deploy/tests/test-installers.sh: syntax, shellcheck, dry runs, then install.sh, push.sh, cyber-scout and
+#                  client-downloads.sh for real against a pretend server (stand-ins for docker, sudo, disks, cards) in a
+#                  temporary folder; and tests/test_get_client.py: the one-line Client install in a throwaway home
+#   Windows        parses install.ps1 and get-client.ps1 with PowerShell 5.1 and 7, dry runs, and what they say about bad
+#                  input (client.yml installs a real build with get-client.ps1)
 name: installers
 
 on:
   push:
-    paths: ["deploy/install.sh", "deploy/install.ps1", "deploy/tests/**", "deploy/docker-compose*.yml", ".github/workflows/installers.yml"]
+    paths: ["deploy/**", "site/tools/**", "web/nginx.conf", "live/entrypoint.sh", "tests/test_get_client.py",
+            "server/tests/test_deploy_files.py", ".github/workflows/installers.yml"]
   pull_request:
-    paths: ["deploy/install.sh", "deploy/install.ps1", "deploy/tests/**", "deploy/docker-compose*.yml", ".github/workflows/installers.yml"]
+    paths: ["deploy/**", "site/tools/**", "web/nginx.conf", "live/entrypoint.sh", "tests/test_get_client.py",
+            "server/tests/test_deploy_files.py", ".github/workflows/installers.yml"]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   install-sh:
@@ -19,23 +29,35 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: "shellcheck (Linux runners have it)"
-        if: runner.os == 'Linux'
-        run: shellcheck --version
-      - name: "install.sh checks (macOS: the system bash 3.2)"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: "Server installer, push.sh, the cyber-scout command (macOS: the system bash 3.2)"
         run: |
           if [ "$RUNNER_OS" = macOS ]; then export BASH_BIN=/bin/bash; fi
           bash deploy/tests/test-installers.sh
+      - name: "One-line Client install, and the files the web container serves"
+        run: |
+          python -m pip install --disable-pip-version-check -q -r server/requirements-dev.txt
+          python -m pytest -q tests/test_get_client.py server/tests/test_deploy_files.py
 
   install-ps1:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: "install.ps1 checks (PowerShell 7)"
+      - name: "Windows installers (PowerShell 7)"
         shell: pwsh
-        run: ./deploy/tests/test-install.ps1 -InstallAnalyzer
-      - name: "install.ps1 checks (Windows PowerShell 5.1)"
+        run: |
+          ./deploy/tests/test-install.ps1 -InstallAnalyzer
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./deploy/tests/test-get-client.ps1
+      - name: "Windows installers (Windows PowerShell 5.1)"
         shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File deploy\tests\test-install.ps1
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File deploy\tests\test-install.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File deploy\tests\test-get-client.ps1

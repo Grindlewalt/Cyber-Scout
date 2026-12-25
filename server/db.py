@@ -29,6 +29,13 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+-- sessions that ended because their account was closed (disabled or deleted). Only whoever still holds that cookie is told
+-- (GET /session `ended`), so that device drops its copy of the data; a session that just ran out leaves nothing here
+CREATE TABLE IF NOT EXISTS ended_sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,              -- (no FK: the account may be gone)
+  until REAL NOT NULL                    -- the cookie itself is gone by then
+);
 -- one-time connection keys: each signs one device in, once. An admin makes one for a teammate, or a signed-in person
 -- makes a short one for their own next device; up to routers/auth.py MAX_KEYS unused ones per account
 CREATE TABLE IF NOT EXISTS connect_keys (

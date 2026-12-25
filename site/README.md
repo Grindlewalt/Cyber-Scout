@@ -30,29 +30,29 @@ District Sammamish) and opening on the Dashboard at the **Sunday 09:00 replay**.
 * `demo-boot.js` (in `<head>`, before the app): answers the app's own API (`app/v1/...`) in the browser: a signed-in
   "Demo visitor" with the strategist role, the competition list, empty notes; the picklist saves in this browser
   only; every other change gets a plain "read-only demo" answer. Nothing is sent anywhere.
-* `demo-tail.js` (after the app): pages whose data isn't copied (other match pages, admin, video setup, identity
-  fixes, account) show a friendly "isn't in the demo" panel in the app's own style; "Sign out" becomes "Leave demo".
-  Links to match pages are tagged "in demo" (the included ones) or dimmed with a tooltip (the rest).
+* `demo-tail.js` (after the app): pages whose data isn't copied (other match recordings, notes, admin, machines, video
+  setup, identity fixes, account) show a friendly "isn't in the demo" panel in the app's own style; "Sign out" becomes
+  "Leave demo". Links to match recordings are tagged "in demo" (the included ones) or dimmed with a tooltip (the rest).
 * `demo.css`, plus a generated `demo-config.js` (event, replay time, which snapshots / teams / matches are included).
 
 Not copied: `sw.js` and `sync.js` (no server to sync with), the PWA manifest, Dockerfile / nginx.conf, and videos.
 
-Included pages: Dashboard (every replay snapshot, so the time control works), Schedule, Rankings, Selection,
-Picklist, Teams, Compare, Matches list, every team page and spec sheet, Defense library, Settings (theme / layout
-picker), and the match pages of Q12, Q17 and Q40 in field view (no video; the YouTube link stays).
+Included pages: Dashboard (every replay snapshot, so the time control works) with the event brief, Schedule with every
+match's own page, Rankings, Teams, Compare, every team page with its spec sheet, Selection (picklist, forecast, defense
+library), What the words mean, Settings (theme / layout picker), and the recordings of Q12, Q17 and Q40 in field view (no
+video; the YouTube link stays).
 
 ### Rebuild / refresh
 
 ```bash
-python3 site/tools/build_demo.py                                   # web/ + .work/site_staging/api -> site/demo
-python3 site/tools/build_demo.py --data /path/to/site/api          # any copy of the server's data/site/api
-python3 site/tools/build_demo.py --matches qm12,qm17,qm40 --ts 1774195200 --snapshots all
+rsync -a pat@192.168.1.20:/opt/cyber-scout/data/site/api/ /tmp/cs-api/     # a copy of the server's data/site/api
+python3 site/tools/build_demo.py --data /tmp/cs-api                         # web/ + data -> site/demo
+python3 site/tools/build_demo.py --data /tmp/cs-api --event 2026wasam --ts 1774195200 --matches qm12,qm17,qm40
 ```
 
 Run it after any change to `web/` (the app is copied fresh every time) or to refresh the data. It replaces
 `site/demo/` (only if that folder carries the `.cyberscout-demo` marker it writes), minifies the JSON and prints the
-size. Stdlib Python 3.9+. To use production data, copy `data/site/api/` from the server first, e.g.
-`rsync -a server:/opt/stacks/cyber-scout/data/site/api/ /tmp/cs-api/` and pass `--data /tmp/cs-api`.
+size. Stdlib Python 3.9+. `--ts` is one of the event's replay times (`dash/index.json`).
 
 If `web/index.html` changes shape so the script tags can't be patched, the builder stops with a message
 (`patch_index()` in `build_demo.py`).
@@ -68,7 +68,7 @@ Any static file server works; everything uses relative paths, so it can live at 
 python3 -m http.server 8080 --directory site          # quick local check: http://127.0.0.1:8080/
 ```
 
-On atomosserver the site is the `cyber-scout-demo` nginx container on port 7580, started by
+Published, the site is the `cyber-scout-demo` nginx container, started by
 `tools/publish_downloads.sh` with `tools/nginx.conf`: scripts and checksums under `/downloads/` open as text (so
 get.sh can be read before it is piped into bash), the other downloads download, `/downloads/` itself redirects to the
 install guide, JSON / CSS / JS are gzipped. The pages have no inline scripts; the demo needs inline styles (the app
@@ -77,20 +77,21 @@ sets them). JSON compresses well (gzip makes the demo's data about a fifth of it
 ## Deploy notes
 
 * Publish (builds `downloads/`, rsyncs the site, copies the model, restarts the container):
-  `CS_SERVER_URL=http://10.0.0.58:7560 bash site/tools/publish_downloads.sh http://10.0.0.58:7580 atomosserver /mnt/nas/autoscout-scratch/demo-site 7580`.
+  `CS_SERVER_URL=http://192.168.1.20:7560 bash site/tools/publish_downloads.sh http://192.168.1.20:7580 pat@192.168.1.20 /srv/cyber-scout-site 7580`.
   The site address is required (no default) and is baked into `get.sh` / `get.ps1` together with the SHA-256 of
   `install.sh` / `install.ps1`, the code tarball and `robot.onnx`, which the wrappers check before running anything.
-  The site is LAN-only: the one-liners work where that address is reachable (the shop network or a VPN). The page
+  The one-liners work where that address is reachable (with a private address: the shop network or a VPN). The page
   shows the address it was opened at and, when that differs from the published one (a Tailscale address, say), adds
   `CS_SITE=<that address>` to the commands. The script warns about a private address and refuses a port another
-  program is listening on (8790 on atomosserver is not ours).
+  program is listening on. For one server you don't need this site: `deploy/push.sh` updates it from a laptop, and the
+  server hands out the Client itself.
 * `downloads/` holds: `cyberscout-client-windows-x64.exe`, `cyberscout-client-macos-arm64`,
   `cyberscout-client-macos-x64`, `cyberscout-client-linux-x64`, `cyberscout-android.apk` (from `client/dist/`,
   `client/dist/ci/`, `android/build/`), `install.sh`, `install.ps1`, `get.sh`, `get.ps1`, `get-client.sh`,
   `get-client.ps1` (from `tools/get-client.*.in`; `CS_SERVER_URL` presets the team server), `cyberscout-src.tar.gz`,
   `robot.onnx` (copied on the server), `SHA256SUMS`, `VERSION` (`<commit> <commit date> <site>`), `README.txt`.
   Download cards of files that aren't there grey out; the others show their size.
-* The demo is public and has no sign-in: it only contains data already public on TBA / YouTube plus Cyber-Scout's
+* The site and the demo have no sign-in: anyone who can reach the host sees them. The demo only contains data already public on TBA / YouTube plus Cyber-Scout's
   derived numbers for one past event. It sets `noindex`.
 * The site's numbers (accuracy, backtest, sync timings) are quoted from `docs/guide/` (pipeline §4/§8/§9,
   strategy §7.4), `client/README.md` and `deploy/README.md`. Update `index.html` / `docs.html` when those change.

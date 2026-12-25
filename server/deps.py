@@ -138,7 +138,10 @@ def load_session(db, request: Request) -> User | None:
     if not r:
         return None
     now = time.time()
-    if r["disabled"] or now > r["expires_at"] or now - r["last_seen"] > cfg.SESSION_IDLE_DAYS * 86400:
+    if r["disabled"]:
+        close_sessions(db, r["id"])
+        return None
+    if now > r["expires_at"] or now - r["last_seen"] > cfg.SESSION_IDLE_DAYS * 86400:
         db.execute("DELETE FROM sessions WHERE token_hash=?", (th,))
         return None
     if r["net_locked"]:
@@ -149,6 +152,23 @@ def load_session(db, request: Request) -> User | None:
     if now - r["last_seen"] > 300:                       # throttle writes (auth_request hits this per file)
         db.execute("UPDATE sessions SET last_seen=? WHERE token_hash=?", (now, th))
     return User(r["id"], r["username"], r["display_name"], r["role"], r["csrf"], bool(r["net_locked"]))
+
+
+def close_sessions(db, uid: int):
+    """The account is disabled or deleted: signed out everywhere, and each of those devices can learn why."""
+    db.execute("INSERT OR REPLACE INTO ended_sessions(token_hash,user_id,until) SELECT token_hash,user_id,expires_at FROM sessions "
+               "WHERE user_id=?", (uid,))
+    db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+
+
+def ended_why(db, request: Request) -> str | None:
+    """"disabled" when this very cookie was a session of an account that has been closed since; None for anything else
+    (ran out, never existed, signed out, the account works again)."""
+    tok = request.cookies.get(SESSION_COOKIE)
+    r = tok and len(tok) <= 200 and db.execute(
+        "SELECT 1 FROM ended_sessions e LEFT JOIN users u ON u.id=e.user_id WHERE e.token_hash=? AND e.until>? "
+        "AND (u.id IS NULL OR u.disabled=1)", (token_hash(tok), time.time())).fetchone()
+    return "disabled" if r else None
 
 
 def check_csrf(request: Request, user: User | None):

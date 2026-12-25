@@ -47,6 +47,7 @@ REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from tba import TBA, match_label, short_label, sort_key
 import videos, identity, sitev2, integrity
+import coverage as COV
 import runlog
 import analytics as AN
 
@@ -57,7 +58,7 @@ TAG_CSV = os.path.join(HERE, "field", "2026-rebuilt-welded.csv")
 API = os.path.join(DATA, "site", "api")
 RETRY_NO_VIDEO = 300
 V2 = os.environ.get("V2", "1") == "1"            # fuel/shot/analytics enrichment
-MEDIA = os.environ.get("MEDIA", "/media")         # kept match videos, served at /media/ (NAS-backed)
+MEDIA = os.environ.get("MEDIA", "/media")         # kept match videos, served at /media/ (the big disk)
 KEEP_VIDEO = os.environ.get("KEEP_VIDEO", "1") == "1"
 ID_CONF_MIN = float(os.environ.get("ID_CONF_MIN", "0.5"))   # below: shots/frames are not credited to a team
 HUBCAM = os.environ.get("HUBCAM", "0") == "1"   # optional station-camera pass (~1-2 min/match extra)
@@ -599,14 +600,26 @@ def start_hint(ev, v):
 
 
 def is_calibrated(ev):
-    """The competition can be tracked: an upload camera (camera.json, data dir or the repo's shipped one) or a
-    livestream camera (camera_<source>.json).  Without one, matches wait ("needs Video setup") -- never an error."""
+    """The competition can be tracked: an upload camera (camera.json, data dir or the repo's shipped one), or a stream
+    the tracker takes (liveingest.trackable: its own camera and a field box -- the API's readiness asks the same rule).
+    Without one, matches wait ("needs Video setup") -- never an error."""
     if os.path.exists(ev_file(ev, "camera.json")):
         return True
     try:
-        return any(f.startswith("camera_") and f.endswith(".json") for f in os.listdir(ev_dir(ev)))
+        import liveingest, sources
+        return any(liveingest.trackable(ev, s.get("id"))["ok"] for s in sources.load(ev_dir(ev)).get("sources", [])
+                   if s.get("kind") == "livestream")
+    except Exception:
+        traceback.print_exc(); return False
+
+
+def _any_camera(ev):
+    """Some video of this competition has a camera (enough to cut the matches out of the recording)."""
+    try:
+        own = os.listdir(ev_dir(ev))
     except OSError:
-        return False
+        own = []
+    return os.path.exists(ev_file(ev, "camera.json")) or any(f.startswith("camera_") and f.endswith(".json") for f in own)
 
 
 # ------------------------------------------------------------------ site JSON
@@ -640,10 +653,10 @@ def row_wait(state, st, m, played, setup, live_ready, only_live, have_model, upl
         if setup: return "setup", SETUP_NOTE
         return "stream", note or "waiting for the livestream clip"
     if not live_ready:
-        if setup: return "setup", SETUP_NOTE           # sync() skips it until a camera is calibrated
         why = str(st.get("live_why") or "") if sst in ("pending", "no_video", "waiting_live") else ""
-        if why.startswith(NOT_TRACKABLE):              # calibrated, but tracking still can't use the stream
+        if why.startswith(NOT_TRACKABLE):              # some camera is set, but tracking still can't use the stream
             return "setup", f"no uploaded video yet, and the livestream needs video setup ({why[len(NOT_TRACKABLE):]})"
+        if setup: return "setup", SETUP_NOTE           # sync() skips it until a camera is calibrated
         if not upload_cam:                             # only the stream is set up: it is the one video there can be
             return "stream", why or "waiting for the livestream clip"
         if not is_played(m):                           # the stream saw it; uploads are looked up once TBA posts
@@ -843,7 +856,7 @@ def build_site(ev, tba):
             if row.get("live"):
                 v2["live"] = row["live"]
                 v2["score_source"] = row.get("score_source")
-            jsave(os.path.join(out_dir, "m", f"{k}.json"), dict(**v2,
+            site_m = dict(**v2,
                 key=k, label=row["label"], short=row["short"], event=ev, hz=r["hz"], frames=r["frames"],
                 t_start=r["t_start"], start_detected=r.get("start_detected"),
                 t_auto_end=r["t_auto_end"], t_teleop_start=r["t_teleop_start"], video=r["video"],
@@ -851,7 +864,9 @@ def build_site(ev, tba):
                 field=r["field"], red=row["red"], blue=row["blue"], winner=row["winner"],
                 breakdown={a: {kk: vv for kk, vv in (sb.get(a) or {}).items() if not isinstance(vv, dict)}
                            for a in ("red", "blue")},
-                tracks=tracks, identity=r.get("identity")))
+                tracks=tracks, identity=r.get("identity"))
+            COV.apply_stops(site_m)          # before the first write: sitev2.verified_team_files needn't write it again
+            jsave(os.path.join(out_dir, "m", f"{k}.json"), site_m)
         match_rows.append(row)
 
     try:
@@ -1261,11 +1276,12 @@ def sync(ev, tba, max_new=None, track=True):
     cfg = video_plan(ev, tba, tba_ms, cfg, uploads=not only_live)
     meta_cache = jload(os.path.join(DATA, "cache", "ytmeta.json"), {}) or {}
     has_cam = os.path.exists(ev_file(ev, "camera.json"))
-    can_cut = is_calibrated(ev) and _recorded(ev)       # a set-up stream is enough (camera_<source>.json)
-    if not has_cam and ev not in _NEEDS_SETUP_LOGGED:            # once per event: not an error, just not set up yet
+    can_cut = _any_camera(ev) and _recorded(ev)        # a stream's own camera is enough (camera_<source>.json)
+    ready = is_calibrated(ev)                          # has_cam is only about the uploads: a set-up stream counts here
+    if not ready and ev not in _NEEDS_SETUP_LOGGED:              # once per event: not an error, just not set up yet
         _NEEDS_SETUP_LOGGED.add(ev)
         log(f"{ev}: needs Video setup (no camera calibration): match tracking waits; results/rankings still published")
-    elif has_cam:
+    elif ready:
         _NEEDS_SETUP_LOGGED.discard(ev)
     done_any = False; n = 0; more = False; dirty = False
     if track and (only_live or can_cut):

@@ -1482,7 +1482,7 @@ class _Heartbeat:
                     self.proc._kill_child()
                     return
             except NetError:
-                pass                    # the claim is good for CLAIM_S (30 min); next beat
+                pass                    # the claim is good for CLAIM_S (10 min); next beat
 
 
 def _sha256(p):

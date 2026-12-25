@@ -2,6 +2,7 @@
 order, collisions, stale claims, clip download (Range), uploads (validation, limits, staging), complete, release,
 heartbeat, pipeline code + model, auth."""
 import gzip, io, json, os, sys, tarfile, time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -408,7 +409,7 @@ def test_benchmark_sample(admin, setup, monkeypatch):
     assert admin.get(f"{P}/sample.mp4?ev={EV}&name=nope.mp4").status_code == 404
 
 
-# ------------------------------------------------------------------ Clip only: streams + chunked upload
+# ------------------------------------------------------------------ Recording only: streams + chunked upload
 @pytest.fixture
 def streams(setup):
     """Two livestream sources (yt1 = the calibrated wide stream, cam2 = a second view) and 3 recent matches."""
@@ -440,12 +441,32 @@ def test_stream_claim_prefers_a_stream_the_server_does_not_record(admin, streams
     a2 = sclaim(admin, "lap2")["assignment"]
     assert (a2["source"], a2["role"]) == ("yt1", "backup")
     r = sclaim(admin, "lap3")
-    assert r["assignment"] is None and "another processor" in r["why"]
+    assert r["assignment"] is None and "another computer already records its livestream" in r["why"] and EV not in r["why"]
     assert sclaim(admin)["assignment"]["aid"] == a1["aid"]                # the same processor resumes it
     assert sclaim(admin, "lap9", source="yt1")["assignment"] is None
     assert sclaim(admin, "lap9", events=["2026other"])["assignment"] is None
     e = admin.get("/audit?action=processing.stream").json()["entries"][0]
     assert e["after"]["source"] in ("yt1", "cam2")
+
+
+def test_nothing_to_record_is_said_with_names_and_only_what_matters(admin, streams):
+    """What is on now, else the next competition, else the last one: no event codes, no list of every old event."""
+    day = lambda n: datetime.fromtimestamp(time.time() + n * 86400, timezone.utc)
+    c = DB.connect()
+
+    def event(key, name, start, sources=False):
+        c.execute("INSERT OR REPLACE INTO events(key,name,year,start_date,added_at) VALUES(?,?,?,?,?)", (key, name, 2026, f"{start:%Y-%m-%d}", 1))
+        (streams["data"] / "tba" / f"event__{key}.json").write_text(json.dumps({"fetched": time.time(), "data": {
+            "key": key, "name": name, "start_date": f"{start:%Y-%m-%d}", "end_date": f"{start:%Y-%m-%d}"}}))
+        (streams["data"] / "events" / key).mkdir(parents=True, exist_ok=True)
+    why = lambda: sclaim(admin)["why"]
+    event(EV, "Test Event", day(-30)); event("2026old", "Older Event", day(-90))
+    assert why() == "nothing to record right now: Test Event is over"
+    d1, d2 = day(9), day(40)
+    event("2026nxt", "Next Event", d1); event("2026far", "Far Event", d2)
+    assert why() == f"nothing to record right now: Next Event starts {d1:%b} {d1.day}"
+    event("2026now", "Today's Event", day(0))
+    assert why() == "nothing to record right now: Today's Event has no livestream yet"
 
 
 def test_stream_claim_stale_is_handed_over_and_old_holder_stops(admin, streams):

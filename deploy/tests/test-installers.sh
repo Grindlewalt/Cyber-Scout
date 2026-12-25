@@ -17,7 +17,7 @@ fail() { printf 'FAIL  %s\n' "$*"; fails=$((fails + 1)); }
 expect() {  # expect NAME OUTPUT PATTERN...
   local name="$1" out="$2"; shift 2
   local p; for p in "$@"; do
-    if printf '%s' "$out" | grep -qE -- "$p"; then :; else fail "$name: output lacks /$p/"; printf '%s\n' "$out" | tail -25; return; fi
+    if grep -qE -- "$p" <<< "$out"; then :; else fail "$name: output lacks /$p/"; printf '%s\n' "$out" | tail -25; return; fi
   done
   pass "$name"
 }

@@ -25,7 +25,7 @@ minutes without a heartbeat for a computer running the Client), in the same orde
   GET  /processing/sample                     the start of a recent livestream clip for the client's benchmark
                                               (.../sample.mp4, Range)
 
-"Clip only" (a processor too slow to track, or without a GPU, records a livestream and cuts every match by TBA time;
+"Recording only" (a processor too slow to track, or without a GPU, records a livestream and cuts every match by TBA time;
 the server registers each uploaded clip as a livestream record, so the worker or a GPU processor tracks it):
   POST /processing/streams/claim                         assign a stream (a source the server doesn't record first,
                                                          else a backup of the one it does); one processor per stream
@@ -49,7 +49,7 @@ Files (DATA = cfg.DATA):
 Only livestream clips are handed out (the worker's livestream input, liveingest.LiveView.for_processing); per-match
 uploads stay with the worker.  Needs live/claims.py, live/liveingest.py and live/layout.py importable (the macOS
 native server has the whole repo; the Docker api image copies only live/sources.py + live/layout.py -> 503)."""
-import errno, hashlib, json, os, re, shutil, sys, tarfile, threading, time, zlib
+import errno, hashlib, json, logging, os, re, shutil, sys, tarfile, threading, time, zlib
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -93,17 +93,17 @@ MAX_HELD = 2                       # matches one machine token may hold at a tim
 MAX_FAILS = 2                      # processor failures of one match before processors leave it to the worker
 TBA_FRESH_S = 900                  # the worker's TBA cache is used when it is this fresh (else TBA, else the cache)
 # the processing Python's packages (keep in sync with the root Dockerfile's pip line; CPU onnxruntime, which has
-# CoreML on macOS).  Sent to the client for its one-time "set up processing" (uv venv).
+# CoreML on macOS).  Sent to the client for its one-time set-up (uv venv).
 REQUIREMENTS = ["onnxruntime==1.31.0", "opencv-python-headless==5.0.0.93", "av==19.0.1", "numpy==2.5.4",
                 "scipy==1.18.1", "networkx==3.7", "pupil-apriltags==1.0.4.post11"]
 PYTHON = "3.12"
-# "Set up processing" on the client (client/csclient/procsetup.py) installs one runtime, picked by its GPU check:
+# The Client's one-time set-up (client/csclient/procsetup.py) installs one runtime, picked by its GPU check:
 #   cuda   NVIDIA (Windows / Linux): the GPU build with the pip CUDA 13 + cuDNN wheels (driver >= 580, compute
 #          capability >= 7.5; ort.preload_dlls() finds them), as in the root Dockerfile
 #   coreml Apple silicon: the plain build (Core ML execution provider, macOS 14+)
-#   clip   "Clip only" without a GPU (records + cuts, no tracking): Intel Macs have no onnxruntime / pupil-apriltags
+#   clip   "Recording only" without a GPU (records + cuts, no tracking): Intel Macs have no onnxruntime / pupil-apriltags
 #          wheels for these pins
-# + CLIP_EXTRAS everywhere (Clip only: ffmpeg binary, deno for yt-dlp's YouTube support) and yt-dlp from
+# + CLIP_EXTRAS everywhere (Recording only: ffmpeg binary, deno for yt-dlp's YouTube support) and yt-dlp from
 #   live/requirements-ytdlp.txt (hash-pinned, installed with --require-hashes like the worker image).
 RUNTIMES = {
     "cuda": ["onnxruntime-gpu[cuda,cudnn]==1.31.0"] + [r for r in REQUIREMENTS if not r.startswith("onnxruntime")],
@@ -377,15 +377,15 @@ class PipelineOut(BaseModel):
     model: FileRef | None = Field(description="the robot detector (robot.onnx); null = none on the server yet")
     requirements: list[str] = Field(description="pip requirements of the processing Python")
     runtimes: dict[str, list[str]] = Field(default_factory=dict, description="requirements per runtime: cuda "
-                                           "(NVIDIA), coreml (Apple silicon), clip (Clip only, no GPU)")
-    clip_extras: list[str] = Field(default_factory=list, description="added to every runtime (Clip only tools)")
+                                           "(NVIDIA), coreml (Apple silicon), clip (Recording only, no GPU)")
+    clip_extras: list[str] = Field(default_factory=list, description="added to every runtime (Recording only tools)")
     ytdlp_requirements: str | None = Field(None, description="hash-pinned yt-dlp requirements file in the code "
                                                              "tarball (uv pip install --require-hashes --no-deps)")
     python: str
     claim_s: float = Field(description="a claim not refreshed for this long is stale and handed to someone else")
     heartbeat_s: int = Field(description="refresh the claim (POST .../heartbeat) this often")
     max_upload_bytes: int
-    media_writable: bool = Field(True, description="false: Clip only can't deliver and tracked matches keep no video")
+    media_writable: bool = Field(True, description="false: Recording only can't deliver and tracked matches keep no video")
     media_why: str | None = None
 
 
@@ -635,7 +635,6 @@ def claim_next(body: ClaimIn, request: Request, who: Who = Depends(require_proce
         except HTTPException:
             raise
         except Exception as e:                     # one broken event must not stop the others
-            import logging
             logging.getLogger("cyberscout.api").exception("processing claim: %s failed", ev)
             counts["errors"] = counts.get("errors", 0) + 1
             counts.setdefault("error", f"{ev}: {e.__class__.__name__}")
@@ -1072,7 +1071,7 @@ def sample_file(request: Request, ev: str = Query(..., max_length=24), name: str
     return Response(data, status_code=206 if m else 200, media_type="video/mp4", headers=h)
 
 
-# ------------------------------------------------------------------ Clip only: stream assignments
+# ------------------------------------------------------------------ Recording only: stream assignments
 AID_RE = re.compile(r"^cs[0-9a-f]{10}$")
 MID_RE = re.compile(r"^tba-(qm[0-9]{1,3}|sf[0-9]{1,2}m[0-9]{1,2}|f[0-9]{1,2}m[0-9]{1,2})$")
 FLAG_RE = re.compile(r"^[a-z0-9_]{1,48}$")
@@ -1179,37 +1178,40 @@ def _assignment_out(a, matches_for=None):
         "tail_s": float(getattr(LI, "TBA_TAIL_S", 10.0)), "backfill_min": 0}
 
 
-@router.post("/processing/streams/claim", summary="Clip only: get a livestream to record and cut (machines)")
+@router.post("/processing/streams/claim", summary="Recording only: get a livestream to record and cut (machines)")
 def stream_claim(body: StreamClaimIn, request: Request, who: Who = Depends(require_processor),
                  db=Depends(DB.get_db)):
     _mods()
     by = _by(who, body.processor)
-    followed = [r["key"] for r in db.execute("SELECT key FROM events ORDER BY start_date DESC, key").fetchall()]
+    names = {r["key"]: r["name"] or r["key"] for r in db.execute("SELECT key, name FROM events ORDER BY start_date DESC, key").fetchall()}
     want = set(body.events) if body.events is not None else None
     if want is not None and any(not isinstance(e, str) or not EVENT_RE.match(e) for e in want):
         raise HTTPException(422, "events: event keys like 2026wasam")
     if body.ev is not None and not EVENT_RE.match(body.ev):
         raise HTTPException(422, "bad event key (expected e.g. 2026wasam)")
-    evs = [e for e in followed if (want is None or e in want) and (body.ev is None or e == body.ev)]
+    evs = [e for e in names if (want is None or e in want) and (body.ev is None or e == body.ev)]
     key = DB.get_setting(db, "tba_key")
     request.state.audited = True
     stop = M.stop_why(db, M.seen(db, who, body.processor))
     if stop or media_why():                             # recording what can't be delivered helps nobody
         return {"assignment": None, "why": stop or media_why(), "paused": bool(stop)}
-    now, why = time.time(), []
+    now, why = time.time(), []                          # why: (0 on now | 1 to come | 2 over, the reason in plain words)
     for ev in evs:
         try:
             ls, info = _sources(ev, key)
         except Exception as e:                          # one broken event must not stop the others
-            why.append(f"{ev}: {e.__class__.__name__}")
+            logging.getLogger("cyberscout.api").exception("stream claim: %s failed", ev)
+            why.append((0, f"{names[ev]}: its video set-up can't be read ({e.__class__.__name__})"))
             continue
         if body.source:
             ls = [s for s in ls if s.get("id") == body.source]
-        if not ls:
-            why.append(f"{ev}: no livestream source")
-            continue
         if not _in_dates(info):
-            why.append(f"{ev}: not today ({(info or {}).get('start_date')})")
+            d = datetime.fromisoformat(info["start_date"])
+            later = d.date() > datetime.now(timezone.utc).date()
+            why.append((1, f"{names[ev]} starts {d:%b} {d.day}") if later else (2, f"{names[ev]} is over"))
+            continue
+        if not ls:
+            why.append((0, f"{names[ev]} has no livestream yet"))
             continue
         rec = _server_records(ev)
         with _slock:
@@ -1221,7 +1223,7 @@ def stream_claim(body: StreamClaimIn, request: Request, who: Who = Depends(requi
             prev = next((a for a in mine if any(s["id"] == a["source"] for s in free)), None)
             s = next((s for s in free if prev and s["id"] == prev["source"]), None) or (free[0] if free else None)
             if s is None:
-                why.append(f"{ev}: every livestream is being recorded by another processor")
+                why.append((0, f"{names[ev]}: another computer already records its livestream"))
                 continue
             for a in mine:                              # one stream per processor
                 if a["source"] != s["id"]: _drop_stream(ev, a)
@@ -1239,7 +1241,11 @@ def stream_claim(body: StreamClaimIn, request: Request, who: Who = Depends(requi
         _audit(db, request, who, "processing.stream", ev, aid, {"by": by, "source": s["id"], "role": a["role"],
                                                                   "resumed": not fresh})
         return {"assignment": _assignment_out(a), "why": None}
-    return {"assignment": None, "why": "; ".join(why) if why else "no followed events"}
+    if not why:
+        return {"assignment": None, "why": "no competition is followed"}
+    first = min(k for k, _ in why)                      # what is on now matters most, then the next one, then the last one
+    say = [t for k, t in (reversed(why) if first == 1 else why) if k == first][:3 if first == 0 else 1]
+    return {"assignment": None, "why": "nothing to record right now: " + "; ".join(say)}
 
 
 def _assignment(ev, aid, who, processor, live=False):
@@ -1277,7 +1283,7 @@ class StreamBeatIn(BaseModel):
 
 
 @router.post("/processing/streams/{ev}/{aid}/heartbeat",
-             summary="Clip only: keep the stream; -> TBA match start times and which clips to upload (machines)")
+             summary="Recording only: keep the stream; -> TBA match start times and which clips to upload (machines)")
 def stream_heartbeat(ev: str, aid: str, body: StreamBeatIn, request: Request,
                      who: Who = Depends(require_processor), db=Depends(DB.get_db)):
     request.state.audited = True
@@ -1335,7 +1341,7 @@ class StreamReleaseIn(BaseModel):
     reason: str | None = Field(None, max_length=300)
 
 
-@router.post("/processing/streams/{ev}/{aid}/release", summary="Clip only: stop recording this stream (machines)")
+@router.post("/processing/streams/{ev}/{aid}/release", summary="Recording only: stop recording this stream (machines)")
 def stream_release(ev: str, aid: str, body: StreamReleaseIn, request: Request,
                    who: Who = Depends(require_processor), db=Depends(DB.get_db)):
     a, by = _assignment(ev, aid, who, body.processor)
@@ -1349,7 +1355,7 @@ def stream_release(ev: str, aid: str, body: StreamReleaseIn, request: Request,
     return {"released": True}
 
 
-# ------------------------------------------------------------------ Clip only: chunked clip upload
+# ------------------------------------------------------------------ Recording only: chunked clip upload
 class UploadIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     processor: str = Field(min_length=1, max_length=48)
@@ -1372,7 +1378,7 @@ def _ulock(k):
 
 
 @router.post("/processing/streams/{ev}/{aid}/clips/{mid}",
-             summary="Clip only: start or resume a chunked clip upload -> the offset to send from (machines)")
+             summary="Recording only: start or resume a chunked clip upload -> the offset to send from (machines)")
 def clip_begin(ev: str, aid: str, mid: str, body: UploadIn, request: Request,
                who: Who = Depends(require_processor)):
     request.state.audited = True                   # logged once, by finish
@@ -1403,7 +1409,7 @@ def clip_begin(ev: str, aid: str, mid: str, body: UploadIn, request: Request,
 
 
 @router.put("/processing/streams/{ev}/{aid}/clips/{mid}/data",
-            summary="Clip only: one chunk of the clip at ?offset= (machines; at most chunk_max bytes)")
+            summary="Recording only: one chunk of the clip at ?offset= (machines; at most chunk_max bytes)")
 async def clip_chunk(ev: str, aid: str, mid: str, request: Request, processor: str = Query(..., max_length=48),
                      offset: int = Query(..., ge=0, le=MAX_CLIP), who: Who = Depends(require_processor)):
     request.state.audited = True
@@ -1502,7 +1508,7 @@ def _mp4_ok(p):
 
 
 @router.post("/processing/streams/{ev}/{aid}/clips/{mid}/finish",
-             summary="Clip only: check the uploaded clip and register it as a livestream match record (machines)")
+             summary="Recording only: check the uploaded clip and register it as a livestream match record (machines)")
 def clip_finish(ev: str, aid: str, mid: str, body: FinishIn, request: Request,
                 who: Who = Depends(require_processor), db=Depends(DB.get_db)):
     a, by = _assignment(ev, aid, who, body.processor)

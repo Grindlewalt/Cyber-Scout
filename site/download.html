@@ -41,8 +41,9 @@
 
   <section class="wrap dl-sec" id="server" aria-labelledby="server-h">
     <h2 id="server-h">Server</h2>
-    <p class="lead">One script checks Docker, downloads Cyber-Scout and the robot detector model, starts it and prints the address and a one-time setup code. Re-run it any time to update.</p>
+    <p class="lead">One script looks at the machine, shows one plan, starts Cyber-Scout and prints one link: open it and make your admin account. Run it again any time to update; your data stays.</p>
     <p class="reach">The <a href="index.html#install">one-line install</a> does all of this for you: it downloads the installer, the code and the detector model from this site and checks their SHA-256. It works on computers that can reach this site (<span class="js-origin">this address</span>): the same network, or a VPN into it. To run the installer yourself, use the steps below.</p>
+    <p class="reach"><b>The robot detector isn't in the source code.</b> It is the file that finds the robots in the video. If its card below is grey, this site has no copy: take <code>data/models/robot.onnx</code> from another Cyber-Scout server. Without it everything works except tracking, and you can add it later without a restart.</p>
     <div class="files">
       <a class="file" href="downloads/install.sh" download><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg><b>Linux and macOS</b><span>install.sh</span></a>
       <a class="file" href="downloads/install.ps1" download><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg><b>Windows</b><span>install.ps1</span></a>
@@ -54,7 +55,7 @@
         <h3>Linux</h3>
         <ol class="steps">
           <li>Install Docker with Compose. For GPU tracking, also the NVIDIA driver and the NVIDIA Container Toolkit.</li>
-          <li>From the folder you saved <code>install.sh</code> to:<pre><code class="js-cmd" data-cmd="bash install.sh --tarball {SITE}/downloads/cyberscout-src.tar.gz --model {SITE}/downloads/robot.onnx --model-sha256 {MODEL_SHA}">bash install.sh --tarball …/downloads/cyberscout-src.tar.gz --model …/downloads/robot.onnx</code></pre>It asks before installing to <code>/opt/cyber-scout</code>; without the NVIDIA toolkit it warns and runs CPU-only.</li>
+          <li>From the folder you saved <code>install.sh</code> to:<pre><code class="js-cmd" data-cmd="bash install.sh --tarball {SITE}/downloads/cyberscout-src.tar.gz --model {SITE}/downloads/robot.onnx --model-sha256 {MODEL_SHA}">bash install.sh --tarball …/downloads/cyberscout-src.tar.gz --model …/downloads/robot.onnx</code></pre>It installs to <code>/opt/cyber-scout</code> unless you pick another folder; without the NVIDIA toolkit it warns and runs CPU-only.</li>
           <li>Open the address it prints and follow the setup wizard.</li>
         </ol>
       </div>
@@ -91,13 +92,13 @@
         <ol class="steps">
           <li>Admin, Teammates: a role (viewer, scout, strategist, admin) and a link or QR code for each teammate. Opening it signs them in.</li>
           <li>Optional: add a gaming laptop or another computer as a helper (Machines, Add a machine), so matches are ready sooner.</li>
-          <li>Optional: install the updater the script offers, for one-click updates with automatic rollback.</li>
-          <li>Back up the install folder; <code>data/app.db</code> holds your TBA key and password hashes, so keep backups private.</li>
+          <li>Before every competition, on the server: <code>cyber-scout status</code> (is it well?) and <code>cyber-scout backup</code>. Keep the backup private: it holds your TBA key and password hashes.</li>
+          <li>Updates: Admin, Updates (if you let the installer set that up), or <code>cyber-scout update</code>. On Windows, run the installer again.</li>
         </ol>
       </div>
       <div>
         <h3>More detail</h3>
-        <p class="muted" style="font-size:16px">Options, live streams, GPUs, backups and troubleshooting are in the deploy guide (<code>deploy/README.md</code> in the <a href="https://github.com/Grindlewalt/Cyber-Scout">source</a>) and in the <a href="docs.html">docs overview</a>.</p>
+        <p class="muted" style="font-size:16px">Is the source code on your laptop? <code>bash deploy/push.sh you@your-server --model robot.onnx</code> installs and updates the server from there over ssh. Options, graphics cards, backups and troubleshooting are in the deploy guide (<code>deploy/README.md</code> in the <a href="https://github.com/Grindlewalt/Cyber-Scout">source</a>) and in the <a href="docs.html">docs overview</a>.</p>
       </div>
     </div>
   </section>
@@ -236,7 +237,7 @@ chmod +x cyberscout-client-macos-x64
     <table class="req">
       <tbody>
         <tr><th scope="row">Server software</th><td>Docker with Compose (Docker Desktop on macOS and Windows). Internet access to reach The Blue Alliance and YouTube.</td></tr>
-        <tr><th scope="row">Server GPU</th><td>An NVIDIA GPU is recommended: a match takes about 3 to 4 minutes. CPU-only works, about 4 times slower per match.</td></tr>
+        <tr><th scope="row">Server GPU</th><td>An NVIDIA GPU is recommended: a match takes about 3.5 minutes from a fixed wide camera, 7.5 to 9.5 from a moving program feed (RTX 3060). CPU-only works, about 4 times slower.</td></tr>
         <tr><th scope="row">Before you start</th><td>The first install downloads and builds about 4 GB of Docker images (the worker image alone is about 3.5 GB), so run it on a fast, wired connection, not venue Wi-Fi. The installer warns when Docker has under 20 GB free or under 8 GB of memory.</td></tr>
         <tr><th scope="row">Server memory</th><td>8 GB for Docker. With Docker Desktop (macOS, Windows): Settings, Resources, at least 8 GB memory and 40 GB disk.</td></tr>
         <tr><th scope="row">Server disk</th><td>20 GB for the Docker images, plus room for videos. Livestream recording uses about 2 GB per hour (held under 60 GB per stream by default), preview copies about 2 GB per 75-match event, plus every full match video you keep. A NAS works for the media folder.</td></tr>

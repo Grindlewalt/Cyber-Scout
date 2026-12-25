@@ -4,8 +4,8 @@ A small native app that opens **your team's Cyber-Scout server** in a full-scree
 scouting code or data: everything (pages, sign-in, offline copies, the outbox) is the server's web app, so it is
 always the version the server runs. No analytics, no accounts of its own, no other network traffic.
 
-* **First run**: type the server address the way you would in a browser: `scout.grantrindal.dev`,
-  `https://scout.grantrindal.dev` or `10.0.0.58:7560` (read exactly like the web app does: a name gets `https://`, a
+* **First run**: type the server address the way you would in a browser: `scout.example.org`,
+  `https://scout.example.org` or `192.168.1.20:7560` (read exactly like the web app does: a name gets `https://`, a
   bare IP / `.local` / `.lan` / Tailscale name gets `http://`). **Test connection** calls the server's public
   `GET /app/v1/info` and shows its name, version and the round trip in ms, or a clear error (name not found,
   connection refused, certificate, "answers, but is not a Cyber-Scout server"). **Open** remembers the address.
@@ -19,7 +19,7 @@ always the version the server runs. No analytics, no accounts of its own, no oth
 ### https vs http (offline copies)
 
 Service workers only run on **https://** addresses, so *Save for offline* and offline browsing work only through the
-https address (e.g. `https://scout.grantrindal.dev`, the Cloudflare tunnel). The plain `http://10.0.0.58:7560`
+https address (e.g. `https://scout.example.org`, the Cloudflare tunnel). The plain `http://192.168.1.20:7560`
 address (shop LAN / Tailscale) works while connected; the setup screen says so when you pick an http address.
 
 Plain http:// is allowed **only to the team network**: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10

@@ -2,8 +2,8 @@
 
 Condensed from each module's build report, so a fresh agent can pick a piece up
 without the original agent's context. Contracts: `live/SPEC_V2.md`.
-Run heavy jobs on atomosserver (`/mnt/nas/autoscout-scratch`, `rtenv` Python, GPU 1 only,
-`nice -n 10`, detached). Never touch `/opt/stacks/cyber-scout` (production) or GPU 0.
+Run heavy jobs on the server (a scratch folder on its big disk, `nice -n 10`, detached), on a graphics card that isn't
+tracking. Never touch the running install's folder.
 
 ## fuel.py — moving-fuel detection + 2D tracking (done)
 - Videos are 30p content in a 60p container (every other frame a duplicate) — handled; tracker works in seconds.
@@ -36,8 +36,7 @@ Run heavy jobs on atomosserver (`/mnt/nas/autoscout-scratch`, `rtenv` Python, GP
 - (old) OPEN: blue hub ratio ~0.85 vs red ~1.00 (track ends cluster just outside the projected blue opening: camera pose at
   rim height on image-right? dense blue volleys losing balls?); missed vs pass vs feed-to-teammate; intakes not
   implemented; cross-alliance attributions (6%) are upstream robot identity swaps.
-- Data: events in `.work/shots/ev_v14` (tuning), `ev_hold` (held-out: qm21,22,24,25,26,29,30,31,34,35,36);
-  server `/mnt/nas/autoscout-scratch/agents/shots/{fuel,vids,ev_*}` (fuel results for 34 matches).
+- Data: events in `.work/shots/ev_v14` (tuning), `ev_hold` (held-out: qm21,22,24,25,26,29,30,31,34,35,36).
 
 ## tracker v2 — OCR-anchored identity (done; integrated by lead)
 - live/ocr.py: OcrSampler picks detections (conf≥0.3) not tried for 0.3 s, ≤3/frame; bumper crop (±0.6 m, z 0–0.5 m)
@@ -94,7 +93,7 @@ Run heavy jobs on atomosserver (`/mnt/nas/autoscout-scratch`, `rtenv` Python, GP
   only if needed); flags unusable when no tags / >1.5 px. Blue was re-aimed between qm1 and qm10 (12 px, fixed).
 - API: StationCams(event_dir, match_json, inset_video) → .usable, .cam, .frames(), .frame_at(), .project(),
   .visible(), .ray(), .ground(), .robots_at(). CLI: sync / check / sheet / calibrate. qm11 has no inset upload.
-- Insets for the dev set: /mnt/nas/autoscout-media/2026wasam/insets/. Low-res (ball 6–25 px): upscale for OCR.
+- Insets for the dev set: `MEDIA_DIR/2026wasam/insets/`. Low-res (ball 6–25 px): upscale for OCR.
 
 ## hubcam.py — station-view made/miss verification (done; NOT in the pipeline yet)
 - Station cams sit ~1.8–1.9 m up, level with the 1.829 m opening (seen edge-on); the white lid is the hub-box roof

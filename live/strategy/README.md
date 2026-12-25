@@ -11,7 +11,7 @@ python -m live.strategy.dashboard DATA_DIR [EV] --site [--snapshots --only-missi
 backtest and preview take `--epa-prior none|cache|fetch` (default `cache`: use the pre-event EPA prior if its cached
 inputs exist under DATA_DIR/cache/tba_prior; `fetch` may call TBA with TBA_KEY). Without a cache they behave exactly
 like phase 1.
-`DATA_DIR` is the production data root (`/opt/stacks/cyber-scout/data`) or a copy with the same layout:
+`DATA_DIR` is the server's data folder (`data/` next to its `docker-compose.yml`) or a copy with the same layout:
 `tba/event__<ev>__matches.json`, `site/api/<ev>/{m,t}/*.json`. The event is inferred if there is only one.
 
 | file | what |

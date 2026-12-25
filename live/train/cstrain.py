@@ -1,6 +1,6 @@
 """Local detector training for any season (classes come from the project), on our own GPUs: no Roboflow / Kaggle.
 
-    TRAIN_DIR=/mnt/nas/autoscout-scratch/train  trainenv/bin/python live/train/cstrain.py <command> ...
+    TRAIN_DIR=/big-disk/train  trainenv/bin/python live/train/cstrain.py <command> ...
 
   init P --classes robot[,piece]                a project (one per season) under TRAIN_DIR
   import-yolo DIR --project P                   human labels from YOLO-format sets (e.g. the cached Roboflow exports)
@@ -26,8 +26,7 @@ REPO = os.path.dirname(LIVE)
 sys.path.insert(0, HERE)
 import cstrain_core as K  # noqa: E402
 
-TRAIN_DIR = os.environ.get("TRAIN_DIR", "/mnt/nas/autoscout-scratch/train")
-PROD_DATA = "/opt/stacks/cyber-scout/data"          # read only here (match files, camera.json)
+TRAIN_DIR = os.environ.get("TRAIN_DIR")             # every project, the base weights and ultralytics' own files
 CONF_TRACK = 0.30                                   # live/process.py: detections the tracker uses
 EXPORT_HW = (544, 1280)                             # production export (live/detector.py reads it from the model)
 RF_AUG = re.compile(r"[._](jpg|png|jpeg)\.rf\.[0-9a-f]+\.(jpg|png|jpeg)$", re.I)   # Roboflow copies of one image
@@ -36,7 +35,13 @@ SUBDIRS = ("frames", "labels/auto", "labels/import", "labels/review", "datasets"
 
 # ---------------------------------------------------------------- files
 def pdir(p):
-    return os.path.abspath(p) if ("/" in p or p.startswith(".")) else os.path.join(TRAIN_DIR, p)
+    if "/" in p or p.startswith("."): return os.path.abspath(p)
+    return os.path.join(train_dir(), p)
+
+
+def train_dir():
+    if not TRAIN_DIR: sys.exit("set TRAIN_DIR to the folder the training projects live in (a disk with room), e.g. TRAIN_DIR=/big-disk/train")
+    return TRAIN_DIR
 
 
 def jload(p, default=None):
@@ -113,8 +118,8 @@ def expand(paths):
 
 
 def data_dir(a):
-    d = getattr(a, "data", None) or os.environ.get("DATA")
-    return d if d else (PROD_DATA if os.path.isdir(PROD_DATA) else None)
+    """The server's data folder (read only here: match files, camera.json), or None."""
+    return getattr(a, "data", None) or os.environ.get("DATA")
 
 
 def find_camera(event, data, P=None):
@@ -144,10 +149,10 @@ def sha256(p):
 
 
 def yolo_env(P):
-    """ultralytics keeps its settings / fonts / downloaded weights on the NAS, never in the home dir."""
-    os.environ.setdefault("YOLO_CONFIG_DIR", os.path.join(TRAIN_DIR, ".ultralytics"))
+    """ultralytics keeps its settings / fonts / downloaded weights in TRAIN_DIR, never in the home dir."""
+    os.environ.setdefault("YOLO_CONFIG_DIR", os.path.join(train_dir(), ".ultralytics"))
     from ultralytics import settings
-    wd = os.path.join(TRAIN_DIR, "weights")
+    wd = os.path.join(train_dir(), "weights")
     os.makedirs(wd, exist_ok=True)
     settings.update({"sync": False, "weights_dir": wd, "runs_dir": os.path.join(P, "runs")})
     return wd
@@ -937,7 +942,7 @@ def cmd_install(a):
     if not os.path.isfile(src):
         sys.exit(f"no {src}")
     if not a.data:
-        sys.exit("--data DATA_DIR (the stack's data dir, e.g. /opt/stacks/cyber-scout/data)")
+        sys.exit("--data DATA_DIR (the server's data folder: data/ next to its docker-compose.yml)")
     rep = card.get("metrics") or jload(os.path.join(md, "report.json")) or {}
     new, base = (rep.get("model") or {}).get("all", {}), (rep.get("baseline") or {}).get("all", {})
     if not a.force:
@@ -1023,7 +1028,7 @@ def main(argv=None):
     s.add_argument("--test-events", nargs="*")
     s.add_argument("--src", choices=("upload", "livestream"), help="default: from the path")
     s.add_argument("--match-re", help="regex on the file name for the match (group 1)")
-    s.add_argument("--data", help="stack data dir for match files + camera.json (default $DATA or production)")
+    s.add_argument("--data", help="stack data dir for match files + camera.json (default $DATA)")
     s.add_argument("--matches", help="match files dir (default DATA/events/EV/matches)")
     s.add_argument("--camera", help="event camera.json (default DATA/events/EV or repo events/EV)")
     s.add_argument("--jobs", type=int, default=max(1, min(8, (os.cpu_count() or 4) // 3)))

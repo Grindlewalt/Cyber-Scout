@@ -263,7 +263,7 @@ class ClipJob:
             try:
                 self._beat_once()
             except NetError:
-                pass                         # the assignment is good for claim_s (30 min); next beat
+                pass                         # the assignment is good for claim_s (10 min); next beat
             except Exception as e:
                 log.warning("%s: heartbeat: %s", self.aid, e)
 

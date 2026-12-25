@@ -56,7 +56,7 @@ if [ -n "$SITE" ] || [ "$LISTING_ONLY" = 0 ]; then
 fi
 
 # README.txt: what is in the folder (only the files that are there), the one-line installs, first-start steps for the
-# unsigned client builds, and what "Help process matches" needs (client/README.md has the details)
+# unsigned client builds, and what helping with tracking needs (client/README.md has the details)
 write_listing() {
   local d="$1" sha="${2:-}" f desc s="${SITE:-<this site>}"
   {
@@ -101,10 +101,10 @@ write_listing() {
     echo "If macOS still blocks it: System Settings > Privacy & Security > Open Anyway (right-click > Open no longer"
     echo "does this on macOS 15)."
     echo
-    echo "Help process matches (in the client: http://127.0.0.1:7600/client/processing, admins): tracking needs an"
-    echo "NVIDIA GPU (Windows / Linux; GTX 16xx / RTX 20xx or newer, driver 580+) or Apple silicon (macOS 14+)."
-    echo "\"Set up processing\" downloads its runtime once into the client's data folder: about 1.8 GB for NVIDIA,"
-    echo "0.25 GB on a Mac. Any computer can run Clip only (record the stream, send the server match clips)."
+    echo "Help with tracking (in the Client: Start helping; or an admin: Machines > Add a machine): needs an NVIDIA GPU"
+    echo "(Windows / Linux; GTX 16xx / RTX 20xx or newer, driver 580+) or Apple silicon (macOS 14+). The first start"
+    echo "downloads its runtime once: about 1.8 GB for NVIDIA, 0.25 GB on a Mac. Any other computer can help too, with"
+    echo "Recording only (it records the stream and sends the server a clip of every match)."
     echo
     echo "download.html links to exactly these names; SHA256SUMS has their checksums."
   } > "$d/README.txt"
@@ -219,6 +219,7 @@ EOF
 write_listing "$DL" "$SHA"                       # last: it lists only what is really there (and the model)
 
 rsync -a --delete --exclude /downloads/robot.onnx "$ROOT/site/" "$HOST:$RDIR/"
+( SITE="" CS_SERVER_URL="" MODEL_SHA=""; write_listing "$DL" )     # README.txt is in git: the copy here names no address
 ssh "$HOST" bash -s -- "$RDIR" "$PORT" "$(printf %q "$MODEL_SRC")" <<'REMOTE'
 set -e
 RDIR="$1"; PORT="$2"; MODEL_SRC="$3"

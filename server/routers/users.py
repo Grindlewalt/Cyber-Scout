@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import audit, db as DB, textrules
 from ..config import cfg
-from ..deps import User, require_role
+from ..deps import User, close_sessions, require_role
 from ..security import hash_password
 from .auth import add_connect_key, check_display_name, check_password_policy, check_username
 
@@ -144,7 +144,9 @@ def patch_user(uid: int, body: UserPatch, request: Request, user: User = Depends
                                      "reset their password first (or include one with the promotion)")
         if sets:
             db.execute(f"UPDATE users SET {', '.join(sets)}, updated_at=? WHERE id=?", (*args, time.time(), uid))
-        if body.disabled or body.password is not None:
+        if body.disabled:
+            close_sessions(db, uid)
+        elif body.password is not None:
             db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
         key_revoked = bool(body.disabled) and _active_key(db, uid, time.time()) is not None
         if body.disabled:                    # a disabled account keeps no key (it would work again once re-enabled)
@@ -168,6 +170,7 @@ def delete_user(uid: int, request: Request, user: User = Depends(require_role("a
             raise HTTPException(404, "no such user")
         if r["role"] == "admin" and not r["disabled"] and _active_admins(db, excluding=uid) == 0:
             raise HTTPException(409, "that would leave no active admin")
+        close_sessions(db, uid)
         db.execute("DELETE FROM users WHERE id=?", (uid,))
         audit.record(db, request, user, "users.delete", f"user:{uid}", before=_snap(r))
     return None

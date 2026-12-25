@@ -66,6 +66,7 @@ class TestKeyLogin(Base):
         self.assertEqual((code, d["ok"]), (429, False), d)
         self.fs.state.key_limited = False
         # a stale CSRF token: refreshed once, then signed in (like the password sign-in)
+        self.settle()                                                    # (a sync asks for a fresh one by itself)
         self.app.session.d["cookies"].pop("cs_csrf", None)
         self.app.session.d["csrf"] = "stale"
         n = len(self.fs.state.requests)

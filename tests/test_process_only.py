@@ -466,7 +466,7 @@ def test_main_worker_wakes_up_when_a_match_file_appears(env, monkeypatch):
 
 
 def test_gpu_out_of_memory_is_not_a_failed_try(env, monkeypatch):
-    """N=2 jobs on a card with ~350 MiB free (atomosserver GPU 1 beside llama-server): the detector's CUDA arena
+    """N=2 jobs on a card with ~350 MiB free (another program holds the rest): the detector's CUDA arena
     fails.  That must not burn the clip's tries (livestream-only: 3 -> "failed"); the pass stops."""
     import process, liveingest as LI
     oom = ("[ONNXRuntimeError] : 1 : FAIL : Non-zero status code returned while running Conv node. "

@@ -32,6 +32,8 @@
       if (p === "info") return reply(200, { app: "cyber-scout", api: 1, version: "demo", name: "Cyber-Scout demo", time: Math.floor(Date.now() / 1000) });
       if (p === "events") return reply(200, C.events || []);
       if (/^events\/[^/]+\/notes$/.test(p)) return reply(200, []);
+      var pl = p.match(/^events\/([^/]+)\/picklists$/);
+      if (pl) { var one = store.get("pick:" + pl[1]); return reply(200, one ? [one] : []); }
       var pk = p.match(/^events\/([^/]+)\/picklists\/([^/]+)$/);
       if (pk) { var saved = store.get("pick:" + pk[1]); return saved ? reply(200, saved) : reply(404, { detail: "No picklist yet." }); }
       return reply(404, { detail: "Not in the demo." });
@@ -41,7 +43,7 @@
     if (pw && method === "PUT") {
       var data = null; try { data = JSON.parse(body || "{}").data; } catch (e) { }
       var prev = store.get("pick:" + pw[1]);
-      var rec = { version: ((prev && prev.version) || 0) + 1, data: data || {}, updated_by: USER.display_name, updated_at: Math.floor(Date.now() / 1000) };
+      var rec = { event: pw[1], name: pw[2], version: ((prev && prev.version) || 0) + 1, data: data || {}, updated_by: USER.display_name, updated_at: Math.floor(Date.now() / 1000) };
       store.set("pick:" + pw[1], rec);
       return reply(200, rec);
     }

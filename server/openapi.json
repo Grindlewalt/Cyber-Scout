@@ -4883,7 +4883,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Clip only: get a livestream to record and cut (machines)",
+    "summary": "Recording only: get a livestream to record and cut (machines)",
     "operationId": "stream_claim_app_v1_processing_streams_claim_post",
     "requestBody": {
      "content": {
@@ -4922,7 +4922,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Clip only: keep the stream; -> TBA match start times and which clips to upload (machines)",
+    "summary": "Recording only: keep the stream; -> TBA match start times and which clips to upload (machines)",
     "operationId": "stream_heartbeat_app_v1_processing_streams__ev___aid__heartbeat_post",
     "parameters": [
      {
@@ -4981,7 +4981,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Clip only: stop recording this stream (machines)",
+    "summary": "Recording only: stop recording this stream (machines)",
     "operationId": "stream_release_app_v1_processing_streams__ev___aid__release_post",
     "parameters": [
      {
@@ -5040,7 +5040,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Clip only: start or resume a chunked clip upload -> the offset to send from (machines)",
+    "summary": "Recording only: start or resume a chunked clip upload -> the offset to send from (machines)",
     "operationId": "clip_begin_app_v1_processing_streams__ev___aid__clips__mid__post",
     "parameters": [
      {
@@ -5108,7 +5108,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Clip only: one chunk of the clip at ?offset= (machines; at most chunk_max bytes)",
+    "summary": "Recording only: one chunk of the clip at ?offset= (machines; at most chunk_max bytes)",
     "operationId": "clip_chunk_app_v1_processing_streams__ev___aid__clips__mid__data_put",
     "parameters": [
      {
@@ -5187,7 +5187,7 @@
     "tags": [
      "processing"
     ],
-    "summary": "Clip only: check the uploaded clip and register it as a livestream match record (machines)",
+    "summary": "Recording only: check the uploaded clip and register it as a livestream match record (machines)",
     "operationId": "clip_finish_app_v1_processing_streams__ev___aid__clips__mid__finish_post",
     "parameters": [
      {
@@ -5653,25 +5653,6 @@
         "schema": {
          "$ref": "#/components/schemas/HTTPValidationError"
         }
-       }
-      }
-     }
-    }
-   }
-  },
-  "/app/v1/admin/jobs": {
-   "get": {
-    "tags": [
-     "admin"
-    ],
-    "summary": "Everything running and queued, per processor (admin; older pages: see GET /machines)",
-    "operationId": "get_jobs_app_v1_admin_jobs_get",
-    "responses": {
-     "200": {
-      "description": "Successful Response",
-      "content": {
-       "application/json": {
-        "schema": {}
        }
       }
      }
@@ -8172,7 +8153,7 @@
       },
       "type": "object",
       "title": "Runtimes",
-      "description": "requirements per runtime: cuda (NVIDIA), coreml (Apple silicon), clip (Clip only, no GPU)"
+      "description": "requirements per runtime: cuda (NVIDIA), coreml (Apple silicon), clip (Recording only, no GPU)"
      },
      "clip_extras": {
       "items": {
@@ -8180,7 +8161,7 @@
       },
       "type": "array",
       "title": "Clip Extras",
-      "description": "added to every runtime (Clip only tools)"
+      "description": "added to every runtime (Recording only tools)"
      },
      "ytdlp_requirements": {
       "anyOf": [
@@ -8215,7 +8196,7 @@
      "media_writable": {
       "type": "boolean",
       "title": "Media Writable",
-      "description": "false: Clip only can't deliver and tracked matches keep no video",
+      "description": "false: Recording only can't deliver and tracked matches keep no video",
       "default": true
      },
      "media_why": {
@@ -8670,6 +8651,18 @@
       "title": "User",
       "description": "{id, username, display_name, role} or null when signed out"
      },
+     "ended": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Ended",
+      "description": "'disabled': this device was signed in to an account an admin has closed since, so it should drop its copy of the data; null for a sign-in that ran out"
+     },
      "csrf": {
       "type": "string",
       "title": "Csrf",
@@ -8709,7 +8702,7 @@
        }
       ],
       "title": "Processing",
-      "description": "signed in only: the worker's state {paused: bool|null (null = unknown), worker_seen: unix|null (its last pass), reason: 'paused'|'no_key'|'no_events'|null, why: sentence|null, worker_down: null while it checks in, else {never, since: unix|null, quiet_s, docker (admins, with the host updater): {service, state, error, exit_code, problem: {why, fix}, ...}|null}}"
+      "description": "signed in only: the worker's state {paused: bool|null (null = unknown), worker_seen: unix|null (its last pass), reason: 'paused'|'no_key'|'no_events'|null, why: sentence|null, worker_down: null while it checks in, else {never, since: unix|null, quiet_s, docker (admins, with the host updater): {service, state, error, exit_code, problem: {why, fix}, ...}|null}, worker: {state: starting|running|paused|stopped|never, line: the same in one sentence}}"
      }
     },
     "type": "object",

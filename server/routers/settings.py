@@ -308,12 +308,17 @@ class AddressesIn(BaseModel):
     addresses: list[str] = Field(max_length=MAX_ADDR, description="[] = go back to the addresses admins open the app on")
 
 
-def _addresses_out(db, here) -> AddressesOut:
-    now = time.time()
-    urls = list(DB.get_setting(db, "addresses") or [])
+def known_addresses(db) -> list[str]:
+    """The admin's list, else what admins opened the app on, newest first (a Client's check-in answer carries them too)."""
+    urls, now = list(DB.get_setting(db, "addresses") or []), time.time()
     if not urls:
         seen = DB.get_setting(db, "addresses_seen", {}) or {}
         urls = sorted((u for u, at in seen.items() if now - at < SEEN_DAYS * 86400), key=lambda u: -seen[u])
+    return urls
+
+
+def _addresses_out(db, here) -> AddressesOut:
+    urls = known_addresses(db)
     if here and here not in urls and not _loopback(here):
         urls.append(here)
     urls.sort(key=lambda u: (not u.startswith("https:"), _kind(u) != "internet"))       # stable: the admin's order stays

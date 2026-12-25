@@ -46,7 +46,7 @@ object ConnectionTest {
     /** Blocking: call it off the main thread. */
     fun run(input: String, timeoutMs: Int = 8000): Result {
         val base = ServerAddress.normalize(input)
-            ?: return Result.Failed(null, "that is not a server address (e.g. scout.example.org or 10.0.0.58:7560)")
+            ?: return Result.Failed(null, "that is not a server address (e.g. scout.example.org or 192.168.1.20:7560)")
         cleartextRefusal(base)?.let { return Result.Failed(base, it) }
         val t0 = System.nanoTime()
         var c: HttpURLConnection? = null

@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import audit, db as DB, textrules, workerconf, workerstatus
 from ..config import cfg, CSRF_COOKIE, SESSION_COOKIE
-from ..deps import (User, client_ip, csrf_anonymous, load_session, lockdown_state, passwordless_policy, rate_limit,
+from ..deps import (User, client_ip, csrf_anonymous, ended_why, load_session, lockdown_state, passwordless_policy, rate_limit,
                     require_role, set_csrf_cookie, set_session_cookies, via_public, USERNAME_RE)
 from ..security import (consteq, hash_password, login_limiter, new_connect_key, new_token, normalize_connect_key,
                         token_hash, verify_password)
@@ -18,6 +18,8 @@ class SessionOut(BaseModel):
     setup_required: bool = Field(description="no users yet: the UI must show the first-run wizard")
     setup_code_required: bool = Field(description="setup needs the one-time code from DATA/setup-code.txt")
     user: dict | None = Field(description="{id, username, display_name, role} or null when signed out")
+    ended: str | None = Field(None, description="'disabled': this device was signed in to an account an admin has closed "
+                                                "since, so it should drop its copy of the data; null for a sign-in that ran out")
     csrf: str = Field(description="send as X-CSRF-Token on POST/PUT/PATCH/DELETE (also in the cs_csrf cookie)")
     configured: bool = Field(description="TBA key set, at least one followed event, and the setup wizard finished")
     lockdown: bool = Field(False, description="read-only mode: only admins can change anything right now")
@@ -27,7 +29,8 @@ class SessionOut(BaseModel):
                                     "unknown), worker_seen: unix|null (its last pass), reason: 'paused'|'no_key'|"
                                     "'no_events'|null, why: sentence|null, worker_down: null while it checks in, "
                                     "else {never, since: unix|null, quiet_s, docker (admins, with the host updater): "
-                                    "{service, state, error, exit_code, problem: {why, fix}, ...}|null}}")
+                                    "{service, state, error, exit_code, problem: {why, fix}, ...}|null}, worker: {state: "
+                                    "starting|running|paused|stopped|never, line: the same in one sentence}}")
 
 
 class SetupIn(BaseModel):
@@ -132,6 +135,7 @@ def start_session(db, request: Request, resp: Response, user_id: int, net_locked
     tok, csrf, now = new_token(), secrets.token_urlsafe(24), time.time()
     db.execute("DELETE FROM sessions WHERE expires_at < ? OR last_seen < ?",
                (now, now - cfg.SESSION_IDLE_DAYS * 86400))
+    db.execute("DELETE FROM ended_sessions WHERE until < ?", (now,))
     db.execute("INSERT INTO sessions(token_hash,user_id,csrf,created_at,last_seen,expires_at,net_locked) "
                "VALUES(?,?,?,?,?,?,?)",
                (token_hash(tok), user_id, csrf, now, now, now + cfg.SESSION_MAX_DAYS * 86400, int(net_locked)))
@@ -187,7 +191,8 @@ def session(request: Request, response: Response, db=Depends(DB.get_db)):
 def _session_out(db, request, u: User | None, csrf: str, n: int | None = None) -> SessionOut:
     n = DB.user_count(db) if n is None else n
     return SessionOut(setup_required=n == 0, setup_code_required=n == 0 and cfg.SETUP_CODE_REQUIRED,
-                      user=u.public() if u else None, csrf=csrf, configured=configured(db),
+                      user=u.public() if u else None, ended=None if u else ended_why(db, request), csrf=csrf,
+                      configured=configured(db),
                       lockdown=bool(lockdown_state(db)), network="public" if via_public(request) else "lan",
                       passwordless_ok=passwordless_allowed(db, request),
                       processing=workerstatus.processing_state(admin=u.can("admin")) if u else None)

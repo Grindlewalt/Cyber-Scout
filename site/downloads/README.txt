@@ -1,12 +1,12 @@
-Cyber-Scout downloads (code 3a540df). Install notes: client/README.md and deploy/README.md in the source.
+Cyber-Scout downloads. Install notes: client/README.md and deploy/README.md in the source.
 
-One-line server install (works where http://10.0.0.58:7580 is reachable; downloads the code and the model from it):
-  Linux / macOS:        curl -fsSL http://10.0.0.58:7580/downloads/get.sh | bash
-  Windows (PowerShell): irm http://10.0.0.58:7580/downloads/get.ps1 | iex
+One-line server install (works where <this site> is reachable; downloads the code and the model from it):
+  Linux / macOS:        curl -fsSL <this site>/downloads/get.sh | bash
+  Windows (PowerShell): irm <this site>/downloads/get.ps1 | iex
 
-One-line Client install (installs, starts at login, opens it; connects to http://10.0.0.58:7560):
-  macOS / Linux:        curl -fsSL http://10.0.0.58:7580/downloads/get-client.sh | bash
-  Windows (PowerShell): irm http://10.0.0.58:7580/downloads/get-client.ps1 | iex
+One-line Client install (installs, starts at login, opens it):
+  macOS / Linux:        curl -fsSL <this site>/downloads/get-client.sh | bash
+  Windows (PowerShell): irm <this site>/downloads/get-client.ps1 | iex
 
   cyberscout-client-windows-x64.exe   Cyber-Scout Client, Windows 10/11 x64 (unsigned: the browser may ask to Keep it; SmartScreen > More info > Run anyway)
   cyberscout-client-macos-arm64       Cyber-Scout Client, macOS Apple silicon (unsigned: see macOS below)
@@ -31,9 +31,9 @@ macOS Client by hand (the one-liner above skips all of this): in Terminal (Intel
 If macOS still blocks it: System Settings > Privacy & Security > Open Anyway (right-click > Open no longer
 does this on macOS 15).
 
-Help process matches (in the client: http://127.0.0.1:7600/client/processing, admins): tracking needs an
-NVIDIA GPU (Windows / Linux; GTX 16xx / RTX 20xx or newer, driver 580+) or Apple silicon (macOS 14+).
-"Set up processing" downloads its runtime once into the client's data folder: about 1.8 GB for NVIDIA,
-0.25 GB on a Mac. Any computer can run Clip only (record the stream, send the server match clips).
+Help with tracking (in the Client: Start helping; or an admin: Machines > Add a machine): needs an NVIDIA GPU
+(Windows / Linux; GTX 16xx / RTX 20xx or newer, driver 580+) or Apple silicon (macOS 14+). The first start
+downloads its runtime once: about 1.8 GB for NVIDIA, 0.25 GB on a Mac. Any other computer can help too, with
+Recording only (it records the stream and sends the server a clip of every match).
 
 download.html links to exactly these names; SHA256SUMS has their checksums.

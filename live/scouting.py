@@ -5,7 +5,10 @@ Reads the site JSON the worker already wrote (api/<ev>/{event.json, m/*.json, t/
     api/<ev>/spec/<team>.json         spec sheet: drive, scoring, volleys/hopper, autos, climb, lanes,
                                       shooting locations, shooting paths (drive segment into each volley)
     api/<ev>/defense.json             defense episodes + effect vs the target's own baseline,
-                                      per-target "what works against X", per-defender stats, clip data
+                                      per-target "what works against X", per-defender stats
+    api/<ev>/defense_clips.json       {episode id: top-down clip} for the best episodes (the page loads it when the
+                                      first clip is drawn; the others are cut from the match file)
+Files whose content is the same as last time apart from the time they were made are left alone (save_changed).
 
 Worker hook:  site_build_extra(DATA, ev)  (call after build_site; pure post-processing, ~1-3 s/event)
 CLI:          python -m live.scouting <DATA> <ev> [--out <api_ev_dir>]
@@ -64,7 +67,7 @@ DEF_JOIN_S = 3.0       # same pair re-engaging within this -> one episode
 CONTACT_R = 1.0        # m centre distance ~ bumpers touching (0.91 m robots)
 FREE_R = 2.0           # baseline frames: no opponent within this
 PAD_S = 3.0            # clip padding
-EMBED_CLIPS = 30       # episodes with embedded clip data (successful first, then by fuel denied)
+EMBED_CLIPS = 30       # episodes with a ready clip in defense_clips.json (successful first, then by fuel denied)
 
 PERIODS = [("auto", 0, 20), ("transition", 20, 30), ("shift1", 30, 55), ("shift2", 55, 80),
            ("shift3", 80, 105), ("shift4", 105, 130), ("endgame", 130, 160)]
@@ -85,6 +88,21 @@ def jsave(p, obj):
     with open(tmp, "w") as f:
         json.dump(obj, f, separators=(",", ":"), allow_nan=False)
     os.replace(tmp, p)
+
+
+STAMPS = ("generated", "dash_generated")
+
+
+def save_changed(p, obj):
+    """jsave, unless the file already says the same apart from STAMPS (when it was made): every device that keeps the
+    event downloads a rewritten file again.  -> True when written."""
+    new = json.loads(json.dumps(obj, allow_nan=False))       # as it reads back: tuples are lists, keys are text
+    old = jload(p)
+    if isinstance(old, dict) and {k: v for k, v in old.items() if k not in STAMPS} == \
+            {k: v for k, v in new.items() if k not in STAMPS}:
+        return False
+    jsave(p, new)
+    return True
 
 
 def r_(x, nd=2):
@@ -1212,7 +1230,8 @@ def _advice(team, lst, bm, bz, bs, B, sp):
     if lanes.get("n"):
         top = max(lanes["counts"].items(), key=lambda kv: kv[1])
         lane, side = top[0].split("_")
-        out.append(f"Returns to its zone mostly via the {lane} on the driver's {'left' if side == 'L' else 'right'} "
+        often = "mostly" if top[1] * 2 > lanes["n"] else "most often"        # 8 of 23 is not "mostly"
+        out.append(f"Returns to its zone {often} via the {lane} on the driver's {'left' if side == 'L' else 'right'} "
                    f"({top[1]}/{lanes['n']} own-side crossings) - a place to meet it.")
     ap = sp.get("approach") or {}
     fs = sp.get("first_shot") or {}
@@ -1333,11 +1352,10 @@ def build(api_ev, ev=None, out_dir=None, log=print):
     cal = placebo_check(base, eps, n=1500)
     pw = (cal or {}).pop("_windows", None)
     team_rows, team_meta = team_retention(eps, pw)
-    # clips: embed for successful + top by points denied
+    # ready clips: successful + top by points denied, in a file of their own (over half of defense.json's size otherwise)
     mby = {M.key: M for M in matches}
     order = sorted(eps, key=lambda e: (e["verdict"] != "success", -(e["effect"].get("denied") or -99)))
-    for e in order[:EMBED_CLIPS]:
-        e["clip"]["data"] = clip_data(mby[e["key"]], e)
+    save_changed(os.path.join(out_dir, "defense_clips.json"), {e["id"]: clip_data(mby[e["key"]], e) for e in order[:EMBED_CLIPS]})
     # defense played/received into spec sheets
     for team, sp in specs.items():
         t = targets.get(team) or {}
@@ -1363,7 +1381,7 @@ def build(api_ev, ev=None, out_dir=None, log=print):
         "episodes": eps, "targets": targets, "defenders": defenders,
         "teams": team_rows, "teams_meta": team_meta,
     }
-    jsave(os.path.join(out_dir, "defense.json"), out)
+    save_changed(os.path.join(out_dir, "defense.json"), out)
     truth = {}
     try:
         T = build_truth(api_ev, ev or evj.get("key"), matches, specs, teams_meta, log=log, out_dir=out_dir)
@@ -1382,7 +1400,7 @@ def build(api_ev, ev=None, out_dir=None, log=print):
             sp["auto"]["climb_rate"] = cl["auto_l1_rate"]
     idx = []
     for team, sp in specs.items():
-        jsave(os.path.join(out_dir, "spec", f"{team}.json"), dict(sp, event=ev or evj.get("key")))
+        save_changed(os.path.join(out_dir, "spec", f"{team}.json"), dict(sp, event=ev or evj.get("key")))
         s = sp["scoring"]
         idx.append({"team": team, "number": sp["number"], "nickname": sp["nickname"], "rank": sp["rank"], "n": sp["n"],
                     "made_pm": s["made_pm"], "acc": s["acc"], "pts_min": s["pts_per_active_min"], "fire": s["fire_rate"],
@@ -1394,8 +1412,8 @@ def build(api_ev, ev=None, out_dir=None, log=print):
                     "cov": sp.get("coverage"), "made_v": ((sp.get("truth") or {}).get("video") or {}).get("made_pm"),
                     "flags": [f["k"] for f in (sp.get("truth") or {}).get("flags") or []]})
     idx.sort(key=lambda r: (-(r["made_pm"] or -1)))
-    jsave(os.path.join(out_dir, "spec", "index.json"), {"event": ev or evj.get("key"), "teams": idx,
-                                                         "matches": [M.key for M in matches], "generated": time.time()})
+    save_changed(os.path.join(out_dir, "spec", "index.json"), {"event": ev or evj.get("key"), "teams": idx,
+                                                                "matches": [M.key for M in matches], "generated": time.time()})
     log(f"scouting: {len(matches)} matches, {len(specs)} spec sheets, {len(eps)} defense episodes "
         f"({out['global']['succ']} successful) in {time.time() - t0:.1f}s")
     return out
@@ -1700,7 +1718,7 @@ def build_truth(api_ev, ev, matches, specs, teams_meta, data_root=None, log=prin
            "dash_generated": dash.get("generated"),
            "teams": teams}
     out["asof"] = asof
-    jsave(out_path or os.path.join(out_dir or api_ev, "scout.json"), out)
+    save_changed(out_path or os.path.join(out_dir or api_ev, "scout.json"), out)
     log(f"scouting: scout.json {len(teams)} teams, {sum(1 for t in teams if t['coverage']['n'])} with verified video, "
         f"tower max {tower_max}")
     return out
@@ -1749,7 +1767,7 @@ if __name__ == "__main__":
             build_asof(api_ev, a.ev, ts, out_dir=a.out, log=lambda *x: None)
         od = os.path.join(a.out or api_ev, "scout")
         os.makedirs(od, exist_ok=True)                 # no snapshots yet (event without matches): empty index
-        jsave(os.path.join(od, "index.json"), {"event": a.ev, "times": sorted(int(f.split(".")[0]) for f in os.listdir(od) if f.split(".")[0].isdigit())})
+        save_changed(os.path.join(od, "index.json"), {"event": a.ev, "times": sorted(int(f.split(".")[0]) for f in os.listdir(od) if f.split(".")[0].isdigit())})
         print(f"scout snapshots: {len(times)}")
     else:
         build(api_ev, a.ev, out_dir=a.out)

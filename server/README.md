@@ -22,10 +22,10 @@ or live at `/app/v1/openapi.json` (admins only; there is no Swagger UI).
   admin needs an admin-grade password first (`users.pw_strength`). Login: generic error for bad
   user/password; rate limit 10 failures per (IP, username) and 30 per IP per 15 min -> 429 + `Retry-After`
   (IP = the real client: nginx's realip trusts X-Forwarded-For only from the docker gateway / loopback).
-* **Passwordless sign-in** (admin setting `passwordless_login`): `lan` (default) = accounts without a password sign in
-  only when the request comes straight from a private / Tailscale address; anything through the Cloudflare tunnel
-  (Cf-* headers, or any public address in X-Real-IP / X-Forwarded-For: fails closed) gets 401 "A password is
-  required ..." -- the same answer for real and made-up usernames. `never` / `everywhere` as named. Sessions made
+* **Passwordless sign-in** (admin setting `passwordless_login`): `never` (default) = every account needs a password;
+  `lan` = accounts without one sign in only when the request comes straight from a private / Tailscale address;
+  anything through the Cloudflare tunnel (Cf-* headers, or any public address in X-Real-IP / X-Forwarded-For: fails
+  closed) gets 401 "A password is required ..." -- the same answer for real and made-up usernames. `everywhere` as named. Sessions made
   without a password are `net_locked` and stop working from the internet (and everywhere under `never`).
 * **Troll-proofing**: every change is in the append-only `audit_log` (who, role, IP, lan/public, browser, before /
   after); admins list it and undo one change or everything an account did since a time. Picklists keep every

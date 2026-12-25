@@ -1,11 +1,11 @@
 #!/bin/bash
-# The training environment for live/train/cstrain.py, all on the NAS disk (the root disk is never used):
-#   bash live/train/setup_env.sh [ENV_DIR]       (default /mnt/nas/autoscout-scratch/trainenv; safe to re-run)
+# The training environment for live/train/cstrain.py, all in one folder on a disk with room:
+#   SCRATCH=/big-disk/scratch bash live/train/setup_env.sh [ENV_DIR]     (default $SCRATCH/trainenv; safe to re-run)
 # Python 3.12 (uv), ultralytics 8.4.138 + CUDA torch, onnx / onnxslim, onnxruntime-gpu (the worker's 1.31.0, for
 # the ONNX eval path), av, opencv-python-headless.  Base weights live in $TRAIN_DIR/weights.
 set -eu
-ENV=${1:-/mnt/nas/autoscout-scratch/trainenv}
-SCRATCH=${SCRATCH:-/mnt/nas/autoscout-scratch}
+: "${SCRATCH:?set it to a folder on a disk with room, e.g. SCRATCH=/big-disk/scratch bash live/train/setup_env.sh}"
+ENV=${1:-$SCRATCH/trainenv}
 TRAIN_DIR=${TRAIN_DIR:-$SCRATCH/train}
 TORCH_INDEX=${TORCH_INDEX:-https://download.pytorch.org/whl/cu130}
 export UV_CACHE_DIR=${UV_CACHE_DIR:-$SCRATCH/.uv-cache}

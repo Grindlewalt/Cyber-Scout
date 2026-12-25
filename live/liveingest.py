@@ -13,7 +13,7 @@ SERVICE  (compose service `recorder`, worker image: `python live/worker.py --rec
   (yt-dlp: video id + live status) and keep ONE `live/livestream.py URL --event EV --source SID` process
   (recorder + analyser) running with its output in
       LIVE_DIR/<ev>/<video id>/   seg/ chunks.jsonl clips/ matches/ evidence/ livestream.log meta.json
-  (LIVE_DIR default $MEDIA/live -- the NAS media disk, so clips are playable at /media/live/...).
+  (LIVE_DIR default $MEDIA/live -- the media disk, so clips are playable at /media/live/...).
   * stream drops / expired URLs / restarts: the recorder addresses 5 s chunks by sequence number and resumes
     after the last one it has (gap-free, also across a service restart); a crashed child is restarted with
     back-off (30 s .. 10 min); a channel URL that moves to a new video id -> the child exits (code 3) and a
@@ -777,7 +777,7 @@ class Service:
                "--keep-hours", os.environ.get("LIVE_KEEP_HOURS", "2"),
                "--keep-match-hours", os.environ.get("LIVE_KEEP_MATCH_HOURS", "12"),
                "--backfill-min", os.environ.get("LIVE_BACKFILL_MIN", "60") if fresh else "0",
-               "--exit-on-new-video", "--tba-env", "/nonexistent", "--", src["url"]]   # "--": the URL is never an option
+               "--exit-on-new-video", "--", src["url"]]   # "--": the URL is never an option
         env = dict(os.environ)
         if key: env["TBA_KEY"] = key                        # optional cross-check in the records
         if opts.get("cpu_only"): env["FORCE_CPU"] = "1"

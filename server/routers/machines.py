@@ -30,10 +30,11 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import audit, db as DB, idempotency, textrules, workerstatus
+from .. import audit, db as DB, textrules, workerstatus
 from ..config import PREFIX, cfg
 from ..deps import EVENT_RE, MATCH_RE, User, client_ip, require_role
 from ..security import atomic_write_json, consteq, login_limiter, new_connect_key, new_token, normalize_connect_key, token_hash
+from .settings import known_addresses
 
 router = APIRouter(tags=["machines"])
 
@@ -78,9 +79,6 @@ REMOVED = "this computer was removed from the Machines page: add it there again 
 PAUSED = "paused on the Machines page"
 SERVER_PAUSED = "processing is paused on the server (an admin turns it back on)"
 _lock = threading.Lock()
-
-# answers that hold a key or a token: never kept for replay (idempotency.py)
-idempotency.EXCLUDE_RE = re.compile(f"{idempotency.EXCLUDE_RE.pattern}|{re.escape(PREFIX)}/machines(?:/[^/]+/key|/join)?")
 
 
 # ------------------------------------------------------------------ who is asking
@@ -243,12 +241,13 @@ def not_held(ev, key): _held.pop((ev, key), None)
 
 # ------------------------------------------------------------------ the page
 def _jobs():
-    from . import jobs                                   # (it imports this module)
+    from .. import jobs                                  # (it imports this module)
     return jobs
 
 
 STATE_LINE = {"downloading": "Getting the video", "processing": "Tracking", "uploading": "Sending the result", "clip": "Recording",
-              "benchmarking": "Measuring how fast it is", "updating": "Updating itself", "checking": "Checking itself"}
+              "installing": "Setting itself up (one time)", "benchmarking": "Measuring how fast it is", "updating": "Updating itself",
+              "checking": "Checking itself"}
 ATTENTION = {"needs_setup": "Needs its one-time set-up", "no_gpu": "Has no graphics card that can track: switch it to Recording only",
              "slow": "Too slow to track: switch it to Recording only", "confirm": "Waits for an OK on that computer",
              "error": "Has a problem"}
@@ -353,10 +352,11 @@ def _own(c, claims, videos, all_paused):
                                                    stage=None, progress=None, since=v["since"]) for v in videos],
                can=dict(pause=True, rename=False, remove=False, priority=False, log=bool(log)))
     s["tracks"] = tracks and not s["paused"]
-    cards = J._gpu(log or {})["cards"]
+    cards = J.cards(log or {})
     if len(cards) == 1: s["gpu"] = J.gpu_name(cards[0]["name"])
-    if at is None or now - at >= workerstatus.DOWN_S:
-        s.update(state="offline", now=[], tracks=False, line=f"Not running: no word for {_ago(now - at)}" if at else "Hasn't started yet")
+    ws1 = workerstatus.processing_state(now)["worker"]       # the same sentence as on every other page
+    if ws1["state"] in ("never", "stopped", "starting"):
+        s.update(state="offline", now=[], tracks=False, line=ws1["line"], starting=ws1["state"] == "starting")
     elif s["now"]:
         s.update(state="working", line=f"Tracking {mine[0]['label']}" if mine else s["now"][0]["label"])
     elif doing and not doing.startswith(("waiting", "polling")):
@@ -406,7 +406,7 @@ def _own(c, claims, videos, all_paused):
         if now - at >= J.PROC_ALIVE_S:
             r.update(state="offline", now=[], line=f"Not running: no word for {_ago(now - at)}")
         elif rec:
-            r.update(state="working", line="Recording " + " and ".join(x["ev"] for x in rec[:3]))
+            r.update(state="working", line="Recording " + " and ".join(c["names"].get(x["ev"], x["ev"]) for x in rec[:3]))
         out.append(r)
     return out
 
@@ -445,8 +445,10 @@ def _queue(c, machines, paused):
     ready = sum(g["n"] for g in gs if g["code"] in J.TRACKABLE)
     total = sum(g["n"] for g in gs)
     server = machines[0]
-    line = ("Can't tell what waits: the server's worker isn't running" if server["state"] == "offline" else
+    line = ("Can't tell what waits yet: this server's tracker is starting" if server.get("starting") and not gs else
+            "Can't tell what waits: this server's tracker isn't running" if server["state"] == "offline" and not gs else
             f"{ready} ready to track, held by the pause" if paused["on"] and ready else
+            f"{ready} ready to track once this server's tracker has started" if ready and server.get("starting") else
             f"{ready} ready to track, but no machine is on that can take them" if ready and not any(g["takers"] for g in gs) else
             f"{ready} ready to track" if ready else f"Nothing is ready to track; {total} still wait for something" if total else
             "Nothing waits: every played match with video is tracked")
@@ -465,7 +467,7 @@ def snapshot(db, admin: bool) -> dict:
             dst.setdefault(mid, []).append(x)
             if mid.startswith(("helper:", "client:")): extra[mid] = label
     paused = server_paused(db)
-    ms = _own(c, claims, c["videos"]["running"], paused["on"])
+    ms = _own(c, claims, c["videos"], paused["on"])
     for r in sorted(rows.values(), key=lambda r: (RANKS[r["priority"]], name_of(r).lower(), r["id"])):
         if r["removed_at"] or (not r["added"] and now - (r["last_seen"] or 0) > HIDE_S): continue
         mid = f"m{r['id']}"
@@ -506,7 +508,7 @@ def snapshot(db, admin: bool) -> dict:
             fails.append(dict(event=ev, match=key, label=J._label(key), reason=why or "no reason given",
                               n=len(f) + (int(J._num(s.get("attempts")) or 1) if gave_up else 0)))
     for m in ms:
-        m.pop("tracks", None)
+        m.pop("tracks", None); m.pop("starting", None)
         own = m.pop("report_line", None)
         if admin:
             if own: m["line"] = own                      # its own words say what to do there
@@ -782,4 +784,5 @@ def checkin(body: CheckinIn, request: Request, who: Who = Depends(require_proces
         r["host"] = host
     off = server_paused(db)["on"]
     return {"id": f"m{r['id']}", "name": name_of(r), "paused": bool(r["paused"] or r["removed_at"]), "server_paused": off,
-            "why": stop_why(db, r), "priority": r["priority"], "interval_s": CHECKIN_S}
+            "why": stop_why(db, r), "priority": r["priority"], "interval_s": CHECKIN_S,
+            "addresses": known_addresses(db)}            # (a computer that joined with a key can't ask GET /addresses)

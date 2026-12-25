@@ -206,9 +206,7 @@ def test_automatic_set_up_states(st, state, want, text):
 
 def test_good_result_waits_for_a_person_when_the_option_is_off(st):
     st.auto()
-    conf = json.loads((st.data / "config" / "worker.json").read_text())
-    conf["options"]["auto_accept"] = False
-    wj(st.data / "config" / "worker.json", conf)
+    assert st.admin.patch("/settings", {"options": {"auto_accept": False}}).status_code == 200
     r = st.get()
     assert r["next"]["action"] == "Check and accept" and r["ready"] is False
 

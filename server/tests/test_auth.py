@@ -4,7 +4,7 @@ from server import db as DB
 from server.config import cfg
 from server.security import token_hash
 
-from .conftest import C, GOOD_KEY
+from .conftest import C, GOOD_KEY, new_client
 
 
 def test_setup_mode_and_code(client, data):
@@ -114,7 +114,31 @@ def test_disable_kills_sessions(team):
     assert scout.get("/auth/check").status_code == 204
     assert admin.patch(f"/users/{uid}", {"disabled": True}).status_code == 200
     assert scout.get("/auth/check").status_code == 401
+    # that very device hears why, so it drops its copy; nobody else hears anything
+    s = scout.get("/session").json()
+    assert s["user"] is None and s["ended"] == "disabled" and scout.get("/session").json()["ended"] == "disabled"
+    assert new_client(scout.tc.app).get("/session").json()["ended"] is None and team["viewer"].get("/session").json()["ended"] is None
     assert scout.login("scout1", "password-scout").status_code == 401
+    assert admin.patch(f"/users/{uid}", {"disabled": False}).status_code == 200
+    assert scout.get("/session").json()["ended"] is None and scout.get("/auth/check").status_code == 401    # it signs in again
+
+
+def test_only_a_closed_account_ends_a_session_for_good(team, data):
+    """A deleted account counts too; a sign-in that ran out, was reset or signed out doesn't (its copy stays readable)."""
+    admin, scout, viewer, strat = team["admin"], team["scout"], team["viewer"], team["strategist"]
+    uid = {u["username"]: u["id"] for u in admin.get("/users").json()}
+    ended = lambda c: (c.get("/session").json()["user"], c.get("/session").json()["ended"])
+    assert admin.delete(f"/users/{uid['viewer1']}").status_code == 204 and ended(viewer) == (None, "disabled")
+    assert admin.patch(f"/users/{uid['scout1']}", {"password": "another good one"}).status_code == 200 and ended(scout) == (None, None)
+    db = DB.connect()
+    db.execute("UPDATE sessions SET expires_at=1 WHERE user_id=?", (uid["strategist1"],))
+    assert ended(strat) == (None, None)
+    # disabled behind the API's back (server.manage, a restored database)
+    assert scout.login("scout1", "another good one").status_code == 200
+    db.execute("UPDATE users SET disabled=1 WHERE id=?", (uid["scout1"],))
+    assert ended(scout) == (None, "disabled")
+    db.execute("UPDATE ended_sessions SET until=1")
+    assert ended(scout) == (None, None)
 
 
 def test_last_admin_protected(admin):

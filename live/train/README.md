@@ -1,14 +1,16 @@
 # Training the robot detector locally (`cstrain.py`)
 
 Everything runs on our own machines: frames from our own match videos, labels from our own models plus human review,
-training on atomosserver's GPUs (GPU 0 = RTX 3060 Ti 8 GB, GPU 1 = RTX 3060 12 GB). No Roboflow, no Kaggle. A
+training on the server's own NVIDIA cards (what fits is under Speed). No Roboflow, no Kaggle. A
 **project** is one season (its class list is fixed: a new game = a new project), so the same commands train the
 2027 detector.
 
 ```bash
-bash live/train/setup_env.sh                        # once: /mnt/nas/autoscout-scratch/trainenv (NAS only)
-export TRAIN_DIR=/mnt/nas/autoscout-scratch/train   # the default
-T="/mnt/nas/autoscout-scratch/trainenv/bin/python live/train/cstrain.py"
+export SCRATCH=/big-disk/scratch                    # a disk with room
+bash live/train/setup_env.sh                        # once: $SCRATCH/trainenv
+export TRAIN_DIR=$SCRATCH/train                     # the projects
+export DATA=/path/to/cyber-scout/data               # the server's data folder (read only)
+T="$SCRATCH/trainenv/bin/python live/train/cstrain.py"
 $T status --project 2026rebuilt
 ```
 
@@ -41,13 +43,13 @@ lands in one split, a hash of event/match), so near-identical neighbouring frame
 ## The loop
 
 1. **init** — `$T init 2026rebuilt --classes robot` (a later season: `--classes robot,<piece>`).
-2. **import-yolo** (optional bootstrap) — `$T import-yolo /opt/stacks/cyber-scout/data/training/rf --project P`
+2. **import-yolo** (optional bootstrap) — `$T import-yolo $DATA/training/rf --project P`
    imports every data.yaml set under it as human labels (`src=public`, event `pub_<set>`). Class names map by name;
    the public robot aliases (`red_alliance`, `Robot`, …) map to `robot`; `--map NAME=INDEX` for the rest. Roboflow's
    augmented copies of one image (`*.rf.<hash>.jpg`) are imported once. `DATA/training/rf` is the cached download
    (free tier): never download it again.
 3. **harvest** — one event at a time:
-   `$T harvest --project P --event 2026wasam --videos "/mnt/nas/autoscout-media/2026wasam/*.mp4" --every 1`.
+   `$T harvest --project P --event 2026wasam --videos "$MEDIA_DIR/2026wasam/*.mp4" --every 1`.
    Full frames (not the field ROI, so moving cameras train too) every `--every` s up to `--t1` (200 s). A frame whose
    96×54 grey thumbnail barely differs from the last kept one (`--min-change`, 1.0 grey levels) is skipped (idle
    field, held graphic, frozen feed); across the event's videos a frame is a duplicate only when its hash is near a
@@ -106,7 +108,7 @@ lands in one split, a hash of event/match), so near-identical neighbouring frame
    (log `runs/r3.log`, `status` shows the epoch and best val mAP; `--resume` continues). Defaults: imgsz 1280,
    mosaic, scale 0.5, no rotation, cosine LR, patience 40. `--hyp KEY=VALUE` for any ultralytics override, e.g.
    `lr0=0.003`. `--model` can be an earlier `best.pt` to fine-tune.
-8. **eval** — `$T eval r3 --project P --dataset d1 --baseline /opt/stacks/cyber-scout/data/models/robot.onnx`.
+8. **eval** — `$T eval r3 --project P --dataset d1 --baseline $DATA/models/robot.onnx`.
    mAP50, mAP50-95 and P / R / F1 at the worker's `CONF_TRACK` (0.30), ms per frame, overall and per view
    (`F` / `M` / `?`) and per label source. Fixed-camera frames are cropped to the field ROI the way the worker
    crops them (`--full-frame` turns that off); `.onnx` models run through `live/detector.py` (544×1280 letterbox,
@@ -117,7 +119,7 @@ lands in one split, a hash of event/match), so near-identical neighbouring frame
    17, simplified (the production format, about 3× faster than square fp32), checked with `live/detector.py`.
    The ONNX carries `COREML_CACHE_KEY` (from the weights), so a Mac server's Core ML cache (`DATA/cache/coreml`) never
    serves the old model for the same path. `card.json`: data, hyperparameters, metrics, sha256.
-10. **install** — `$T install r3 --project P --data /opt/stacks/cyber-scout/data` (production: the owner's call).
+10. **install** — `$T install r3 --project P --data $DATA` (every match from then on uses it: ask the team first).
     Refuses without an eval report or when the report says it is worse than the baseline (`--force`). The old
     `robot.onnx` / `robot.pt` / `card.json` go to `DATA/models/backup/<time>/`; `robot.onnx` is replaced last, by
     rename. **No restart:** the worker and processors open `DATA/models/robot.onnx` for every match
@@ -133,9 +135,9 @@ model, autolabel with it, review the Uncertain queue, repeat. **The worker is si
 takes the max over classes and calls every box a robot, so a multi-class model needs a class-aware decoder in the
 worker before it is installed (export prints a reminder). FUEL tracking (`live/fuel.py`) is not a neural net.
 
-## Speed on atomosserver
+## Speed
 
-Measured 2026-10-19 (`yolo detect train`, imgsz 1280, AMP; `img/s` = training images per second, so
+Measured 2026-10-19 on one server with an RTX 3060 Ti (GPU 0) and an RTX 3060 (GPU 1) (`yolo detect train`, imgsz 1280, AMP; `img/s` = training images per second, so
 `s/epoch = train images / img/s`):
 
 | model | GPU | batch | img/s | peak VRAM (card total) |
@@ -152,8 +154,9 @@ and yolo11s on GPU 0, or two seeds / settings) get ~2× the work done. For ~11k 
 epoch, yolo11m ≈ 16 min per epoch (+ about a minute of val), so 150 epochs ≈ 18 h / 41 h.
 
 Autolabel: two .pt teachers with TTA at 1280 take 84 ms per frame on GPU 1. Harvest: one 1080p60 match video
-(200 s, `--every 1` → ~200 frames) takes ~12 s in one job; 6 jobs did 6 videos in 38 s. GPU 0 is production: train there only while `PAUSE_PROCESSING=1` (the paused worker keeps ~2.5 GB on
-it) and hand it back before a competition.
+(200 s, `--every 1` → ~200 frames) takes ~12 s in one job; 6 jobs did 6 videos in 38 s. Pause a card on the
+Machines page (or everything) before training on it (a paused tracker keeps ~2.5 GB of it), and hand it back before a
+competition.
 
 ## 2026 history
 

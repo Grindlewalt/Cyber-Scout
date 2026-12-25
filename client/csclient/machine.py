@@ -259,9 +259,8 @@ class CheckIn:
             free = round(shutil.disk_usage(P.root).free / 1e9, 1)
         except OSError:
             free = None
-        # "installing" is the one-time set-up: the server calls that "updating"
         return {"processor": P.pid, "name": self._name, "mode": s["mode"], "line": s["line"],
-                "state": "updating" if s["state"] == "installing" else s["state"],
+                "state": s["state"],
                 "gpu": {"name": g.get("name"), "kind": g.get("kind"), "mem_mb": mem} if g.get("ok") else None,
                 "per_match_min": sp["per_match_min"], "per_match_from": sp["from"], "done": s["done"],
                 "failed": s["failed"], "current": cur, "client_version": VERSION, "platform": self._plat,

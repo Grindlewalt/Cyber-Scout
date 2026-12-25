@@ -221,7 +221,8 @@ The web app itself (39 files, 1.8 MB) mirrors in 14 s on the slow link, once per
 
 ## Help process matches (processor mode)
 
-Tracking one match takes the server about 3.5 minutes. Any computer running the client can share that work:
+Tracking one match takes the server about 3.5 minutes from a fixed wide camera, 7.5 to 9.5 from a moving program feed
+(RTX 3060). Any computer running the client can share that work:
 **Help process matches** makes it claim the next match the server would track, download its livestream clip, run
 the server's own pipeline on it and upload the results. A computer without a usable graphics card records livestreams
 for the server instead. The server publishes them as if its worker had tracked the
@@ -241,12 +242,12 @@ match (and keeps the clip in `MEDIA/<ev>/<key>.mp4`). Server side: `server/route
   `SetThreadExecutionState`, Linux `systemd-inhibit`). Closing the lid still puts a laptop to sleep.
 * **Same claims as the server's worker** (`events/<ev>/claims/<key>.json`, `live/claims.py`), in the same order
   (time order, `priority.json` first), so the server, `tools/helper.py` and any number of clients never track a
-  match twice. A heartbeat refreshes the claim every minute; a claim not refreshed for 30 min is handed to someone
-  else (a processor that disappears costs at most 30 min for that match). A match that fails here is released and
+  match twice. A heartbeat refreshes the claim every minute; a claim not refreshed for 10 min is handed to someone
+  else (a computer that disappears costs at most 10 min for that match). A match that fails here is released and
   skipped here for 30 min; after 2 processor failures the server leaves it to its own worker.
 * One match at a time, never the same one twice: the server never hands a processor a match it already holds, and
   `processing/inflight.json` remembers the job in progress, so after a crash or restart the client releases that
-  claim before it asks for work (instead of leaving it to go stale for 30 min).
+  claim before it asks for work (instead of leaving it to go stale).
 * Closing the client, **Stop helping** or switching to recording gives the match back right away, also in the middle of
   its download, and never counts as a failed match.
 * Only **livestream clips** are handed out (the worker's livestream input: a trackable stream with a calibrated
@@ -548,9 +549,10 @@ Deleting the folder resets the client (queued changes are lost). Deleting `site/
 ## Development
 
 ```bash
-python3 -m unittest discover -s client/tests -v          # fake part-1 server; ~20 s
-.venv/bin/python client/tests/e2e/run_e2e.py             # real API + staging data, LAN + slow link (needs .work/site_staging)
-.venv/bin/python client/tests/e2e/run_e2e.py --serve 8833  # just run that API + front for manual testing
+python3 -m unittest discover -s client/tests -v          # a stand-in server; about 3 min
+.venv/bin/python client/tests/e2e/run_e2e.py --data DIR --event 2026wasam                 # the real API, LAN + slow link;
+                                                         # DIR = a server's data folder or a copy (only read)
+.venv/bin/python client/tests/e2e/run_e2e.py --data DIR --event 2026wasam --serve 8833    # just run that API + front
 ```
 
 Code: `cyberscout_client.py` (entry) → `csclient/app.py` (wiring, CLI), `web.py` (local HTTP server, proxy,

@@ -1,14 +1,8 @@
 """What every machine is doing and what is queued, read from the files the containers write.
 
-  collect(db)        everything in one dict (used by the Machines page, routers/machines.py, and by /admin/jobs)
-  GET /admin/jobs    the same for the older Admin → Jobs page (admin only) ->
-                     {now, runners: [{id, kind: worker|processor|client|helper|recorder, label, where, alive, age_s, doing,
-                       doing_since, log_role, gpu: {ids, device, cards: [{index, name, util_pct, mem_used_mb, mem_total_mb}]},
-                       current: {ev, key, label, progress, stage, since} | None}],
-                     running: [{type: match|video|stream, by (runner id), ev, key, label, kind, since, progress, stage}],
-                     queued: {videos: [{id, kind, ev, created, age_s, by}],
-                              matches: [{ev, key, label, wait, note, takers, pos}], counts: {ev: {wait reason: n}}},
-                     recent: [{type: match|video, ev, key, label, kind, ok, at, took_s, error}]}
+  collect(db)        everything in one dict (used by the Machines page, routers/machines.py): logs, procs, claims, status, tracked,
+                     fails, rows (untracked matches in tracking order, with what they wait for), streams, recording, videos (running
+                     Video-page jobs), names / followed (competitions), clients (machines rows by claim owner)
 
 Sources, all files the containers write (untrusted: opened without following symlinks, size-capped, type-checked, text clipped):
   DATA/logs/<role>.json            worker / recorder / processor-<id>: doing, doing_since, gpus (live/runlog.py)
@@ -26,37 +20,29 @@ Sources, all files the containers write (untrusted: opened without following sym
   DATA/jobs/sources/*.json         Video-page jobs (live/sources.py)
   DATA/site/api/<ev>/event.json    rows with `wait` / `state_note` / `live_ready` (live/worker.py row_wait): why a match
                                    isn't tracked yet
-Stale things (a claim past its limit, a heartbeat over ALIVE_S old, a job "running" for over 2 h) are never shown as running;
+Stale things (a claim past its limit, a heartbeat over PROC_ALIVE_S old, a job "running" for over 2 h) are never shown as running;
 a Client that stopped beating is "quiet" after QUIET_S and stopped after GONE_S, whatever its claim says."""
 import json, os, re, stat, time
 
-from fastapi import APIRouter, Depends
-
-from .. import db as DB
-from ..config import cfg
-from ..deps import EVENT_RE, MATCH_RE, User, require_role
-from . import machines as M
+from .config import cfg
+from .deps import EVENT_RE, MATCH_RE
+from .routers import machines as M
 
 try:
     from live import claims as CL
 except Exception:                        # the api image without live/: the order falls back to the site's own
     CL = None
 
-router = APIRouter(tags=["admin"])
-
-ALIVE_S = 90                   # logs: heartbeat older than this = stopped
 PROC_ALIVE_S = 180             # processors/<id>.json (worker.PROC_ALIVE_S)
 QUIET_S = 150                  # a Client beats every 60 s: two beats missed = something is wrong
 GONE_S = 300                   # ... and this long = offline
 CLAIM_S = getattr(CL, "CLAIM_S", 1800)
 VIDEO_STALE_S = 2 * 3600       # a video job "running" this long ago is a dead runner's leftover
-QUEUED_STALE_S = 3600          # sources.JOB_EXPIRED: queued over an hour = dropped by the worker
 MAX_FAILS = 2                  # processing.MAX_FAILS: Client failures of a match before it is left to the server
-LIVE_FAILS = 2                 # worker.LIVE_FAILS
 FILE_MAX = 2_000_000
 SITE_MAX = 30_000_000
 RECENT = 20
-MATCHES_MAX = 60               # matches listed in "queued" (the counts cover all)
+MATCHES_MAX = 60               # matches listed per group of the queue (the counts cover all)
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 SETTLED = ("not_played",)                  # not a queue item: nothing to track yet
 TRACKABLE = ("queued", "retry")            # waits only for a free machine
@@ -109,21 +95,17 @@ def claim_limit(by):
     return CL.limit(by) if CL is not None else CLAIM_S
 
 
-def _gpu(d):
-    cards = []
-    for g in (d.get("gpus") if isinstance(d.get("gpus"), list) else [])[:8]:
-        g = _dict(g)
-        if _num(g.get("index")) is None: continue
-        cards.append({"index": int(g["index"]), "name": _text(g.get("name"), 60) or "GPU", "util_pct": _num(g.get("util_pct")),
-                      "mem_used_mb": _num(g.get("mem_used_mb")), "mem_total_mb": _num(g.get("mem_total_mb"))})
-    return {"ids": _text(d.get("gpu_ids"), 20), "device": _text(d.get("gpu_device"), 20), "cards": cards}
+def cards(d):
+    """The graphics cards a log heartbeat reports: [{index, name}]."""
+    return [{"index": int(g["index"]), "name": _text(g.get("name"), 60) or "GPU"}
+            for g in map(_dict, (d.get("gpus") if isinstance(d.get("gpus"), list) else [])[:8]) if _num(g.get("index")) is not None]
 
 
 def _current(c):
     c = _dict(c)
     ev, key = _text(c.get("ev"), 24), _text(c.get("key"), 40)
     if not (ev and key and EVENT_RE.match(ev) and MATCH_RE.match(key)): return None
-    return {"ev": ev, "key": key, "label": _label(key), "since": _num(c.get("since")), "progress": None, "stage": None}
+    return {"ev": ev, "key": key, "label": _label(key), "since": _num(c.get("since"))}
 
 
 def _label(key):
@@ -149,8 +131,8 @@ def card(tag, d, log):
     if d.get("gpu") is None: return None, None
     m = re.match(r"^gpu(\d+)$", tag)
     n = _text(d.get("host_gpu"), 4) or (m.group(1) if m else None) or _text(d.get("gpu"), 4)
-    cards = _gpu(log or {})["cards"]
-    c = next((c for c in cards if str(c["index"]) == _text(d.get("gpu"), 10)), cards[0] if len(cards) == 1 else None)
+    cs = cards(log or {})
+    c = next((c for c in cs if str(c["index"]) == _text(d.get("gpu"), 10)), cs[0] if len(cs) == 1 else None)
     return n, gpu_name(c["name"]) if c else None
 
 
@@ -216,11 +198,12 @@ def _status(ev):
 def collect(db, now=None):
     now = now or time.time()
     data = cfg.DATA
-    followed = [r["key"] for r in db.execute("SELECT key FROM events ORDER BY start_date DESC, key").fetchall()
-                if EVENT_RE.match(r["key"] or "")]
+    names = {r["key"]: r["name"] or r["key"] for r in db.execute("SELECT key, name FROM events ORDER BY start_date DESC, key").fetchall()
+             if EVENT_RE.match(r["key"] or "")}
+    followed = list(names)
     clients = M.by_owner(db)
-    out = dict(now=now, followed=followed, clients=clients, logs={}, procs={}, claims=[], status={}, tracked={}, fails={}, rows=[],
-               counts={}, streams=[], recording=[], videos=dict(queued=[], running=[], done=[]))
+    out = dict(now=now, followed=followed, names=names, clients=clients, logs={}, procs={}, claims=[], status={}, tracked={}, fails={}, rows=[],
+               streams=[], recording=[], videos=[])
 
     # ---- logs: worker, recorder, processors (doing + GPU cards)
     for n in _names(os.path.join(data, "logs"))[:40]:
@@ -282,23 +265,10 @@ def collect(db, now=None):
     jd = os.path.join(data, "jobs", "sources")
     for n in _names(jd, limit=1000)[-400:]:
         j = _dict(_read(os.path.join(jd, n), 200000))
-        jid, kind, st = _text(j.get("id"), 60), _text(j.get("kind"), 40), j.get("state")
-        if not (jid and kind and st in ("queued", "running", "done", "error")): continue
-        ev = _text(j.get("ev"), 24)
-        created, started, finished = _num(j.get("created")), _num(j.get("started")), _num(j.get("finished"))
-        if st == "queued":
-            if created is None or now - created > QUEUED_STALE_S: continue
-            out["videos"]["queued"].append(dict(id=jid, kind=kind, ev=ev, created=created, age_s=round(now - created, 1),
-                                                by=_text(j.get("by"), 60)))
-        elif st == "running":
-            if started is None or now - started > VIDEO_STALE_S: continue
-            out["videos"]["running"].append(dict(type="video", by="worker", ev=ev, key=jid, label=kind, kind=kind, since=started,
-                                                 progress=None, stage=None, runner=_text(j.get("runner"), 80)))
-        elif finished is not None:
-            out["videos"]["done"].append(dict(type="video", ev=ev, key=jid, label=kind, kind=kind, ok=(st == "done"), at=finished,
-                                              took_s=round(finished - started, 1) if started is not None and finished >= started else None,
-                                              error=_text(j.get("error"), 300) if st == "error" else None))
-    out["videos"]["queued"].sort(key=lambda x: x["created"])
+        jid, kind = _text(j.get("id"), 60), _text(j.get("kind"), 40)
+        started = _num(j.get("started"))
+        if jid and kind and j.get("state") == "running" and started is not None and now - started <= VIDEO_STALE_S:
+            out["videos"].append(dict(ev=_text(j.get("ev"), 24), kind=kind, since=started))
 
     # ---- livestream recorder + clip-only stream assignments
     rb = _dict(_read(os.path.join(data, "recorder-status.json")))
@@ -320,15 +290,12 @@ def collect(db, now=None):
 
     # ---- queued matches (the site rows' wait reasons)
     for ev in followed:
-        n = 0
         for r in _site_rows(ev):
             wait = _text(r.get("wait"), 20)
             if not wait or wait in SETTLED or r.get("state") in ("done", "processing"): continue
             if r["key"] in out["tracked"][ev]: continue            # tracked since the site was built
-            out["counts"].setdefault(ev, {})[wait] = out["counts"].get(ev, {}).get(wait, 0) + 1
-            n += 1
             out["rows"].append(dict(ev=ev, key=r["key"], label=_text(r.get("short"), 20) or _label(r["key"]), wait=wait,
-                                    note=_text(r.get("state_note"), 200), live_ready=r.get("live_ready"), pos=n,
+                                    note=_text(r.get("state_note"), 200), live_ready=r.get("live_ready"),
                                     claimed=(ev, r["key"]) in held,
                                     client_fails=len(out["fails"][ev].get(r["key"], []))))
     return out
@@ -347,86 +314,3 @@ def finished(c, days=7):
                             (_text(st.get("note") or st.get("error"), 300) or "tracking failed; see the worker log")))
     out.sort(key=lambda x: -x["at"])
     return out
-
-
-def takers_text(r):
-    """Who may take a queued match (the older Jobs page; the Machines page names the machines)."""
-    if r["wait"] in TRACKABLE:
-        return "this server and helping Clients" if r["live_ready"] and r["client_fails"] < MAX_FAILS else \
-            "this server only (no livestream clip of it: Clients can only track those)" if not r["live_ready"] else "this server only (it failed on Clients)"
-    return {"stream": "none yet (needs the livestream clip)", "video": "none yet (needs match video)", "setup": "none yet (needs video setup)",
-            "model": "none yet (needs the detector model)", "failed": "none (failed: let machines try again on the Machines page)"}.get(r["wait"], "")
-
-
-@router.get("/admin/jobs", summary="Everything running and queued, per processor (admin; older pages: see GET /machines)")
-def get_jobs(user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
-    c = collect(db)
-    now, logs, procs = c["now"], c["logs"], c["procs"]
-    runners, running = {}, []
-
-    def log_info(role):
-        d = logs.get(role)
-        if not d: return dict(alive=False, age_s=None, doing="", doing_since=None, gpu=_gpu({}), log_role=None)
-        return dict(alive=0 <= now - d["_at"] < ALIVE_S, age_s=max(0, round(now - d["_at"], 1)), doing=_text(d.get("doing")) or "",
-                    doing_since=_num(d.get("doing_since")), gpu=_gpu(d), log_role=role)
-
-    runners["worker"] = dict(id="worker", kind="worker", label="This server", where="the main worker", current=None, **log_info("worker"))
-    for pid, d in sorted(procs.items()):
-        li = log_info("processor-" + pid)
-        li.update(alive=d["_alive"], age_s=max(0, round(now - d["_at"], 1)))
-        state = _text(d.get("state"), 20) or ""
-        if not d["_alive"]: li.update(doing="", doing_since=None)
-        elif not li["doing"]: li["doing"] = {"tracking": "tracking a match", "idle": "idle: nothing to track", "waiting": "waiting",
-                                              "unhealthy": "paused after a failure"}.get(state, state)
-        num, name = card(d["_tag"], d, d["_log"])
-        if num and num.isdecimal() and len(li["gpu"]["cards"]) == 1:      # (in its container every card is number 0)
-            li["gpu"].update(device=num, cards=[dict(li["gpu"]["cards"][0], index=int(num))])
-        runners["processor:" + pid] = dict(id="processor:" + pid, kind="processor", label=d["_name"],
-                                           where=(f"GPU {num}" + (f" · {name}" if name else "")) if num is not None else "CPU", current=None,
-                                           state=state, note=_text(d.get("note")), **li)
-    rl = log_info("recorder")
-    rat = c["recorder_at"]
-    rl["alive"] = rl["alive"] or (rat is not None and 0 <= now - rat < ALIVE_S)
-    runners["recorder"] = dict(id="recorder", kind="recorder", label="Recorder", where="this server", current=None, state=None, note=None, **rl)
-
-    def away(rid, kind, label, at):
-        """A Client / helper is alive by its last heartbeat, never by the claim it left behind."""
-        age = now - at
-        r = runners.setdefault(rid, dict(id=rid, kind=kind, label=label, where="a computer running the Client" if kind == "client" else
-                                         "the ssh helper", alive=False, age_s=None, doing="", doing_since=None, gpu=_gpu({}), log_role=None,
-                                         current=None, state=None, note=None))
-        if r["age_s"] is None or age < r["age_s"]:
-            r.update(alive=age < (GONE_S if kind == "client" else CLAIM_S), age_s=max(0, round(age, 1)),
-                     note=f"No word for {round(age / 60)} min: asleep or offline?" if kind == "client" and age >= QUIET_S else None)
-        return r
-
-    for x in c["claims"]:
-        rid, kind, label, _ = owner(x["by"], procs, c["clients"])
-        r = away(rid, kind, label, x["at"]) if kind in ("client", "helper") else runners[rid]
-        running.append(dict(type="match", by=rid, ev=x["ev"], key=x["key"], label=x["label"], kind="tracking", since=x["since"],
-                            progress=x["progress"], stage=x["stage"]))
-        if r["current"] is None: r["current"] = {k: x[k] for k in ("ev", "key", "label", "since", "progress", "stage")}
-        if kind in ("client", "helper") and not r["doing"]: r.update(doing=f"tracking {x['label']}", doing_since=x["since"])
-    running += c["videos"]["running"]
-    for x in c["recording"]:
-        running.append(dict(type="stream", by="recorder", ev=x["ev"], key=x["video"], label="recording the livestream", kind="recording",
-                            since=x["since"], progress=None, stage=x["source"]))
-    for x in c["streams"]:
-        rid, kind, label, _ = owner(x["by"], procs, c["clients"])
-        r = away(rid, kind, label, x["at"]) if kind in ("client", "helper") else runners[rid]
-        running.append(dict(type="stream", by=rid, ev=x["ev"], key=x["aid"], label="recording a livestream", kind="clip-only",
-                            since=x["since"], progress=None, stage=x["source"]))
-        if not r["doing"]: r.update(doing="recording a livestream", doing_since=x["since"])
-    recent = c["videos"]["done"] + [dict(type="match", kind="tracking", **{k: x[k] for k in ("ev", "key", "label", "ok", "at", "took_s", "error")})
-                                    for x in finished(c)]
-    recent.sort(key=lambda x: -x["at"])
-    running.sort(key=lambda x: x["since"] or 0)
-    ordr = {"worker": 0, "processor": 1, "client": 2, "helper": 3, "recorder": 4}
-    rl_ = sorted(runners.values(), key=lambda r: (ordr.get(r["kind"], 9), r["id"]))
-    for r in rl_:
-        if not r["alive"]: r["current"] = None
-    running = [x for x in running if runners[x["by"]]["alive"] or x["type"] == "video" or x["by"] == "worker" and x["type"] == "match"]
-    qm = [dict({k: r[k] for k in ("ev", "key", "label", "wait", "note", "pos", "claimed")}, takers=takers_text(r)) for r in c["rows"]]
-    return {"now": now, "runners": rl_, "running": running[:100],
-            "queued": {"videos": c["videos"]["queued"][:100], "matches": qm[:MATCHES_MAX], "matches_total": len(qm), "counts": c["counts"]},
-            "recent": recent[:RECENT]}

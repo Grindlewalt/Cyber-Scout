@@ -116,7 +116,7 @@ def test_media_for_revalidates_stored_values():
 # ---------------------------------------------------------------- SSRF guard (finding 4)
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1/", "http://127.1/", "http://2130706433/", "http://0x7f000001/", "http://0.0.0.0:8000/",
-    "http://10.0.0.58:7560/", "http://192.168.1.1/", "http://172.25.0.1:9443/", "http://172.17.0.1:8200/",
+    "http://10.0.0.5:7560/", "http://192.168.1.1/", "http://172.25.0.1:9443/", "http://172.17.0.1:8200/",
     "http://100.64.0.1/", "http://100.100.100.100/", "http://169.254.169.254/latest/meta-data/",
     "http://[::1]/", "http://[fe80::1]/", "http://[fd7a:115c:a1e0::1]/", "http://[::ffff:127.0.0.1]/",
     "http://[2002:c0a8:0101::1]/", "http://[64:ff9b::a00:1]/",
@@ -196,7 +196,7 @@ def test_layout_resolve_and_download_guarded(monkeypatch):
 
 
 def test_extractor_result_must_be_public(monkeypatch):
-    monkeypatch.setattr(LY.subprocess, "run", Cap("http://10.0.0.58:7560/\n")); LY._RESOLVED.clear()
+    monkeypatch.setattr(LY.subprocess, "run", Cap("http://10.0.0.5:7560/\n")); LY._RESOLVED.clear()
     with pytest.raises(ValueError):
         LY.resolve_media("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
 

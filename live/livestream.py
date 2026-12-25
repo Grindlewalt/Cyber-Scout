@@ -1438,7 +1438,7 @@ def main():
     ap.add_argument("--exit-on-new-video", action="store_true",
                     help="stop when the URL starts serving another video id (managed mode: live/liveingest.py)")
     ap.add_argument("--tba-event", help="optional TBA event key to cross-check against (default --event)")
-    ap.add_argument("--tba-env", default="/opt/stacks/cyber-scout/.env", help="file with TBA_KEY= (read only)")
+    ap.add_argument("--tba-env", help="file with TBA_KEY= (read only; default: $TBA_KEY)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     lock = threading.Lock()

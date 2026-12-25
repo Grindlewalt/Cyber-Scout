@@ -14,7 +14,7 @@ def no_probe(monkeypatch):
 def no_dns(monkeypatch):
     if R.SRC is None:
         pytest.skip("live/sources.py not importable")
-    table = {"lan.example.com": ["10.0.0.58"], "cdn.example.com": ["93.184.216.34"]}
+    table = {"lan.example.com": ["10.0.0.5"], "cdn.example.com": ["93.184.216.34"]}
     monkeypatch.setattr(R.SRC, "_resolve", lambda h, p: table.get(h, ["93.184.216.34"]))
     R.SRC._PUBLIC_OK.clear()
 

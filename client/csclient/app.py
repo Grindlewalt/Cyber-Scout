@@ -123,6 +123,7 @@ class App:
         if self.session.server != self.config["server"]:
             self.session.set_server(self.config["server"])
         self.db = LocalDB(self.data_dir)
+        self.session.on_closed = self.db.cache_clear
         self.db.prune_sent()
         self.machine = Machine(self.data_dir)       # this computer's own token (--join), for processing only
         self.server = Server(self.config, self.session)

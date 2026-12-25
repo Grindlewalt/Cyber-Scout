@@ -26,7 +26,7 @@ class Config:
         self.SEED_EVENTS = e("EVENTS", "")
         # client sync (server/routers/sync.py, docs/SYNC.md)
         self.SITE = os.path.join(self.DATA, "site")                       # site/api/<ev>/... = what nginx serves at /api/
-        self.MEDIA = e("MEDIA") or os.path.join(self.DATA, "media")      # kept videos (compose mounts MEDIA_DIR read-only)
+        self.MEDIA = e("MEDIA") or os.path.join(self.DATA, "media")      # kept videos (the api keeps clips from Clients here)
         self.SYNC_CACHE_DIR = e("SYNC_CACHE_DIR") or os.path.join(self.DATA, "cache", "sync")
         self.SYNC_CACHE_MB = float(e("SYNC_CACHE_MB", "256"))            # bundle cache budget (oldest first over it)
         self.SYNC_BUNDLE_MAX = int(float(e("SYNC_BUNDLE_MAX_MB", "64")) * 1024 * 1024)

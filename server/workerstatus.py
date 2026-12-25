@@ -3,7 +3,9 @@
 
 live/worker.py writes DATA/worker-status.json {at, paused, reason, paused_by} on every pass of its main loop, and a
 background thread re-writes it every 30 s (also mid-match). paused_by "app" = the Admin → Settings switch, "env" =
-PAUSE_PROCESSING=1 in .env (or an older worker). Missing file = no worker has run against this data folder yet.
+PAUSE_PROCESSING=1 in .env (or an older worker). It also carries tracks_here: false while the graphics cards'
+processors do the tracking (true: this worker does, null: not known yet; the Machines page shows it). Missing file = no
+worker has run against this data folder yet.
 
 worker_down: quiet for DOWN_S, or no file FIRST_S after this api started -> {never, since, quiet_s}. A container
 that can't start (a GPU passthrough error, say) never writes anything, so for admins it also carries the host

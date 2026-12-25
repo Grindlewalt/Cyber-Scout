@@ -450,9 +450,9 @@ class OcrSampler:
     OCR_MAX_PER_FRAME), crops their bumpers and reads them in a worker process (OCR_PROC=0: thread).
 
     Device (cuda_device): the OCR_WORKERS processes read on the CPU.  OCR_PROC=0 reads in a thread
-    on the detector's CUDA context instead.  Measured on atomosserver GPU 1 (2026wagg qm20, FP16 detector, dynamic):
+    on the detector's CUDA context instead.  Measured on an RTX 3060 (2026wagg qm20, FP16 detector, dynamic):
     processes 428 s per match / 728 reads; thread on CUDA 312 s / 730 reads (all 728 + 2 just above MIN_LP),
-    but 528 instead of 267 MiB of VRAM.  With the LLMs loaded the card has ~355 MiB free: the OCR
+    but 528 instead of 267 MiB of VRAM.  On a card with only ~355 MiB free the OCR
     then runs out of GPU memory at its first crop and continues on the CPU in that one thread (no reads lost, but
     a single 2-thread CPU OCR takes ~540 s for qm20's crops, vs 4 processes).  OCR_PROC=0 only with ~0.6 GB free.
 

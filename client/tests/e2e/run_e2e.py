@@ -1,9 +1,10 @@
-"""End-to-end: the real API (repo .venv, throwaway DATA with a copy of staging site data) behind an nginx-like front,
-and the Cyber-Scout Client syncing a real event over a LAN-speed and a venue-like slow link.
+"""End-to-end: the real API (throwaway DATA with a copy of a real event) behind an nginx-like front, and the Cyber-Scout
+Client syncing that event over a LAN-speed and a venue-like slow link.
 
-    .venv/bin/python client/tests/e2e/run_e2e.py [--keep] [--only lan|slow]
+    .venv/bin/python client/tests/e2e/run_e2e.py --data DIR --event 2026wasam [--only lan|slow]
 
-Work dir: .work/client-e2e/ (data copied once from .work/site_staging). Prints a JSON summary at the end."""
+DIR: a server's data folder or a copy of it (site/api/<event>/, and media/<event>/*.mp4 to test video too). Only read:
+the work dir is .work/client-e2e/<event>/ (copied once). Prints a JSON summary at the end."""
 import argparse
 import json
 import os
@@ -24,9 +25,8 @@ from csclient.app import App            # noqa: E402
 from csclient.util import setup_logging  # noqa: E402
 from front import Front                  # noqa: E402
 
-WORK = os.path.join(REPO, ".work", "client-e2e")
-STAGING = os.path.join(REPO, ".work", "site_staging")
-EV = "2026wasam"
+WORK = os.path.join(REPO, ".work", "client-e2e")      # (+ the event: main)
+EV = None
 API_PORT = 8831
 
 
@@ -34,22 +34,25 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
-def prepare():
+def prepare(src):
     data = os.path.join(WORK, "data")
     site_api = os.path.join(data, "site", "api")
     media = os.path.join(WORK, "media")
     if not os.path.isdir(site_api):
-        log("copying staging site data (dereferencing symlinks) ...")
-        os.makedirs(os.path.dirname(site_api), exist_ok=True)
-        subprocess.check_call(["cp", "-RL", os.path.join(STAGING, "api"), site_api])
+        if not src or not os.path.isfile(os.path.join(src, "site", "api", EV, "event.json")):
+            raise SystemExit(f"--data DIR: a data folder with site/api/{EV}/event.json is needed the first time")
+        log("copying the event ...")
+        os.makedirs(site_api)
+        shutil.copytree(os.path.join(src, "site", "api", EV), os.path.join(site_api, EV))
+        shutil.copy(os.path.join(src, "site", "api", "events.json"), site_api)
     if not os.path.isdir(media):
-        log("copying staging media ...")
-        subprocess.check_call(["cp", "-RL", os.path.join(STAGING, "media"), media])
-        # a stand-in "proxy" (small preview copy) so media mode 'proxy' has something to fetch
-        os.makedirs(os.path.join(media, EV, "proxy"), exist_ok=True)
-        with open(os.path.join(media, EV, f"{EV}_qm17.mp4"), "rb") as s, \
-                open(os.path.join(media, EV, "proxy", f"{EV}_qm17.mp4"), "wb") as d:
-            d.write(s.read(12 * 1024 * 1024))
+        os.makedirs(os.path.join(media, EV, "proxy"))
+        vids = os.path.join(src or "", "media", EV)
+        for n in [n for n in sorted(os.listdir(vids)) if n.endswith(".mp4")][:2] if os.path.isdir(vids) else []:
+            shutil.copy(os.path.join(vids, n), os.path.join(media, EV))
+            # a stand-in "proxy" (small preview copy) so media mode 'proxy' has something to fetch
+            with open(os.path.join(vids, n), "rb") as s, open(os.path.join(media, EV, "proxy", n), "wb") as d:
+                d.write(s.read(12 * 1024 * 1024))
     return data, media
 
 
@@ -58,7 +61,7 @@ def start_api(data, media):
                TBA_KEY="e2e" + "x" * 30, TBA_BASE="http://127.0.0.1:9/tba", CS_VERSION="e2e-1", SERVER_NAME="E2E",
                PYTHONPATH=REPO, SYNC_CACHE_MB="512")
     logf = open(os.path.join(WORK, "api.log"), "ab")
-    p = subprocess.Popen([os.path.join(REPO, ".venv", "bin", "python"), "-m", "uvicorn", "server.main:app",
+    p = subprocess.Popen([sys.executable, "-m", "uvicorn", "server.main:app",
                           "--host", "127.0.0.1", "--port", str(API_PORT), "--log-level", "warning"],
                          cwd=REPO, env=env, stdout=logf, stderr=subprocess.STDOUT)
     for _ in range(100):
@@ -249,19 +252,23 @@ def scenario(name, front, site_api, latency, rate, media_mode, cut_first_bundle=
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    global EV, WORK
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", help="a server's data folder (or a copy) to take the event from")
+    ap.add_argument("--event", required=True)
     ap.add_argument("--only", choices=("lan", "slow"))
     ap.add_argument("--rate", type=int, default=1_000_000)
     ap.add_argument("--latency", type=float, default=0.6)
     ap.add_argument("--serve", type=int, metavar="PORT", help="just run the API + front on PORT (manual testing)")
     a = ap.parse_args()
+    EV, WORK = a.event, os.path.join(WORK, a.event)
     os.makedirs(WORK, exist_ok=True)
     setup_logging(os.path.join(WORK, "logs"), "INFO")
     import logging
     for h in logging.getLogger("cyberscout").handlers:
         if isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler):
             h.setLevel(logging.WARNING)
-    data, media = prepare()
+    data, media = prepare(a.data)
     api = start_api(data, media)
     front = Front(API_PORT, os.path.join(data, "site", "api"), media, os.path.join(REPO, "web"),
                   port=a.serve or 0).start()

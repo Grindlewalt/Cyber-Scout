@@ -1,5 +1,6 @@
 """GET / PUT /addresses: what links, QR codes and install lines point at (contract S8)."""
 from server import db as DB
+from server.config import cfg
 
 from .conftest import LAN, new_client
 from .test_hardening import audit
@@ -108,4 +109,8 @@ def test_auto_accept_option(team):
     assert admin.get("/settings").json()["options"]["auto_accept"] is None        # null = on
     r = admin.patch("/settings", {"options": {"auto_accept": False}})
     assert r.status_code == 200 and r.json()["options"]["auto_accept"] is False
+    # it reaches the worker: the sweep that accepts camera set-ups by itself asks worker.json (live/sources.py)
+    from live import sources as SRC
+    assert SRC.auto_accept_on(cfg.DATA) is False
+    assert admin.patch("/settings", {"options": {"auto_accept": None}}).status_code == 200 and SRC.auto_accept_on(cfg.DATA) is True
     assert admin.patch("/settings", {"options": {"auto_accept": "maybe"}}).status_code == 422

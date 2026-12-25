@@ -136,6 +136,7 @@ class SessionStore:
         self.d = read_json(self.path, {}) or {}
         self.d.setdefault("cookies", {})
         self.gen = 0            # bumped by every sign-in / sign-out / server change (see absorb_session_json)
+        self.on_closed = None   # called when the server says the account was closed (the app drops its saved answers)
 
     def save(self):
         with self.lock:
@@ -214,6 +215,8 @@ class SessionStore:
             if body.get("csrf"):
                 self.d["csrf"] = body["csrf"]
             self.save()
+        if body.get("ended") == "disabled" and was and self.on_closed:
+            self.on_closed()
 
     def bump(self):
         """A sign-in is about to start: answers to requests sent before it (e.g. an anonymous GET /session handing out

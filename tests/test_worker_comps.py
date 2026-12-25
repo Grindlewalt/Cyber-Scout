@@ -67,10 +67,16 @@ def test_sync_without_calibration_waits_and_reports(W, tmp_path, monkeypatch):
 
     class T:
         def matches(self, e): return [m]
+    monkeypatch.setenv("DATA", str(tmp_path))
     assert not W.is_calibrated(ev)
     assert W.sync(ev, T()) is False and calls == [] and built == [ev]      # skipped, site still built
-    (tmp_path / "events" / ev / "camera_url-abc.json").write_text("{}")
-    assert W.is_calibrated(ev)                                             # a livestream camera counts for the flag
+    evd = tmp_path / "events" / ev
+    (evd / "camera_url-abc.json").write_text("{}")
+    assert not W.is_calibrated(ev) and W._any_camera(ev)                   # a stream's camera alone can't be tracked ...
+    (evd / "sources.json").write_text(json.dumps({"sources": [{"id": "url-abc", "kind": "livestream", "url": "https://youtu.be/abcdefghijk"}]}))
+    (evd / "layout.json").write_text(json.dumps({"processing_source": "url-abc", "sources": {"url-abc": {
+        "W": 1920, "H": 1080, "role": "wide", "regions": [{"kind": "field", "box": [0, 150, 1920, 1080]}]}}}))
+    assert W.is_calibrated(ev)                                             # ... with its field box it is (liveingest.trackable)
     (tmp_path / "events" / ev / "camera.json").write_text("{}")
     assert W.sync(ev, T(), 1) is True and calls == [f"{ev}_qm1"]           # stopped at max_new -> more
 

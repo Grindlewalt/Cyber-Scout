@@ -18,7 +18,7 @@ Two more modes for the client:
 
     <python> -u runner.py --bench <job.json>   benchmark: decode a sample clip + run the detector -> {"done", "ok",
                                                "bench": {provider, decode_fps, det_fps, ...}}
-    <python> -u runner.py --clip <job.json>    Clip only: record a livestream with live/livestream.py's Recorder
+    <python> -u runner.py --clip <job.json>    Recording only: record a livestream with live/livestream.py's Recorder
                                                (one dir per video id under <root>/<ev>/), cut the matches the client
                                                lists in <want.json> with live/liveingest.py tba_cut (TBA start
                                                time), report {"rec": {...}}, {"cut": {key, record}}, {"wait": {key,
@@ -211,7 +211,7 @@ def bench_main(path):
     return 0
 
 
-# ---------------------------------------------------------------- Clip only
+# ---------------------------------------------------------------- Recording only
 def _ffmpeg(tools):
     """An `ffmpeg` on PATH for livestream.py (ChunkStore.cut, the DASH remux): imageio-ffmpeg's pinned binary."""
     try:

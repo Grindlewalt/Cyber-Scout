@@ -2,7 +2,7 @@
 
     python -m live.strategy.backtest DATA_DIR [--event 2026wasam] [--out results.json] [--sims 4000] [--recency H]
 
-DATA_DIR = production data root (/opt/stacks/cyber-scout/data) or a copy with the same layout (see data.py).
+DATA_DIR = the server's data folder or a copy with the same layout (see data.py).
 Methods:
   coin      p = 0.5, score = mean of prior alliance scores
   opr       ridge OPR on total score (baselines.py), prequential normal win prob

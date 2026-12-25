@@ -220,6 +220,30 @@ class TestCheckInStates(Joined):
         self.assertTrue(wait_for(lambda: (self.pstatus()["machine"] or {}).get("paused")), self.pstatus()["machine"])
         self.assertEqual(self.pstatus()["machine"]["name"], "Blue laptop")       # renamed on the Machines page
 
+    def test_the_one_time_set_up_and_the_other_addresses(self):
+        """A computer that joined with a key only: the Machines page sees it set itself up, and it hears the server's
+        other addresses with the check-in (GET /addresses needs a sign-in)."""
+        self.st.checkin_answer = {"addresses": ["https://scout.example.org"]}
+        os.environ["CS_FAKE_GPU"] = "coreml"
+
+        def install(inst):
+            inst.log("downloading Python")
+            while not inst.stop():
+                time.sleep(0.02)
+            raise RuntimeError("stopped")
+        orig, PS.Installer.install = PS.Installer.install, install
+        self.addCleanup(setattr, PS.Installer, "install", orig)
+        self.join()
+        self.app.processor.checkin.every = 0.2
+        self.app.processor.gpu(again=True)
+        self.assertEqual(self.c.req("POST", "/client/v1/processing/start", {})[0], 202)
+        self.assertTrue(wait_for(lambda: any(b["state"] == "installing" for _, b in self.st.checkins), 20), self.st.checkins)
+        b = [b for _, b in self.st.checkins if b["state"] == "installing"][-1]
+        self.assertIn("Setting itself up", b["line"])
+        self.assertTrue(wait_for(lambda: "https://scout.example.org" in (self.app.config["learned_servers"] or [])))
+        self.c.req("PUT", "/client/v1/processing", {"enabled": False})
+        self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "off"), self.pstatus())
+
 
 class TestOldServer(Joined):
     def test_without_machines_a_signed_in_admin_still_helps(self):

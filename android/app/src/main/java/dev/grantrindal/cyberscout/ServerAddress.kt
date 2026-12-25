@@ -7,7 +7,7 @@ import java.net.URI
 
 /**
  * Server addresses, the same way the web app reads them (web/sync.js `normServer`):
- * `scout.grantrindal.dev` -> `https://scout.grantrindal.dev`, `10.0.0.58:7560` -> `http://10.0.0.58:7560`,
+ * `scout.example.org` -> `https://scout.example.org`, `192.168.1.20:7560` -> `http://192.168.1.20:7560`,
  * `https://x.org/app/v1/info` -> `https://x.org`. Pure Kotlin (no Android classes) so it is unit-tested on the JVM.
  */
 object ServerAddress {

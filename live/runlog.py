@@ -8,7 +8,7 @@ changes) by a small daemon thread:
 
 gpus = [{index, name, util_pct, mem_used_mb, mem_total_mb}] from nvidia-smi, only in a process that can run it (the worker
 container; at most every GPU_S, 3 s timeout, absent / failing -> omitted); gpu_ids / gpu_device = GPU_IDS / GPU_DEVICE of this
-process, so Admin → Jobs can say which card it uses.
+process, so the Machines page can say which card it uses.
 
 role = "worker", "recorder" or "processor-<id>".  `at` is refreshed every HEART_S even when nothing is logged (the process is
 alive), so the app tells "alive but quiet" from "stopped".  `also` = other threads' activities (the Video-page job thread).
