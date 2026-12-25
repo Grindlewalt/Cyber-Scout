@@ -1,6 +1,6 @@
 "use strict";
-// notes.js: scouting notes on the team page (#/<ev>/t/<team>) and the match page (#/<ev>/m/<match>), and proposing a
-// robot identity fix on the match page. Both talk to server/routers/scouting.py through CS.app (session + CSRF):
+// notes.js: scouting notes: the Notes page (#/<ev>/notes), and the same list on a team's and a match's page (CS.notes.mount);
+// and proposing a robot identity fix on the match page. Both talk to server/routers/scouting.py through CS.app (session + CSRF):
 //   notes   GET/POST events/<ev>/notes, PATCH/DELETE notes/<id>, POST notes/<id>/restore
 //   fixes   GET events/<ev>/overrides, PUT/DELETE events/<ev>/overrides/<match>, POST events/<ev>/override-requests/<id>/approve|reject
 // Roles (the server enforces them; these checks only hide controls): viewers read; scouts add notes, edit / delete their
@@ -11,7 +11,7 @@
   const H = s => esc(s);
   const css = `
   .nt-card h2 { margin: 0; }
-  .nt-form { display: grid; gap: var(--sp-2); margin: var(--sp-2) 0 var(--sp-3); }
+  .nt-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); margin: var(--sp-2) 0 var(--sp-3); }
   .nt-ta { width: 100%; min-height: 76px; resize: vertical; background: var(--surface); color: var(--ink); border: 1px solid var(--line-strong);
     border-radius: var(--r-s); padding: var(--sp-2) 10px; font: inherit; font-size: 16px; line-height: 1.45; }
   .nt-ta:focus-visible, .idfx select:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--accent); }
@@ -19,7 +19,20 @@
   .nt-row .nt-grow { flex: 1; min-width: 0; }
   .nt-cnt { font-size: var(--fs-cap); color: var(--ink-3); font-variant-numeric: tabular-nums; }
   .nt-cnt.warn { color: var(--caution); } .nt-cnt.over { color: var(--bad); font-weight: 600; }
-  .nt-row select { min-height: 32px; max-width: 100%; }
+  .nt-nh { margin: 0; font-size: var(--fs-callout); }
+  .nt-about { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); align-items: center; } .nt-about:empty { display: none; }
+  .nt-about label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; } .nt-about select { min-height: 34px; min-width: 0; max-width: 100%; font-size: 16px; text-overflow: ellipsis; }
+  .nt-about #ntTeam { width: 12em; } @media (max-width: 600px) { .nt-all .nt-nh, .nt-all .nt-about label > span { display: none; } .nt-about #ntTeam { width: min(11em, calc(100vw - 200px)); } }
+  .nt-who, .nt-tags { display: flex; flex-wrap: wrap; gap: 6px; } .nt-who .chip { font-variant-numeric: tabular-nums; }
+  .nt-who .chip.red::before, .nt-who .chip.blue::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--red); } .nt-who .chip.blue::before { background: var(--blue); }
+  .nt-qt { display: inline-block; margin-right: 6px; padding: 0 7px; border-radius: var(--r-tag); border: 1px solid var(--line-strong); font-size: var(--fs-foot); font-weight: 600; color: var(--ink); }
+  .nt-qt.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); } .nt-qt.good { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, var(--line)); }
+  .nt-find { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-bottom: var(--sp-2); } .nt-find #ntQ { flex: 1 1 220px; min-width: 0; font-size: 16px; } .nt-find .nt-tools { margin-left: 0; }
+  .nt-find button { display: inline-flex; align-items: center; gap: 6px; } .nt-find svg { width: 16px; height: 16px; }
+  @media (min-width: 700px) { .nt-i { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--sp-3); } .nt-i > form, .nt-i > .nt-m { grid-column: 1; } .nt-i > .nt-a { grid-area: 1 / 2 / 3; align-self: start; margin-top: 0; flex-wrap: nowrap; } .nt-i > form { grid-column: 1 / -1; } }
+  @media (min-width: 1000px) { .nt-all { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); column-gap: var(--sp-5); align-items: start; } .nt-all > .nt-head { grid-column: 1 / -1; }
+    .nt-all > .nt-new { position: sticky; top: calc(var(--tb-h) + 12px); } .nt-all .nt-find { margin-top: 2px; } }
+  @media (pointer: coarse) { .nt-about select, .nt-find button, .nt-find #ntQ, .nt-new button[type=submit] { min-height: 44px; } .nt-a button { min-height: 40px; padding: 2px 14px; } }
   .nt-list { list-style: none; margin: 0; padding: 0; display: grid; }
   .nt-i { padding: var(--sp-3) 0; border-top: 1px solid var(--line); min-width: 0; }
   .nt-i:first-child { border-top: 0; padding-top: var(--sp-1); }
@@ -99,145 +112,281 @@
     : "The worker re-labels this match on its next pass (usually within a few minutes).";
   const cntCls = n => n > NOTE_MAX ? "nt-cnt over" : n > NOTE_MAX - 200 ? "nt-cnt warn" : "nt-cnt";
 
-  // ================================================================ notes
-  /** CS.notes.mount(el, ev, {team} | {match, teams: [teamkey...]})  el: an empty <section> on the page */
+  // ================================================================ every note of an event: one request, shared by every page
+  // Kept on this device too (localStorage cs:notes:<ev>, for the same account only), so notes read without a connection. What
+  // waits in the offline outbox (sync.js) is part of the list: new notes with queued: true, edits with their new text.
+  //   CS.notesAll(ev, {fresh}) -> Promise<{list, byTeam, byMatch, saved_at}>   newest first; saved_at: this is a saved copy from then
+  //   CS.notesNow(ev) -> the same at once, or null;  CS.notesAdd(ev, {team, match, text});  "cs:notes" {ev} when something changed
+  const NS = {}, FRESH = 20000, KEEP = 800;
+  const npath = ev => `events/${encodeURIComponent(ev)}/notes`, nkey = ev => "cs:notes:" + ev;
+  const uid = () => CS.user ? String(CS.user.id ?? CS.user.username ?? "") : "";
+  const pend = f => CS.sync && CS.sync.pending ? CS.sync.pending(f) : [];
+  const isNew = ev => it => it.method === "POST" && !!it.body && (ev ? it.path === npath(ev) : /^events\/[^/]+\/notes$/.test(it.path || ""));
+  function slot(ev) {
+    if (NS[ev] && NS[ev].uid === uid()) return NS[ev];
+    const c = lsGet(nkey(ev), null), ok = c && c.uid === uid() && Array.isArray(c.list);
+    return NS[ev] = { uid: uid(), list: ok ? c.list : null, got: ok ? c.at : 0, saved: ok ? c.at : null, at: 0, asked: 0, done: 0, p: null, err: null, sig: "" };
+  }
+  /** the server's list with this device's waiting changes on top; a note whose delete waits has pending: "delete" */
+  function rows(ev) {
+    const ed = new Map();
+    for (const it of pend(x => /^notes\/\d+$/.test(x.path || "") && (x.method === "PATCH" || x.method === "DELETE"))) ed.set(+it.path.split("/")[1], it);
+    const mine = pend(isNew(ev)).map(it => ({ id: null, event: ev, team: it.body.team || null, match: it.body.match || null, text: String(it.body.text || ""),
+      author: CS.user ? { id: CS.user.id, display_name: CS.user.display_name } : null, created_at: it.at / 1000, updated_at: it.at / 1000, queued: true })).reverse();
+    return [...mine, ...(slot(ev).list || []).map(n => { const it = ed.get(n.id); return !it ? n : it.method === "DELETE" ? { ...n, pending: "delete" } : { ...n, text: (it.body && it.body.text) || n.text, pending: "edit" }; })];
+  }
+  function pub(ev) {
+    const list = rows(ev).filter(n => n.pending !== "delete"), byTeam = {}, byMatch = {};
+    for (const n of list) { if (n.team) (byTeam[n.team] = byTeam[n.team] || []).push(n); if (n.match) (byMatch[n.match] = byMatch[n.match] || []).push(n); }
+    return { list, byTeam, byMatch, saved_at: slot(ev).saved };
+  }
+  function tell(ev) {
+    const s = slot(ev), sig = JSON.stringify([s.saved ? 1 : 0, s.err && !s.list ? 1 : 0, rows(ev).map(n => [n.id, n.text, n.pending, n.queued ? n.created_at : 0])]);
+    if (sig === s.sig) return;
+    s.sig = sig; document.dispatchEvent(new CustomEvent("cs:notes", { detail: { ev } }));
+  }
+  function fetchNotes(ev) {
+    const s = slot(ev), n = ++s.asked;
+    const p = CS.app("GET", npath(ev), undefined, { timeout: 8000 }).then(l => {
+      if (n < s.done) return;                                  // a newer answer was faster
+      const ri = CS.sync && CS.sync.mode === "client" && CS.sync.readInfo ? CS.sync.readInfo(npath(ev)) : null;       // the Client answers from its copy when the server is away
+      s.done = n; s.list = l || []; s.at = Date.now(); s.err = null; s.saved = ri && ri.saved ? ri.at / 1000 : null; s.got = s.saved || s.at / 1000;
+      lsSet(nkey(ev), { uid: s.uid, at: s.got, list: s.list.slice(0, KEEP) });
+    }, e => {
+      if (n < s.done) return;
+      s.err = e; if (s.list) { s.at = Date.now(); s.saved = s.got || s.at / 1000; }       // the copy from before; asked again later
+      throw e;
+    }).finally(() => { if (s.p === p) s.p = null; tell(ev); });
+    return s.p = p;
+  }
+  const nobody = { list: [], byTeam: {}, byMatch: {}, saved_at: null };
+  CS.notesAll = async (ev, o = {}) => {
+    if (!on()) return nobody;
+    const s = slot(ev);
+    if (!o.fresh && s.list && s.at && Date.now() - s.at < FRESH) return pub(ev);
+    try { await (!o.fresh && s.p || fetchNotes(ev)); } catch (e) { if (!slot(ev).list) throw e; }
+    return pub(ev);
+  };
+  CS.notesNow = ev => on() && (slot(ev).list || pend(isNew(ev)).length) ? pub(ev) : null;
+  CS.notesAdd = async (ev, body) => {
+    const r = await CS.app("POST", npath(ev), body, QUIET);
+    if (r && r.queued) tell(ev); else await CS.notesAll(ev, { fresh: true }).catch(() => { });
+    return r;
+  };
+  // other people's notes: once a minute and when the tab comes back, for the competition on screen
+  const evNow = () => location.hash.replace(/^#\/?/, "").split("/")[0];
+  const look = () => { const ev = evNow(); if (!document.hidden && on() && NS[ev] && Date.now() - NS[ev].at > FRESH) CS.notesAll(ev).catch(() => { }); };
+  setInterval(look, 60000); addEventListener("focus", look); document.addEventListener("visibilitychange", look);
+  let nq = 0;      // waiting notes went out: read the list again, now with their ids
+  document.addEventListener("cs:outbox", () => { const n = pend(isNew()).length, sent = n < nq; nq = n; for (const ev in NS) { if (sent) CS.notesAll(ev, { fresh: true }).catch(() => { }); else tell(ev); } });
+  document.addEventListener("cs:sent", e => { if (/^notes\/|\/notes$/.test((e.detail || {}).path || "")) for (const ev in NS) CS.notesAll(ev, { fresh: true }).catch(() => { }); });
+  // signed out on a shared laptop: the kept notes go too
+  addEventListener("hashchange", () => { if (CS.platform && CS.session && !CS.user) { for (const ev in NS) delete NS[ev]; try { Object.keys(localStorage).filter(k => /^cs:note(s|draft):/.test(k)).forEach(k => localStorage.removeItem(k)); } catch (e) { } } });
+
+  // ---- quick tags: words at the start of a note ("Broke, Tippy: chain came off"), so they stay plain text everywhere
+  const TAGS = ["Broke", "Fixed", "Defends", "Fast", "Tippy", "Good driver"], TAG_CLS = { Broke: "bad", Tippy: "bad", Fixed: "good" };
+  const TAG_RE = new RegExp(`^((?:${TAGS.join("|")})(?:, (?:${TAGS.join("|")}))*)(?:: |:?$)`);
+  const parseTags = t => { const m = TAG_RE.exec(String(t || "").split("\n")[0]); return m ? { tags: m[1].split(", "), text: t.slice(m[0].length) } : { tags: [], text: t || "" }; };
+  CS.noteTags = parseTags;
+  const joinTags = (tags, text) => [TAGS.filter(t => tags.includes(t)).join(", "), text.trim()].filter(Boolean).join(": ");
+
+  /** the event's matches and teams, for the pickers */
+  async function field(ev) {
+    const [e, s] = await Promise.all([api(`${ev}/event.json`).catch(() => null), api(`${ev}/schedule.json`).catch(() => null)]);
+    const ms = s && s.matches && s.matches.length ? s.matches.map(m => ({ key: m.key, short: m.short || shortKey(m.key), t: m.time, played: !!m.played, red: m.red || [], blue: m.blue || [] }))
+      : ((e && e.matches) || []).map(m => ({ key: m.key, short: m.short || shortKey(m.key), t: m.time, played: !!m.winner || m.state === "done", red: (m.red && m.red.teams) || [], blue: (m.blue && m.blue.teams) || [] }));
+    return { ms, by: Object.fromEntries(ms.map(m => [m.key, m])), names: Object.fromEntries(((e && e.teams) || []).map(t => [t.key, t.nickname || ""])), name: (e && (e.short_name || e.name)) || ev };
+  }
+  // what was typed and not added yet, also over a reload (a note must not get lost in the seconds a dead connection takes)
+  const dkey = k => "cs:notedraft:" + k;
+  function draft(k, o) { const c = lsGet(dkey(k), null); return c && c.uid === uid() && Date.now() - c.at < 2 * 86400000 ? { ...o, text: String(c.text || ""), tags: (c.tags || []).filter(t => TAGS.includes(t)), ...(o.team ? {} : { team: c.team || "" }), ...(o.match ? {} : { match: c.match || "", auto: !!c.auto }) } : o; }
+  const keepDraft = (k, D) => { if (D.text || D.tags.length) lsSet(dkey(k), { ...D, uid: uid(), at: Date.now() }); else try { localStorage.removeItem(dkey(k)); } catch (e) { } };
+
+  // ================================================================ notes on a page
+  /** CS.notes.mount(el, ev, {team} | {match} | {all: true, q})  el: an empty <section> on the page. Any match, played or not */
   function mount(el, ev, opt) {
     if (!el) return;
     if (!on()) { el.remove(); return; }                       // static site / signed out: no notes
     style();
-    el.classList.add("card", "nt-card");
-    const team = opt.team || null, match = opt.match || null, teams = opt.teams || [];
-    const S = { list: [], showRemoved: false, editing: null, draft: "", about: "", busy: false };
+    const team = opt.team || null, match = opt.match || null, all = !team && !match;
+    el.classList.add("card", "nt-card"); if (all) el.classList.add("nt-all");
+    const S = { removed: null, showRemoved: false, editing: null, busy: false, q: opt.q || "", n: 60, F: null };
+    const dk = `${ev}|${team || ""}|${match || ""}`, D = draft(dk, { text: "", tags: [], team: team || "", match: match || "", auto: false });
     const hid = "ntH" + Math.random().toString(36).slice(2, 7);
     el.setAttribute("aria-labelledby", hid);
-    const q = () => `events/${encodeURIComponent(ev)}/notes?` + (team ? `team=${encodeURIComponent(team)}` : `match=${encodeURIComponent(match)}`)
-      + (S.showRemoved ? "&include_removed=true" : "");
     const help = `<span class="hl">Plain-text notes for everyone on the team: what you saw that the numbers don't show.</span>`
-      + `<span class="hl">${team ? "Notes about this team, including the ones written on its match pages." : "Notes about this match; pick a team to make a note also show on that team's page."}</span>`
+      + `<span class="hl">${team ? "Notes about this team, including the ones about one of its matches." : match ? "Notes about this match; pick a team to make a note also show on that team's page." : "Every note of this competition. Pick a match, a team or both, so the note also shows on their pages."}</span>`
       + `<span class="hl">Scouts and up can write; you can edit or delete your own. Strategists and admins can hide anyone's note and bring hidden or deleted notes back. Every change is in the Activity log.</span>`;
-    // notes written offline wait in the outbox (sync.js): shown here until they're sent
-    const queued = () => CS.sync ? CS.sync.pending(it => it.method === "POST" && it.path === `events/${encodeURIComponent(ev)}/notes` && !!it.body
-      && (team ? it.body.team === team : it.body.match === match)) : [];
-    // ... and so do edits / deletes of existing notes: the newest one per note is drawn over the saved copy (CLIENT-4)
-    const queuedEdits = () => { const m = new Map();
-      for (const it of CS.sync ? CS.sync.pending(x => /^notes\/\d+$/.test(x.path || "") && (x.method === "PATCH" || x.method === "DELETE")) : []) m.set(+it.path.split("/")[1], it);
-      return m; };
-    const qItem = it => `<li class="nt-i nt-q"><div class="nt-m"><b>${H(name(CS.user))}</b><span class="nt-tag warn" title="${H(QMSG())}">waiting to send</span>
-        <time datetime="${H(new Date(it.at).toISOString())}">${H(when(it.at / 1000))}</time></div><div class="nt-t">${H(it.body.text)}</div></li>`;
-    // (not while typing: a redraw would take the text box away)
-    const typing = () => { const a = document.activeElement; return !!a && el.contains(a) && /^(TEXTAREA|INPUT|SELECT)$/.test(a.tagName); };
-    const onOutbox = () => { if (!el.isConnected) document.removeEventListener("cs:outbox", onOutbox); else if (!S.editing && !typing()) load(); };
-    document.addEventListener("cs:outbox", onOutbox);
-    async function load() {
-      try { S.list = await CS.app("GET", q()) || []; S.err = null; }
-      catch (e) { S.list = []; S.err = e.status === 404 ? "Notes aren't available on this server." : !e.status || (e.data && e.data.offline) || e.status >= 502
-        ? "Not connected: everyone's notes show here once the server can be reached." : errMsg(e); }
-      draw();
+    const scope = n => all || (team ? n.team === team : n.match === match);
+    const short = k => S.F && S.F.by[k] ? S.F.by[k].short : shortKey(k), nick = t => (S.F && S.F.names[t]) || "";
+
+    const removedBox = CS.can("strategist") ? `<label class="nt-tools"><input type="checkbox" id="ntRm"> show hidden and deleted</label>` : "";
+    el.innerHTML = `<div class="mv-sh nt-head"><h2 id="${hid}">${all ? "All notes" : "Notes"}</h2><span class="muted small nt-n" role="status"></span>${CS.help(help, "About notes")}
+        ${all ? "" : removedBox}</div>
+      ${!CS.can("scout") ? `<div class="nt-ro nt-new">Read-only: scouts, strategists and admins can write notes.</div>` : locked() ? `<div class="nt-ro nt-new">Read-only right now: an admin turned on lockdown.</div>`
+        : `<form class="nt-form nt-new" id="ntNew">${all ? `<h3 class="nt-nh">New note</h3>` : ""}<div class="nt-about"></div>
+          <div class="nt-tags" role="group" aria-label="Quick tags">${TAGS.map(t => `<button type="button" class="chip" data-tag="${t}" aria-pressed="false">${t}</button>`).join("")}</div>
+          <label class="vh" for="ntText">New note</label>
+          <textarea class="nt-ta" id="ntText" maxlength="${NOTE_MAX}" placeholder="${match ? "What happened in this match that the numbers don't show?" : "What did you see? Drive, intake, defense, breakdowns…"}"></textarea>
+          <div class="nt-row"><span class="nt-cnt nt-grow" id="ntCnt" aria-live="polite"></span><button type="submit" class="primary" id="ntAdd">Add note</button></div></form>`}
+      <div class="nt-list-w"><div class="nt-msg" role="status" aria-live="polite"></div>
+        ${all ? `<div class="nt-find"><input class="csin" type="search" id="ntQ" placeholder="Search: a team, Q12, a word, a name" aria-label="Search notes" autocomplete="off" spellcheck="false" enterkeyhint="search" value="${H(S.q)}">
+          <button type="button" id="ntCopy">${CS.icon("copy")}<span>Copy all</span></button>${CS.csv ? `<button type="button" id="ntCsv">Spreadsheet</button>` : ""}${removedBox}</div>` : ""}<div class="nt-body"></div></div>`;
+    const $ = q => el.querySelector(q);
+
+    // ---- writing
+    const f = $("#ntNew"), ta = $("#ntText");
+    function drawAbout() {
+      if (!f) return;
+      const ms = S.F ? S.F.ms.filter(m => !team || m.red.includes(team) || m.blue.includes(team)) : [];
+      const opts = l => l.map(m => `<option value="${H(m.key)}"${D.match === m.key ? " selected" : ""}>${H(m.short)}</option>`).join("");
+      const done = ms.filter(m => m.played).sort((a, b) => (b.t || 0) - (a.t || 0)), next = ms.filter(m => !m.played).sort((a, b) => (a.t || 0) - (b.t || 0));
+      const pickM = match || !ms.length ? "" : `<label><span class="small muted">Match</span><select id="ntMatch"><option value="">No match</option>${done.length ? `<optgroup label="Played">${opts(done)}</optgroup>` : ""}${next.length ? `<optgroup label="Coming up">${opts(next)}</optgroup>` : ""}</select></label>`;
+      // a match: its six robots are one tap away; no match: any team of the event
+      const m = !team && S.F && S.F.by[D.match], six = m ? [...m.red.map(t => [t, "red"]), ...m.blue.map(t => [t, "blue"])] : (opt.teams || []).map(t => [t, ""]);
+      const pickT = team ? "" : six.length && (match || m) ? `<div class="nt-who" role="group" aria-label="About which robot"><button type="button" class="chip" data-who="">Whole match</button>${six.map(([t, a]) => `<button type="button" class="chip ${a}" data-who="${H(t)}" title="${H(nick(t))}">${H(num(t))}</button>`).join("")}</div>`
+        : all && S.F ? `<label><span class="small muted">Team</span><select id="ntTeam"><option value="">No team</option>${Object.keys(S.F.names).sort((a, b) => num(a) - num(b)).map(t => `<option value="${H(t)}"${D.team === t ? " selected" : ""}>${H(num(t))} ${H(nick(t))}</option>`).join("")}</select></label>` : "";
+      $(".nt-about").innerHTML = pickM + pickT;
+      const sm = $("#ntMatch"); if (sm) sm.onchange = () => { D.match = sm.value; D.auto = false; if (!team && D.match && !(S.F.by[D.match].red.concat(S.F.by[D.match].blue)).includes(D.team)) D.team = ""; drawAbout(); keepDraft(dk, D); const x = $("#ntMatch"); if (x) x.focus(); };
+      const st = $("#ntTeam"); if (st) st.onchange = () => { D.team = st.value; keepDraft(dk, D); };
+      const who = () => el.querySelectorAll("[data-who]").forEach(b => { const on = D.team === b.dataset.who; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+      el.querySelectorAll("[data-who]").forEach(b => b.onclick = () => { D.team = b.dataset.who; who(); keepDraft(dk, D); }); who();
     }
+    function paintForm() {
+      if (!f) return;
+      const n = joinTags(D.tags, D.text).length, c = $("#ntCnt"); keepDraft(dk, D);
+      c.textContent = n > NOTE_MAX - 500 ? counter(n) : ""; c.className = cntCls(n) + " nt-grow";
+      $("#ntAdd").disabled = S.busy || !n || n > NOTE_MAX;
+      el.querySelectorAll("[data-tag]").forEach(b => { const on = D.tags.includes(b.dataset.tag); b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+    }
+    if (f) {
+      ta.value = D.text;
+      ta.oninput = () => {
+        D.text = ta.value;
+        // "Q12" typed in a note about no match yet: that's the match
+        const m = !match && S.F && (!D.match || D.auto) && /\b(?:q|qm|qual|match)\s?#?(\d{1,3})\b/i.exec(ta.value), k = m && `${ev}_qm${+m[1]}`, x = k && S.F.by[k];
+        if (x && k !== D.match && (!team || x.red.includes(team) || x.blue.includes(team))) { D.match = k; D.auto = true; if (!team && !x.red.concat(x.blue).includes(D.team)) D.team = ""; drawAbout(); }
+        paintForm();
+      };
+      el.querySelectorAll("[data-tag]").forEach(b => b.onclick = () => { const t = b.dataset.tag; D.tags = D.tags.includes(t) ? D.tags.filter(x => x !== t) : [...D.tags, t]; paintForm(); });
+      ta.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); f.requestSubmit(); } };
+      f.onsubmit = async e => {
+        e.preventDefault(); const text = joinTags(D.tags, D.text); if (S.busy || !text) return;
+        S.busy = true; paintForm(); const slow = setTimeout(() => msg("ok", "Sending…"), 800);
+        const body = { text }; if (team || D.team) body.team = team || D.team; if (match || D.match) body.match = match || D.match;
+        try {
+          const r = await CS.notesAdd(ev, body);
+          Object.assign(D, { text: "", tags: [], team: team || (D.match ? "" : D.team), match: match || (D.auto ? "" : D.match), auto: false }); ta.value = "";
+          drawAbout(); msg("ok", r && r.queued ? QMSG() : "Note added.");
+        } catch (x) { msg("err", errMsg(x)); }
+        clearTimeout(slow); S.busy = false; paintForm();
+      };
+      paintForm(); drawAbout();
+    }
+    if (f || all) field(ev).then(F => { S.F = F; if (el.isConnected) { drawAbout(); drawList(); } });
+
+    // ---- reading
     function msg(kind, text, undo) {
-      const m = el.querySelector(".nt-msg"); if (!m) return;
+      const m = $(".nt-msg"); if (!m) return;
       m.className = "nt-msg " + kind; m.innerHTML = text ? `<span>${H(text)}</span>${undo ? `<button type="button" data-undo="${undo}">Undo</button>` : ""}` : "";
       const b = m.querySelector("[data-undo]");
       if (b) b.onclick = () => act("restore", +b.dataset.undo, "Restored.");
     }
-    function item(n, qe) {
-      const mine = n.author && n.author.id === me(), rm = n.removed;
-      const chips = [];
-      if (qe) { n = Object.assign({}, n, qe.method === "PATCH" && qe.body && typeof qe.body.text === "string" ? { text: qe.body.text } : {});
-        chips.push(`<span class="nt-tag warn" title="${H(QMSG())}">${qe.method === "DELETE" ? "delete" : "edit"} waiting to send</span>`); }
-      if (team && n.match) chips.push(`<a class="nt-chip" href="#/${H(ev)}/m/${H(n.match)}">${H(shortKey(n.match))}</a>`);
-      if (match && n.team) chips.push(`<a class="nt-chip team" href="#/${H(ev)}/t/${H(n.team)}">${H(num(n.team))}</a>`);
-      if (n.updated_at && n.updated_at - n.created_at > 5 && !rm) chips.push(`<span class="nt-tag" title="edited ${H(full(n.updated_at))}${n.edited_by ? " by " + H(name(n.edited_by)) : ""}">edited${n.edited_by ? " by " + H(name(n.edited_by)) : ""}</span>`);
+    /** what's listed: this page's notes, or with "show hidden and deleted" the server's list of those too; then the search */
+    function listed() {
+      const l = S.showRemoved && S.removed ? [...rows(ev).filter(n => n.queued), ...S.removed] : rows(ev);
+      const words = S.q.toLowerCase().split(/\s+/).filter(Boolean);
+      return l.filter(n => { if (!scope(n)) return false; if (!words.length) return true;
+        const hay = `${n.text} ${num(n.team)} ${nick(n.team)} ${n.match ? short(n.match) : ""} ${name(n.author)}`.toLowerCase(), hw = hay.split(/[^\p{L}\p{N}]+/u);
+        return words.every(w => hw.some(x => x.startsWith(w)) || (w.length > 3 && hay.includes(w))); });
+    }
+    function item(n) {
+      const mine = n.author && n.author.id === me(), rm = n.removed, chips = [], acts = [];
+      if (n.queued || n.pending) chips.push(`<span class="nt-tag warn" title="${H(QMSG())}">${n.queued ? "" : n.pending + " "}waiting to send</span>`);
+      if (n.match && !match) chips.push(`<a class="nt-chip" href="#/${H(ev)}/match/${H(n.match)}">${H(short(n.match))}</a>`);
+      if (n.team && !team) chips.unshift(`<a class="nt-chip team" href="#/${H(ev)}/t/${H(n.team)}">${H(num(n.team))}</a>${all && nick(n.team) ? `<span>${H(nick(n.team))}</span>` : ""}`);
+      if (n.updated_at && n.updated_at - n.created_at > 5 && !rm) chips.push(`<span class="nt-tag" title="edited ${H(full(n.updated_at))}">edited${n.edited_by ? " by " + H(name(n.edited_by)) : ""}</span>`);
       if (rm) chips.push(`<span class="nt-tag warn" title="${H(full(n.removed_at))}">${rm === "hidden" ? `hidden by ${H(name(n.removed_by))}` : rm === "deleted" ? "deleted by its author" : "removed (undone)"}</span>`);
-      const acts = [];
-      if (S.editing === n.id) {
+      if (n.id != null && S.editing === n.id) {
         return `<li class="nt-i" data-id="${n.id}"><div class="nt-m"><b>${H(name(n.author))}</b><span>editing</span></div>
           <form class="nt-form" data-edit="${n.id}"><label class="vh" for="nted${n.id}">Edit note</label>
           <textarea class="nt-ta" id="nted${n.id}" maxlength="${NOTE_MAX}" required>${H(n.text)}</textarea>
-          <div class="nt-row"><span class="${cntCls(n.text.length)} nt-grow" aria-live="polite">${counter(n.text.length)}</span>
-          <button type="button" data-cancel>Cancel</button><button type="submit" class="primary">Save</button></div></form></li>`;
+          <div class="nt-row"><span class="nt-grow"></span><button type="button" data-cancel>Cancel</button><button type="submit" class="primary">Save</button></div></form></li>`;
       }
-      if (!rm && !locked() && !qe) {
+      if (!rm && !locked() && !n.queued && !n.pending) {
         if (mine) acts.push(`<button type="button" data-act="edit">Edit</button>`, `<button type="button" data-act="delete" class="danger">Delete</button>`);
         else if (CS.can("strategist")) acts.push(`<button type="button" data-act="hide">Hide</button>`);
       }
       if (rm && !locked() && CS.can("strategist")) acts.push(`<button type="button" data-act="restore">Restore</button>`);
-      return `<li class="nt-i${rm || (qe && qe.method === "DELETE") ? " nt-rm" : ""}${qe ? " nt-q" : ""}" data-id="${n.id}"><div class="nt-m"><b>${H(name(n.author))}</b>
-          <time datetime="${H(new Date(n.created_at * 1000).toISOString())}" title="${H(full(n.created_at))}">${H(when(n.created_at))}</time>${chips.join("")}</div>
-        <div class="nt-t">${H(n.text)}</div>${acts.length ? `<div class="nt-a">${acts.join("")}</div>` : ""}</li>`;
+      const p = parseTags(n.text), who = `<span><b>${H(name(n.author))}</b> <time datetime="${H(new Date(n.created_at * 1000).toISOString())}" title="${H(full(n.created_at))}">${H(when(n.created_at))}</time></span>`;
+      return `<li class="nt-i${rm || n.pending === "delete" ? " nt-rm" : ""}${n.queued || n.pending ? " nt-q" : ""}"${n.id != null ? ` data-id="${n.id}"` : ""}><div class="nt-m">${all ? chips.join("") + who : who + chips.join("")}</div>
+        <div class="nt-t">${p.tags.map(t => `<span class="nt-qt ${TAG_CLS[t] || ""}">${t}</span>`).join("")}${H(p.text)}</div>${acts.length ? `<div class="nt-a">${acts.join("")}</div>` : ""}</li>`;
     }
-    function draw() {
-      const live = S.list.filter(n => !n.removed), canWrite = CS.can("scout"), qd = queued(), qe = queuedEdits();
-      // offline: say so, and say how old the list is, instead of "none yet" over a list that may be missing notes (CLIENT-12)
-      const ri = CS.sync && CS.sync.readInfo ? CS.sync.readInfo(q()) : null, saved = !S.err && ri && ri.saved;
-      const head = S.err ? (qd.length ? `${qd.length} waiting to send · not connected` : "not connected")
-        : [live.length || (qd.length ? "" : "none yet"), qd.length ? `${qd.length} waiting to send` : ""].filter(Boolean).join(" · ");
-      const keepFocus = document.activeElement && el.contains(document.activeElement) ? document.activeElement.id : null;
-      const about = match && teams.length ? `<label class="nt-row"><span class="muted small">About</span><select id="ntAbout"><option value="">the whole match</option>${teams.map(t => `<option value="${H(t)}"${S.about === t ? " selected" : ""}>${H(num(t))}</option>`).join("")}</select></label>` : "";
-      el.innerHTML = `<div class="mv-sh"><h2 id="${hid}">Notes</h2><span class="muted small">${H(String(head))}</span>${CS.help(help, "About notes")}
-          ${CS.can("strategist") ? `<label class="nt-tools"><input type="checkbox" id="ntRm"${S.showRemoved ? " checked" : ""}> show hidden and deleted</label>` : ""}</div>
-        ${!canWrite ? `<div class="nt-ro">Read-only: scouts, strategists and admins can write notes.</div>`
-          : locked() ? `<div class="nt-ro">Read-only right now: an admin turned on lockdown.</div>`
-          : `<form class="nt-form" id="ntNew"><label class="vh" for="ntText">New note</label>
-            <textarea class="nt-ta" id="ntText" maxlength="${NOTE_MAX}" placeholder="${team ? "What did you see this team do? Drive, intake, defense, breakdowns…" : "What happened in this match that the numbers don't show?"}">${H(S.draft)}</textarea>
-            <div class="nt-row">${about}<span class="${cntCls(S.draft.length)} nt-grow" id="ntCnt" aria-live="polite">${counter(S.draft.length)}</span>
-            <button type="submit" class="primary"${S.draft.trim() ? "" : " disabled"}>Add note</button></div></form>`}
-        <div class="nt-msg" role="status" aria-live="polite"></div>
-        ${S.err ? `<div class="nt-ro">${H(S.err)}</div>` : ""}${saved ? `<div class="nt-ro">Saved copy from ${H(when(ri.at / 1000))}: notes written since then show once the server can be reached.</div>` : ""}
-        ${qd.length || (!S.err && S.list.length) ? `<ul class="nt-list">${qd.map(qItem).join("")}${S.err ? "" : S.list.map(n => item(n, qe.get(n.id))).join("")}</ul>` : S.err ? "" : `<div class="muted small">No notes${saved ? " in the saved copy" : " yet"}.</div>`}`;
-      wire();
-      if (keepFocus) { const f = document.getElementById(keepFocus); if (f) f.focus(); }
-    }
-    function wire() {
-      const f = el.querySelector("#ntNew");
-      if (f) {
-        const ta = f.querySelector("textarea"), cnt = f.querySelector("#ntCnt"), b = f.querySelector("button[type=submit]");
-        ta.oninput = () => { S.draft = ta.value; cnt.textContent = counter(ta.value.length); cnt.className = cntCls(ta.value.length) + " nt-grow"; b.disabled = !ta.value.trim() || ta.value.length > NOTE_MAX; };
-        const ab = f.querySelector("#ntAbout"); if (ab) ab.onchange = () => { S.about = ab.value; };
-        f.onsubmit = async e => {
-          e.preventDefault(); if (S.busy || !ta.value.trim()) return;
-          S.busy = true; b.disabled = true;
-          const body = { text: ta.value };
-          if (team) body.team = team; else { body.match = match; if (S.about) body.team = S.about; }
-          try { const r = await CS.app("POST", `events/${encodeURIComponent(ev)}/notes`, body, QUIET); S.draft = "";
-            if (r && r.queued) { draw(); msg("ok", QMSG()); } else { await load(); msg("ok", "Note added."); } }
-          catch (x) { msg("err", errMsg(x)); b.disabled = false; }
-          finally { S.busy = false; }
-        };
-      }
-      const rm = el.querySelector("#ntRm"); if (rm) rm.onchange = () => { S.showRemoved = rm.checked; load(); };
-      el.querySelectorAll(".nt-i [data-act]").forEach(b => b.onclick = () => {
+    function drawList() {
+      const s = slot(ev), l = listed(), wait = l.filter(n => n.queued || n.pending).length, have = !!s.list || l.length;
+      const err = s.err && !s.list ? (s.err.status === 404 ? "Notes aren't available on this server." : !s.err.status || (s.err.data && s.err.data.offline) || s.err.status >= 502
+        ? "Not connected: everyone's notes show here once the server can be reached." : errMsg(s.err)) : "";
+      $(".nt-n").textContent = err ? "not connected" : !have ? "" : [l.length ? `${l.length}${S.q ? " found" : ""}` : S.q ? "none found" : "none yet", wait ? `${wait} waiting to send` : ""].filter(Boolean).join(" · ");
+      if (S.editing != null && $(`#nted${S.editing}`)) return;        // someone is editing one of them: the list waits
+      $(".nt-body").innerHTML = `${err ? `<div class="nt-ro">${H(err)}</div>` : ""}${s.saved && !err ? `<div class="nt-ro">Saved copy from ${H(when(s.saved))}: notes written since then show once the server can be reached.</div>` : ""}
+        ${l.length ? `<ul class="nt-list">${l.slice(0, S.n).map(item).join("")}</ul>${l.length > S.n ? `<button type="button" data-more>Show ${Math.min(60, l.length - S.n)} more</button>` : ""}`
+          : err ? "" : !have ? `<div class="muted small">Loading…</div>` : `<div class="muted small nt-none">${S.q ? "No note matches that." : s.saved ? "No notes in the saved copy." : all ? "No notes yet. The first one shows here for the whole team." : "No notes yet."}</div>`}`;
+      const more = $("[data-more]"); if (more) more.onclick = () => { S.n += 60; drawList(); };
+      el.querySelectorAll(".nt-i [data-act]").forEach(b => b.onclick = async () => {
         const id = +b.closest(".nt-i").dataset.id, a = b.dataset.act;
-        if (a === "edit") { S.editing = id; draw(); const t = el.querySelector(`#nted${id}`); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } return; }
-        if (a === "delete" && !confirm("Delete this note? You can undo it right after.")) return;
+        if (a === "edit") { S.editing = null; drawList(); S.editing = id; const li = $(`.nt-i[data-id="${id}"]`), n = listed().find(x => x.id === id); if (!li || !n) return; li.outerHTML = item(n); wireEdit(id); return; }
         act(a, id);
       });
-      el.querySelectorAll("form[data-edit]").forEach(fe => {
-        const id = +fe.dataset.edit, ta = fe.querySelector("textarea"), cnt = fe.querySelector(".nt-cnt");
-        ta.oninput = () => { cnt.textContent = counter(ta.value.length); cnt.className = cntCls(ta.value.length) + " nt-grow"; };
-        fe.querySelector("[data-cancel]").onclick = () => { S.editing = null; draw(); };
-        fe.onsubmit = async e => {
-          e.preventDefault();
-          try { const r = await CS.app("PATCH", `notes/${id}`, { text: ta.value }, QUIET); S.editing = null;
-            if (r && r.queued) { draw(); msg("ok", "Edit " + QMSG().charAt(0).toLowerCase() + QMSG().slice(1)); } else { await load(); msg("ok", "Saved."); } }
-          catch (x) { msg("err", errMsg(x)); }
-        };
-      });
+    }
+    function wireEdit(id) {
+      const fe = $(`form[data-edit="${id}"]`), t = fe.querySelector("textarea"), stop = () => { S.editing = null; drawList(); };
+      t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+      fe.querySelector("[data-cancel]").onclick = stop;
+      fe.onsubmit = async e => {
+        e.preventDefault();
+        try { const r = await CS.app("PATCH", `notes/${id}`, { text: t.value }, QUIET); S.editing = null; await reload();
+          msg("ok", r && r.queued ? "Edit " + QMSG().charAt(0).toLowerCase() + QMSG().slice(1) : "Saved."); }
+        catch (x) { msg("err", errMsg(x)); }
+      };
+    }
+    async function reload() {
+      const jobs = [CS.notesAll(ev, { fresh: true }).catch(() => { })];
+      if (S.showRemoved) jobs.push(CS.app("GET", `${npath(ev)}?include_removed=true${team ? `&team=${encodeURIComponent(team)}` : match ? `&match=${encodeURIComponent(match)}` : ""}`).then(l => { S.removed = l || []; }, x => { S.removed = null; msg("err", errMsg(x)); }));
+      await Promise.all(jobs); drawList();
     }
     async function act(a, id, okText) {
       try {
-        if (a === "delete" || a === "hide") {
-          const r = await CS.app("DELETE", `notes/${id}`, undefined, QUIET);
-          if (r && r.queued) { draw(); msg("ok", QMSG()); return; }
-          await load(); msg("ok", a === "hide" ? "Note hidden: only strategists and admins can still see it." : "Note deleted.", id);
-        } else if (a === "restore") {
-          const r = await CS.app("POST", `notes/${id}/restore`, undefined, QUIET); if (r && r.queued) { msg("ok", QMSG()); return; }
-          await load(); msg("ok", okText || "Note restored.");
-        }
+        const r = a === "restore" ? await CS.app("POST", `notes/${id}/restore`, undefined, QUIET) : await CS.app("DELETE", `notes/${id}`, undefined, QUIET);
+        if (r && r.queued) { tell(ev); drawList(); return msg("ok", QMSG()); }
+        await reload();
+        if (a === "restore") msg("ok", okText || "Note restored."); else msg("ok", a === "hide" ? "Note hidden: only strategists and admins can still see it." : "Note deleted.", id);
       } catch (x) { msg("err", errMsg(x)); }
     }
-    draw(); load();
+    const rmb = $("#ntRm"); if (rmb) rmb.onchange = () => { S.showRemoved = rmb.checked; reload(); };
+    const sq = $("#ntQ"); if (sq) sq.oninput = () => { S.q = sq.value.trim(); S.n = 60; drawList(); };
+    const out = () => listed().filter(n => !n.removed && n.pending !== "delete");
+    const cp = $("#ntCopy"); if (cp) cp.onclick = () => {
+      const l = out(), c = CS.compInfo && CS.compInfo(ev), where = (c && c.name) || (S.F && S.F.name) || ev;
+      const text = [`Notes · ${where}${S.q ? ` · "${S.q}"` : ""} · ${l.length} · ${CS.fmtWhen(Date.now() / 1000, { day: true })}`, "",
+        ...l.map(n => `${[num(n.team), n.match && short(n.match)].filter(Boolean).join(" ") || "General"}: ${n.text.replace(/\s*\n\s*/g, " ")} (${name(n.author)}, ${CS.fmtWhen(n.created_at, { day: true })})`)].join("\n");
+      if (CS.copy) CS.copy(text, cp);
+    };
+    const cs = $("#ntCsv"); if (cs) cs.onclick = () => CS.csv(`${ev}-notes`, [["Team", "Name", "Match", "Tags", "Note", "By", "When"],
+      ...out().map(n => { const p = parseTags(n.text); return [n.team ? +num(n.team) || num(n.team) : "", nick(n.team), n.match ? short(n.match) : "", p.tags.join(", "), p.text, name(n.author), new Date(n.created_at * 1000).toLocaleString("sv-SE")]; })]);
+    const onNotes = e => { if (!el.isConnected) document.removeEventListener("cs:notes", onNotes); else if (e.detail.ev === ev) drawList(); };
+    document.addEventListener("cs:notes", onNotes);
+    drawList(); CS.notesAll(ev).then(drawList, drawList);
   }
+
+  // ---- the Notes page: #/<ev>/notes, or #/<ev>/notes/<team or word> with the search filled in
+  CS.route("notes", async (ev, q) => {
+    style();
+    const c = CS.compInfo && CS.compInfo(ev);
+    crumbs([[(c && c.name) || ev, `#/${ev}`], ["Notes"]]); $updated.textContent = "";
+    if (!on()) { $app.innerHTML = `<div class="empty">Sign in to read and write notes.</div>`; return; }
+    $app.innerHTML = `<div class="nt-page"><section id="ntAll"></section></div>`;
+    mount(document.getElementById("ntAll"), ev, { all: true, q: q ? num(decodeURIComponent(q)) : "" });
+  });
 
   // ================================================================ identity fixes (match page)
   /** CS.idFix.mount(el, ev, match, tracks, teams)  tracks: [{idx, alliance, team, label, color, tc}] as drawn on the page;

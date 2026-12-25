@@ -1,0 +1,130 @@
+"""web/brief.js: the match / team brief says the same things from old and new dashboard JSON, puts an order only where the
+data gives one, and in replay never reads (or shows) what came later. Runs the file in node with the app's helpers stubbed."""
+import copy, json, shutil, subprocess
+from pathlib import Path
+
+import pytest
+
+BRIEF = Path(__file__).resolve().parents[1] / "web" / "brief.js"
+NODE = shutil.which("node")
+pytestmark = pytest.mark.skipif(not NODE, reason="needs node")
+
+EV, T0 = "2026xx", 1_792_944_000
+RED, BLUE = ["frc1", "frc2", "frc3"], ["frc4", "frc5", "frc6"]
+STUB = r"""
+const fs = require('fs'), vm = require('vm'), IN = JSON.parse(fs.readFileSync(0, 'utf8')), asked = [];
+globalThis.document = { addEventListener() {}, getElementById: () => ({}), createElement: () => ({ setAttribute() {}, querySelectorAll: () => [], style: {} }) };
+globalThis.CS = { route() {}, help: () => '', icon: () => '', isStream: r => !!(r && r.stream), notesAll: async () => IN.notes, picks: async () => ({ stars: new Set(IN.stars || []), dnp: new Set(IN.dnp || []), reasons: { frc4: 'SECRET' }, order: [] }) };
+globalThis.cleanup = []; globalThis.esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'); globalThis.num = k => k.replace('frc', '');
+globalThis.pct = v => Math.round(v * 100) + '%'; globalThis.fx = v => v == null ? '–' : (+v).toFixed(1); globalThis.fmtDay = t => 'day ' + t; globalThis.tipA = () => ''; globalThis.covPill = c => c ? c.n + '/' + c.of : '';
+globalThis.shortKey = k => String(k).split('_').pop().replace('qm', 'Q').toUpperCase();
+globalThis.api = async p => { asked.push(p); if (!(p in IN.files)) throw new Error(p + ': 404'); return JSON.parse(JSON.stringify(IN.files[p])); };
+globalThis.scoutData = ev => api(ev + '/scout.json').catch(() => null); globalThis.getTeam = (ev, t) => api(`${ev}/t/${t}.json`);
+vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8'));
+(async () => { let out; try { out = await vm.runInThisContext('(async IN => { ' + IN.js + ' })')(IN); } catch (e) { out = { error: String(e.stack) }; }
+  process.stdout.write(JSON.stringify({ out, asked })); process.exit(0); })();
+"""
+
+
+def run(js, files, **kw):
+    r = subprocess.run([NODE, "-e", STUB, str(BRIEF)], input=json.dumps({"js": js, "files": files, "notes": kw.pop("notes", None) or {"list": [], "byTeam": {}, "byMatch": {}}, **kw}),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    x = json.loads(r.stdout)
+    assert not (isinstance(x["out"], dict) and x["out"].get("error")), x["out"]
+    return x
+
+
+def plan(**q):
+    """our Q9 (we are 1, red, station 1) as the dashboard JSON had it before the watch / periods / strength fields"""
+    return {"key": f"{EV}_qm9", "short": "Q9", "label": "Qual 9", "time": T0 + 1200, "alliance": "red", "partners": RED[1:], "opponents": BLUE, "teams": {"red": RED, "blue": BLUE},
+            "prediction": {"win_prob": .31, "score": {"red": {"mean": 134, "lo": 64, "hi": 220}, "blue": {"mean": 223, "lo": 150, "hi": 300}}},
+            "plan": {"defend": [{"target": "frc4", "expected_gain_fuel": 12, "where": {"zone_ours": "their end, our left bump", "share": .5}}], "endgame": [], "key_factors": [
+                {"kind": "top_scorer", "team": "frc4", "alliance": "blue", "text": "Blue's 4 carries ~120 of blue's 210 expected FUEL (57%), mostly in shift 2 and shift 4; fires from ..."}]},
+            "queue": {"mode": "win", "lever": None, "win_prob_epa": .42, "auto": {"p_win_auto": .2, "our_expected": 22, "their_expected": 51, "if_won": {"our_active": ["shift2", "shift4"], "win_prob": .5}, "if_lost": {"our_active": ["shift1", "shift3"], "win_prob": .26}},
+                      "defend": {"target": "frc4", "defender": "frc3", "when": ["shift2", "shift4"], "denied_fuel": 12, "basis": "assumption", "coverage": "n=5/8", "where": {"zone_ours": "their end, our left bump", "share": .5, "field": [.3, .9]}},
+                      "defenders": {"text": "Expect defense from 6.", "likely": [{"team": "frc6"}], "teams": [{"team": "frc6", "n_video": 5, "n_defended": 4, "label": "defended in 4 of 5"}]},
+                      "rp": {"shown": ["energized"], "us": {"energized": .8}, "them": {"energized": .97}}, "fouls": {"teams": [], "flag": []}, **q},
+            "as_of": {"ts": T0, "quals_played": 8}}
+
+
+def dash(p=None, asof=None, played=None):
+    rate = lambda i, t: {"team": t, "nickname": f"Team {t}", "rank": i + 1, "record": "1-0-0", "blend": {"total": 100 - 10 * i, "sd": 9, "auto": 20, "teleop": 80 - 10 * i}, "coverage": {"n": 5, "of": 8, "tier": "fact"}}
+    row = {"key": f"{EV}_qm9", "short": "Q9", "label": "Qual 9", "comp_level": "qm", "time": T0 + 1200, "played": bool(played), "alliance": "red", "partners": RED[1:], "opponents": BLUE, "result": played}
+    return {"team": "frc1", "event": {"name": "Test", "asof": asof, "now": asof or T0, "quals_played": 8}, "plans": [p] if p else [], "schedule": [row], "ratings": [rate(i, t) for i, t in enumerate(RED + BLUE)]}
+
+
+SCHED = {"team": "frc1", "matches": [
+    {"key": f"{EV}_qm9", "short": "Q9", "comp_level": "qm", "time": T0 + 1200, "played": True, "red": RED, "blue": BLUE, "result": {"red": 999, "blue": 1, "winner": "red"}},
+    {"key": f"{EV}_qm10", "short": "Q10", "comp_level": "qm", "time": T0 + 1800, "played": True, "red": BLUE, "blue": RED[1:] + ["frc7"], "result": {"red": 888, "blue": 1, "winner": "red"}},
+    {"key": f"{EV}_sf1m1", "short": "SF1", "comp_level": "sf", "time": T0 + 9000, "played": True, "red": BLUE, "blue": ["frc7", "frc8", "frc9"], "result": {"red": 777, "blue": 1, "winner": "red"}}]}
+TEXT = "const b = await CS.matchBrief('%s', '%s_qm9', { asof: IN.asof }); return { b, text: CS.matchBriefText(b), html: CS.matchBriefEl(b, { size: 'full' }).innerHTML };" % (EV, EV)
+
+
+def test_message_says_the_plan_in_order_and_keeps_the_honesty_words():
+    x = run(TEXT, {f"{EV}/dashboard.json": dash(plan())})["out"]
+    t = x["text"]
+    assert len(t) < 1000 and t.startswith("Q9, ") and "We are RED, station 1." in t.split("\n")[0]
+    want = ["Win 30% (EPA says 40%). Score 134 (64 to 220) vs 223 (150 to 300)", "WATCH: 4: about 120 of their 210 FUEL (57%), mostly shifts 2+4, from their end, our left bump.",
+            "AUTO: We likely lose it: 20% to win, 22 FUEL to 51. Our hub is then on in shifts 1+3 (2+4 if we win auto).", "DEFEND: 3 defends 4 in shifts 2+4", "[assumption]", "THEIR DEFENSE: Expect defense from 6.", "RP: ENERGIZED: us 80%, them >95%."]
+    assert [t.index(w) for w in want] == sorted(t.index(w) for w in want)
+    assert [r["side"] for r in x["b"]["robots"]] == ["them"] * 3 + ["us"] * 3 and "simulation" in x["html"]
+
+
+@pytest.mark.parametrize("q,start", [({"strength": "option"}, "Consider 3 on 4"), ({"strength": "skip"}, "No defender: keep all three robots scoring"), ({"goal_note": "x"}, "No defender"), ({"denied_fuel": 4}, "No defender"), ({"denied_fuel": 6}, "Consider"), ({"strength": "order", "denied_fuel": 6}, "3 defends 4")])
+def test_defend_is_an_order_only_when_it_is_worth_one(q, start):
+    p = plan()
+    p["queue"]["defend"].update(q)
+    b = run(TEXT, {f"{EV}/dashboard.json": dash(p)})["out"]["b"]
+    assert next(x for x in b["lines"] if x["k"] == "defend")["text"].startswith(start)
+
+
+def test_new_plan_fields_win_over_the_old_sentence():
+    p = plan()
+    p.update(start_est=p["time"] + 900, watch=[{"team": "frc5", "fuel": 90, "share": .6, "periods": ["s1", "endgame"], "where": "midfield"}],
+             robots={"frc5": {"stops": "Stopped in 2 of 5 tracked matches: Q2 19 s, Q6 15 s while shooting"}, "frc6": {"stops": "Stopped in 1 of 5 tracked matches: Q6 15 s while shooting"},
+                     "frc2": {"start": {"text": "left side", "n": 3, "of": 4}}})
+    x = run(TEXT, {f"{EV}/dashboard.json": dash(p)})["out"]
+    assert "running 15 min late" in x["text"] and "WATCH: 5: about 90 of their 150 FUEL (60%), mostly shift 1 and endgame, from midfield." in x["text"] and "STARTS: 2 left side (3 of 4)" in x["text"]
+    tags = {r["number"]: [t["t"] for t in r["tags"]] for r in x["b"]["robots"]}
+    assert "Stopped in 2 of 5" in tags["5"] and not any("Stopped" in t for t in tags["6"])          # parked to shoot is no warning
+
+
+def test_replay_reads_only_its_snapshot_and_hides_what_came_later():
+    note = lambda t, at: {"team": "frc4", "text": t, "author": {"display_name": "Sam"}, "created_at": at}
+    notes = {"list": [], "byMatch": {}, "byTeam": {"frc4": [note("LATER", T0 + 60), note("before <b>", T0 - 60)]}}
+    files = {f"{EV}/dash/{T0}.json": dash(plan(), asof=T0), f"{EV}/dashboard.json": dash(played={"red": 999, "blue": 1, "won": True}), f"{EV}/schedule.json": SCHED, f"{EV}/mp/{EV}_qm9.json": {"as_of": T0 + 1200}}
+    x = run(TEXT, files, asof=str(T0), notes=notes, dnp=["frc4"])
+    o = x["out"]
+    assert sorted(x["asked"]) == [f"{EV}/dash/{T0}.json", f"{EV}/scout/{T0}.json"]
+    assert o["b"]["phase"] == "before" and not any(w in o["html"] + o["text"] for w in ("999", "LATER", "SECRET")) and "NOTE 4: before <b>" in o["text"]
+    assert "before &#60;b&#62;" in o["html"] and "<b>”" not in o["html"]                              # what a scout typed is never markup
+    both = run("const r = []; for (const k of ['qm10', 'sf1m1']) r.push(CS.matchBriefText(await CS.matchBrief('%s', '%s_' + k, { asof: IN.asof }))); r.push(CS.teamBriefText(await CS.teamBrief('%s', 'frc4', { asof: IN.asof }))); return r;" % (EV, EV, EV), files, asof=T0)
+    assert not any(n in t for t in both["out"] for n in ("888", "777", "999")) and "wasn't on the schedule yet" in both["out"][1] and "Next: Q9" in both["out"][2]
+    assert not any("/t/" in p or "/spec/" in p or p.endswith("dashboard.json") for p in both["asked"])
+
+
+def test_after_the_match_it_compares_with_the_plan_from_before():
+    p = plan(mode="goal", lever={"bonus": "energized", "p": .6, "expected": 126, "needed": 100, "lo": 57, "hi": 210})
+    files = {f"{EV}/dashboard.json": dash(played={"red": 240, "blue": 120, "won": True, "tie": False, "rp": 3, "bonus": {"energized": False}}), f"{EV}/dash/index.json": [{"ts": T0 - 1800}, {"ts": T0}, {"ts": T0 + 3600}], f"{EV}/dash/{T0}.json": dash(p, asof=T0)}
+    x = run(TEXT, files)["out"]
+    assert x["b"]["phase"] == "after" and "Won 240 to 120." in x["text"] and x["b"]["lessons"][0] == "The plan gave us 30% and we won."
+    assert "They scored 120; the plan said 223 (150 to 300), below the range." in x["b"]["lessons"] and "ENERGIZED RP: missed it (the plan said 60%)." in x["b"]["lessons"] and "WATCH" not in x["text"]
+    d = copy.deepcopy(files)
+    d[f"{EV}/dashboard.json"]["last_match"] = {"key": f"{EV}_qm9", "lines": ["The server's own words."]}
+    assert run(TEXT, d)["out"]["b"]["lessons"] == ["The server's own words."]
+
+
+def test_message_keeps_our_marks_and_notes_on_partners_to_ourselves():
+    n = {"team": "frc2", "text": "arm is weak", "author": {"display_name": "Sam"}, "created_at": T0 - 5}
+    x = run(TEXT, {f"{EV}/dashboard.json": dash(plan())}, notes={"list": [n], "byMatch": {}, "byTeam": {"frc2": [n]}}, dnp=["frc2"])["out"]
+    assert "arm is weak" in x["html"] and "Do not pick" in x["html"] and "arm is weak" not in x["text"] and "not pick" not in x["text"].lower()
+
+
+def test_team_brief_ranks_only_on_enough_video():
+    m = lambda v, n=6: {"v": v, "raw": v, "n": n, "tier": "fact" if n >= 3 else "grey"}
+    teams = [{"team": f"frc{i}", "nickname": "", "coverage": {"n": 6, "of": 8, "tier": "fact"}, "rating": {"blend": 90 - i, "sd": 8, "auto": 30 - i, "teleop": 60 - i}, "video": {"fire": m(10 - i, 2 if i == 1 else 6), "acc": m(.1 * i), "stops": [{"m": "Q2", "s": 19, "shots": 0}, {"m": "Q5", "s": 140, "shots": 70}] if i == 1 else [], "stops_of": 6, "def_matches": 0}, "climb": {"rate": 0, "n": 8}} for i in range(1, 10)]
+    files = {f"{EV}/dashboard.json": dash(), f"{EV}/scout.json": {"teams": teams, "event_stats": {"climb_matters": False}}, f"{EV}/schedule.json": SCHED}
+    t = run("return CS.teamBriefText(await CS.teamBrief('%s', 'frc1'));" % EV, files)["out"]
+    assert "Strong: Auto (1st of 9) and teleop (1st of 9)" in t and "Weak: Accuracy (9th of 9)" in t and "ire rate" not in t
+    assert "Stops: Stopped in 2 of 6 tracked matches: Q2 19 s, Q5 140 s while shooting" in t and "Climb" not in t and "Never seen defending in 6 tracked matches" in t

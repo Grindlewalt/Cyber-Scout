@@ -6,7 +6,9 @@
  *               name.js?v=<hash> / name.css?v=<hash> (+ field.jpg): precached at install from the links in index.html,
  *               cache-first (immutable under their URL). Unversioned shell files (dev) are network-first; fonts/ cache-first.
  *   site JSON   api/...: stale-while-revalidate with a short network grace: the network answer is used if it arrives
- *               within 1.5 s, else the cached copy is shown at once and the cache is updated in the background.
+ *               within 1.5 s, else the cached copy is shown at once and the cache is updated in the background. With no
+ *               cached copy it waits 15 s at most, then says "not saved on this device" (503); when the whole competition is
+ *               saved here, a file that isn't in it doesn't exist on the server either (404, "not built yet").
  *               Saved events (cs-ev-<ev>, written by sync.js from /app/v1/sync/bundle) are read the same way.
  *   media       media/*.jpg|png|webp: a small LRU of posters. Videos (and every Range request) pass straight through.
  *   app/v1, client/v1   never touched: auth / session answers are never cached; writes go through the page's outbox.
@@ -15,7 +17,7 @@
 const V = new URL(self.location.href).searchParams.get("v") || "dev";
 const SCOPE = self.registration.scope;
 const SHELL = "cs-shell-" + V, DATA = "cs-data", POSTERS = "cs-posters", EVP = "cs-ev-";
-const GRACE = 1500, NAV_WAIT = 4000, DATA_MAX = 500, POSTER_MAX = 40;
+const GRACE = 1500, NAV_WAIT = 4000, GIVE_UP = 15000, DATA_MAX = 500, POSTER_MAX = 40;
 const KNOWN = c => c === SHELL || c === DATA || c === POSTERS || c.startsWith(EVP);
 
 // ------------------------------------------------------------------ install / activate
@@ -26,12 +28,14 @@ self.addEventListener("install", e => {
     if (!r.ok) throw new Error("index.html: " + r.status);
     const html = await r.clone().text();
     const urls = new Set([new URL("field.jpg", SCOPE).href]);
+    const lazy = new Set([...html.matchAll(/<link[^>]*data-lazy[^>]*href="([^"]+)"/g)].map(m => new URL(m[1], SCOPE).href));
     for (const m of html.matchAll(/\s(?:src|href)="([A-Za-z0-9_.-]+\.(?:js|css)(?:\?v=[A-Za-z0-9]+)?)"/g)) urls.add(new URL(m[1], SCOPE).href);
     await c.put(SCOPE, r);
     // versioned files never change under their URL: reuse an older shell cache's copy when it has one
     await Promise.all([...urls].map(async u => {
       const have = /\?v=/.test(u) && await caches.match(u);
-      const res = have || await fetch(u, { cache: "no-cache", credentials: "same-origin" });
+      if (!have && lazy.has(u)) return;                              // admin-side scripts: kept once a page has used them
+      const res = have || await fetch(u, { cache: /\?v=/.test(u) ? "default" : "no-cache", credentials: "same-origin" });      // the page just loaded most of them
       if (res.ok && typeOk(u, res)) await c.put(u, res);
     }));
     await self.skipWaiting();
@@ -152,6 +156,20 @@ async function notify(ok) {
 }
 const offline = () => new Response(JSON.stringify({ offline: true, detail: "not saved on this device" }),
   { status: 503, headers: { "content-type": "application/json", "x-cs-src": "none", "cache-control": "no-store" } });
+/** nothing on this device for this file: 404 when the competition's full copy is here and doesn't have it, else 503.
+ *  sync.js keeps the record of saved competitions in kv "saved"; tier "core" (or anything but "all") means only a part is kept.
+ *  The ball tracks (*.fuel.json) are never part of a browser copy. */
+async function absent(req, evName) {
+  try {
+    if (!evName || /\.fuel\.json$/.test(new URL(req.url).pathname)) return offline();
+    const db = await idb();
+    const all = await new Promise((res, rej) => { const q = db.transaction("kv").objectStore("kv").get("saved"); q.onsuccess = () => res(q.result && q.result.v); q.onerror = () => rej(q.error); });
+    db.close();
+    const s = all && all[evName.slice(EVP.length)];
+    if (s && (s.tier || "all") === "all") return new Response(JSON.stringify({ detail: "not built" }), { status: 404, headers: { "content-type": "application/json", "x-cs-src": "offline", "cache-control": "no-store" } });
+  } catch (x) { }
+  return offline();
+}
 async function data(e, req) {
   const evName = await evCacheName(req.url);
   const cached = await best(req, evName);
@@ -161,7 +179,10 @@ async function data(e, req) {
     else notify(true);
     return r;
   }, err => { notify(false); throw err; });
-  if (!cached) return net.catch(() => offline());
+  if (!cached) {
+    e.waitUntil(net.then(() => { }, () => { }));                                    // a late answer is still kept for the next try
+    return (await Promise.race([net.catch(() => null), timeout(GIVE_UP)])) || absent(req, evName);
+  }
   e.waitUntil(net.then(() => { }, () => { }));                                      // keep revalidating after we answer
   if (self.navigator && self.navigator.onLine === false) return mark(cached, "offline");
   try {
@@ -186,11 +207,16 @@ async function poster(req) {
 // ------------------------------------------------------------------ messages from the page
 self.addEventListener("message", e => {
   const m = e.data || {};
-  if (m.type === "warm" && Array.isArray(m.urls)) {           // fonts / images the page loaded before this worker controlled it
+  if (m.type === "warm" && Array.isArray(m.urls)) {           // what the page loaded before this worker controlled it: fonts, images, its data
     e.waitUntil((async () => {
       const c = await caches.open(SHELL);
-      for (const u of m.urls.slice(0, 40)) {
-        if (typeof u !== "string" || !u.startsWith(SCOPE) || !/^(fonts\/[\w.-]+\.woff2?|field\.jpg)$/.test(u.slice(SCOPE.length))) continue;
+      for (const u of m.urls.slice(0, 60)) {
+        const path = typeof u === "string" && u.startsWith(SCOPE) ? u.slice(SCOPE.length) : "";
+        if (/^api\/(?:[\w-]+\/)*[\w.-]+\.json$/.test(path)) {       // (the first page someone opens must open again offline)
+          try { const ev = await evCacheName(u); if (!(await best(u, ev))) { const r = await fetch(u, { cache: "no-cache", credentials: "same-origin" }); if (r.ok) await store(u, r, ev); } } catch (x) { }
+          continue;
+        }
+        if (!/^(fonts\/[\w.-]+\.woff2?|field\.jpg)$/.test(path)) continue;
         if (await c.match(u)) continue;
         try { const r = await fetch(u, { credentials: "same-origin" }); if (r.ok) await c.put(u, r); } catch (x) { }
       }

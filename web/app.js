@@ -4,7 +4,52 @@
 window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };
 CS.route = (name, fn) => { CS.routes[name] = fn; };            // #/<ev>/<name>/...  -> fn(ev, ...rest)
 CS.globalRoute = (name, fn) => { CS.globalRoutes[name] = fn; }; // #/<name>/...      -> fn(...rest)
-CS.nav = item => { CS.navItems.push(item); };                   // {label, href: ev => "#/..", order, roles?}
+// The navigation in one place: name, order, section, icon and phone tab of every page. A page's own file calls
+// CS.nav({key, href(ev, ts), roles | minRole, badge(ev), show(ev), replay, global}); a key listed here takes its name and
+// place from here, so a page is called the same everywhere and two files that name one key don't list it twice.
+const NAV_ITEMS = {
+  dash: { label: "Dashboard", order: 10, group: "day", icon: "dash", tab: true },
+  schedule: { label: "Schedule", order: 20, group: "day", icon: "schedule", tab: true },
+  teams: { label: "Teams", order: 30, group: "day", icon: "teams", tab: true },
+  rankings: { label: "Rankings", order: 40, group: "day", icon: "rankings", tab: false },
+  defense: { label: "Defense", order: 50, group: "day", icon: "defense" },
+  notes: { label: "Notes", order: 60, group: "day", icon: "notes" },
+  picklist: { label: "Picklist", order: 70, group: "picks", icon: "picklist", tab: true },
+  compare: { label: "Compare", order: 80, group: "picks", icon: "compare" },
+  odds: { label: "Odds", order: 90, group: "picks", icon: "odds" },
+  machines: { label: "Machines", order: 100, group: "manage", icon: "machines", global: true },
+  sources: { label: "Video setup", order: 110, group: "manage", icon: "video" },
+  fixes: { label: "Check robots", order: 120, group: "manage", icon: "robot" },
+  admin: { label: "Admin", order: 130, group: "manage", icon: "admin", global: true },
+  activity: { label: "Activity", order: 140, group: "manage", icon: "activity", global: true },
+  settings: { label: "This device", order: 150, group: "manage", icon: "device", global: true },
+};
+CS.nav = item => {
+  const it = Object.assign({}, item, NAV_ITEMS[item.key]), cur = item.key && CS.navItems.find(i => i.key === item.key);
+  if (cur) Object.assign(cur, it); else CS.navItems.push(it);
+};
+// const here = CS.here() at the start of a page; after each await, before writing to $app or crumbs: if (!here()) return;
+// (false once another page was opened: a slow page must not paint over the one you went on to)
+let routeCur = null, pageUpDone; const pageUp = new Promise(r => { pageUpDone = r; });      // pageUp: the first page is on screen
+CS.here = () => { const me = routeCur; return () => routeCur === me; };
+// Pages few people open keep their script out of the first load: index.html lists it as
+// <link rel="cs-lazy" data-lazy="admin" href="admin.js"> (so it gets its ?v= and the Client mirrors it). Opening the page
+// loads it; for people who can use it, it also loads by itself once the first page is up (warmLazy).
+const LAZY = {}, lazyP = {};
+document.querySelectorAll("link[data-lazy]").forEach(l => l.dataset.lazy.split(" ").forEach(k => { LAZY[k] = l.getAttribute("href"); }));
+CS.need = k => {
+  const src = LAZY[k]; if (!src) return Promise.resolve();
+  return lazyP[src] || (lazyP[src] = new Promise((res, rej) => {
+    const s = document.createElement("script"); s.src = src;
+    s.onload = () => res(); s.onerror = () => { delete lazyP[src]; s.remove(); rej(new ReferenceError(src.split("?")[0] + " didn't load")); };
+    document.head.appendChild(s);
+  }));
+};
+/** a stand-in route until the page's script is there; that script then registers the real one over it */
+const lazyRoute = (reg, k, script) => {
+  const stub = async (...a) => { await CS.need(script); if (reg[k] === stub) throw new ReferenceError(LAZY[script] + " has no page for " + k); return reg[k](...a); };
+  reg[k] = stub;
+};
 
 /* ============================================================================================
  * DATA CONTRACT (JSON under api/<ev>/...; cm for xy in t/*.json and m/*.json tracks, metres for shots/intakes in m/*.json)
@@ -55,7 +100,9 @@ const $app = document.getElementById("app");
 const $crumbs = document.getElementById("crumbs");
 const $updated = document.getElementById("updated");
 const LEN = 16.541, WID = 8.069;
-const FIELD = new Image(); FIELD.src = "field.jpg";
+// the field picture (118 KB): fetched the first time a page draws a field, not on every page
+let fieldImg = null;
+Object.defineProperty(window, "FIELD", { get() { if (!fieldImg) { fieldImg = new Image(); fieldImg.src = "field.jpg"; } return fieldImg; } });
 const COLORS = { red: ["#ff5a5f", "#ffa94d", "#ff7ad9"], blue: ["#3e8bff", "#2dd4ee", "#a78bfa"] };
 const PALETTE = ["#ff5a5f", "#3e8bff", "#ffd43b", "#51cf66", "#cc5de8", "#ff922b", "#22b8cf", "#f06595",
                  "#94d82d", "#845ef7", "#fab005", "#20c997"];
@@ -80,11 +127,11 @@ async function api(p) {
     for (const [k, v] of API_MEMO) if (v.t && now - v.t >= API_TTL) API_MEMO.delete(k);
     const me = e = { t: 0 };
     e.text = fetch("api/" + p, { cache: "no-cache" })
-      .then(r => { if (CS.sync) CS.sync.seen(p, r); if (!r.ok) throw new Error(p + ": " + r.status); return r.text(); },
+      .then(r => { if (CS.sync) CS.sync.seen(p, r); if (r.headers.get("x-cs-src")) me.at = r.headers.get("x-cs-at"); if (!r.ok) throw new Error(p + ": " + r.status); return r.text(); },
         err => { if (CS.sync) CS.sync.lost(err); throw err; })
       .then(x => { me.t = Date.now(); return x; }, err => { if (API_MEMO.get(p) === me) API_MEMO.delete(p); throw err; });
     API_MEMO.set(p, e);
-  }
+  } else if (e.at && CS.sync) CS.sync.seen(p, { ok: true, status: 200, headers: new Headers({ "x-cs-src": "stale", "x-cs-at": e.at }) });   // a saved copy says so on the next page too
   return JSON.parse(await e.text);
 }
 // Honesty labels (coverage, n=, "≥" floors, flags, ID %, confidence bars) explain themselves on a tap or click, not only on
@@ -110,9 +157,10 @@ function idPill(c, n) {
 // ---- scouting truth (api/<ev>/scout.json, live/scouting.py build_truth; trust rule live/coverage.py)
 // One canonical value per team metric for every page. Video numbers: verified (v2, team_conf >= 0.6) matches only,
 // n >= 3 -> fact, 1-2 -> grey "n=2 (Q12, Q17)", 0 -> hidden; "≥" when > 20% of the alliance FUEL was not credited.
-const SCOUT = {};
+/** api/<ev>/scout.json with .by (team key -> row), or null when it can't be read. Never kept: api() shares the request between the
+ *  parts of a page, and the next page gets the newest file (a kept copy froze the numbers, and one dropped request hid them). */
 function scoutData(ev) {
-  return SCOUT[ev] || (SCOUT[ev] = api(`${ev}/scout.json`).then(d => { d.by = Object.fromEntries((d.teams || []).map(t => [t.team, t])); return d; }).catch(() => null));
+  return api(`${ev}/scout.json`).then(d => { d.by = Object.fromEntries((d.teams || []).map(t => [t.team, t])); return d; }).catch(() => null);
 }
 const shortKey = k => { const m = String(k || "").split("_").pop().match(/^([a-z]+)(\d+)(?:m(\d+))?$/); return m ? ({ qm: "Q", sf: "SF", f: "F", qf: "QF" }[m[1]] || m[1].toUpperCase()) + m[2] + (m[3] && m[1] !== "qm" ? "-" + m[3] : "") : k; };
 function covPill(c, opts = {}) {
@@ -127,7 +175,7 @@ function svHtml(m, f = "1", unit = "") {
   const tip = `shrunk value ${fm(m.v)}; raw ${fm(m.raw)} over n=${m.n} verified match${m.n === 1 ? "" : "es"}${m.gates ? ` (FUEL from alliance results within 20% of TBA: ${Object.entries(m.gates).map(([k, v]) => `${v} ${k}`).join(", ")})` : ""}${m.lower_bound ? "; ≥ = more than 20% of the alliance FUEL was not credited to any robot, so this is a floor" : ""}${m.over ? "; credited FUEL exceeded the TBA count and was scaled down" : ""}`;
   return `<span class="sc-v ${m.tier || ""}"${tipA(tip[0].toUpperCase() + tip.slice(1) + ".")}>${m.lower_bound ? "≥" : ""}${fm(m.v)}${unit}<small>n=${m.n}</small></span>`;
 }
-const FLAG_TXT = { auto_not_tracked: ["auto not tracked", "warn"], video_higher: ["video higher", "good"], video_lower: ["video lower?", "grey"], lower_bound: ["≥ floor", "grey"], over: ["scaled to TBA", "grey"], no_reconciled: ["no reconciled video", "grey"] };
+const FLAG_TXT = { auto_not_tracked: ["auto not tracked", "warn"], video_higher: ["video higher", "good"], video_lower: ["video lower?", "grey"], lower_bound: ["≥ floor", "grey"], over: ["scaled to TBA", "grey"], no_reconciled: ["video doesn't match the score", "grey"] };
 function flagChips(row, only) {
   return (row && row.flags || []).filter(f => !only || only.includes(f.k)).map(f => `<span class="sc-flag ${(FLAG_TXT[f.k] || [])[1] || ""}"${tipA(f.text || (FLAG_TXT[f.k] || [f.k])[0], true)}>${esc((FLAG_TXT[f.k] || [f.k])[0])}</span>`).join(" ");
 }
@@ -138,11 +186,11 @@ function latestLabel(ev) {
   return c && compStatus(c) === "done" ? "End-of-event data" : "Latest data";
 }
 CS.latestLabel = latestLabel;
-/** banner for pages that show the latest data (everything posted so far, not the replay time the dashboard may be set to) */
-function dataBanner(sd, what = "") {
-  const lv = sd && sd.last_verified ? shortKey(sd.last_verified) : null, vm = sd ? (sd.verified_matches || []) : [];
-  const help = `<span class="hl">These numbers use everything posted so far, not the replay time the Dashboard may be set to.</span>${sd ? `<span class="hl">Robot video: ${vm.length} verified match${vm.length === 1 ? "" : "es"}${lv ? `, last ${lv}` : ""} · ${sd.quals_played} qual${sd.quals_played === 1 ? "" : "s"} played.</span><span class="hl">Which matches: ${esc(vm.map(shortKey).join(", ") || "none yet")}</span>` : ""}`;
-  return `<div class="sc-banner"><b>${latestLabel()}</b>, not replay time${what ? " · " + esc(what) : ""}${sd ? ` · ${vm.length} verified video match${vm.length === 1 ? "" : "es"}${lv ? `, last ${lv}` : ""}` : ""} ${CS.help(help, "About this data")}</div>`;
+/** Pages that show the latest data have nothing to say about it normally: the toolbar's data chip does (CS.dataChip). Only when
+ *  the Dashboard is set to a past moment, a line says that this page isn't. */
+function dataBanner() {
+  const ev = location.hash.replace(/^#\/?/, "").split("/")[0], ts = EVK.test(ev) ? CS.asofGet(ev) : null;
+  return ts ? `<div class="sc-banner"><b>Not the replay time.</b> The Dashboard is set to ${esc(fmtDay(ts))}; this page uses everything posted so far.</div>` : "";
 }
 /** toolbar title: the last crumb is the page title, earlier ones are a back path. The event itself lives in the sidebar. */
 function crumbs(parts) {
@@ -187,6 +235,8 @@ CS.liveTracking = (live, tracked) => !live || !live.tracking ? "" : tracked ? (l
 // ------------------------------------------------------------------ "?" help: explanations stay out of the way until asked for
 // CS.help(html, label) -> a real <button aria-expanded> followed by its popover (inline content only: span/b/br/a, no <p>/<div>,
 // so it is valid inside paragraphs, table headers and summaries). One open at a time; click outside or Escape closes it.
+// Any other button inside .hlp with data-pop and aria-controls opens its popover the same way (the data chip); the popover gets
+// a "cs:pop" event when it opens, to fill in what is only fetched on demand.
 let hlpN = 0;
 CS.help = (html, label = "What this means") => {
   const id = "hlp" + (++hlpN);
@@ -209,16 +259,18 @@ CS.help = (html, label = "What this means") => {
     const r = open.b.getBoundingClientRect(), p = open.p; if (!r.width || !open.b.isConnected) return close();
     const vw = document.documentElement.clientWidth, vh = innerHeight, pw = p.offsetWidth, ph = p.offsetHeight;
     let y = r.bottom + 6; if (y + ph > vh - 8 && r.top - ph - 6 > 8) y = r.top - ph - 6;
-    p.style.left = Math.max(8, Math.min(r.left - 10, vw - pw - 8)) + "px"; p.style.top = Math.max(8, y) + "px";
+    const x = Math.max(8, Math.min(r.left - 10, vw - pw - 8)); y = Math.max(8, y); p.style.left = x + "px"; p.style.top = y + "px";
+    // inside a size container (the toolbar) "fixed" counts from that box, not from the window: move it by the difference
+    const q = p.getBoundingClientRect(), dx = Math.round(x - q.left), dy = Math.round(y - q.top); if (dx || dy) { p.style.left = x + dx + "px"; p.style.top = y + dy + "px"; }
   };
   CS.closeHelp = close;
   document.addEventListener("click", e => {
-    const b = e.target.closest && e.target.closest(".hlp-b");
+    const b = e.target.closest && e.target.closest(".hlp-b, [data-pop]");
     if (b) {
       e.preventDefault(); e.stopPropagation();
       if (open && open.b === b) return close();
       close(); const p = document.getElementById(b.getAttribute("aria-controls")); if (!p) return;
-      p.hidden = false; b.setAttribute("aria-expanded", "true"); open = { b, p }; place(); return;
+      p.hidden = false; b.setAttribute("aria-expanded", "true"); open = { b, p }; place(); p.dispatchEvent(new CustomEvent("cs:pop", { detail: { place } })); return;
     }
     const t = e.target.closest && !e.target.closest(".hlp-p") && e.target.closest("[data-tip]");
     if (t) { e.preventDefault(); e.stopPropagation(); openTip(t); return; }
@@ -231,6 +283,77 @@ CS.help = (html, label = "What this means") => {
   }, true);
   addEventListener("scroll", place, true); addEventListener("resize", place);
 })();
+
+// ------------------------------------------------------------------ the words, in one place
+// CS.terms: every number's name on screen (short: for a column head) and what it means in one or two plain sentences.
+// CS.term(key, {short}) -> <span class="term">name + "?"</span>; it also prints itself inside a template string. #/words lists all.
+CS.terms = {
+  rating: { name: "Our rating", short: "Rating", how: "How many points we expect this team to add to its alliance in a match. It mixes official results here, results from earlier events, and robot video we checked. The ± is how unsure we are: about two times in three the true value is inside it." },
+  epa: { name: "EPA", short: "EPA", how: "Expected points added: how many points a team adds per match, worked out from official scores only and updated after every match. Split into auto, teleop and endgame." },
+  opr: { name: "OPR", short: "OPR", how: "Offensive power rating: splits every alliance score at this event between its three robots. Noisy after only a few matches, and it can't tell apart robots that always play together." },
+  made: { name: "FUEL made per match", short: "Made", how: "FUEL (balls) this robot scored per match, counted from video we checked. A ≥ means some of the alliance's FUEL couldn't be tied to a robot, so the real number is at least this." },
+  accuracy: { name: "Accuracy", short: "Accuracy", how: "Of the shots it took at the hub, how many went in. From video we checked; with few shots it is pulled toward the event's average." },
+  cycle: { name: "Cycle time", short: "Cycle", how: "The usual time from one round of shooting to the next in teleop, in seconds. Lower is faster." },
+  coverage: { name: "Video matches", short: "Video", how: "How many of a team's matches we tracked on video and could tell which robot was which: 6/11 means 6 of the 11 it played. Under 3, treat its video numbers as a hint, not a fact." },
+  stops: { name: "Stops", short: "Stops", how: "Times the robot stood still for 15 seconds or more in the middle of a match while not climbing. It says which matches and how long, not why." },
+  n: { name: "n", short: "n", how: "How many matches a number comes from. Under 3 it is shown in grey: too few to rely on." },
+  sd: { name: "± (how unsure)", short: "±", how: "The likely error. 60 ± 8 means the true value is probably between 52 and 68." },
+  identity: { name: "Robot ID", short: "Robot ID", how: "How sure the video tracker is about which robot is which team, read from the bumper numbers. Above 80% it is right about 97 times in 100; under 50% we don't count the shots for any team." },
+  climb: { name: "Climb rate", short: "Climb", how: "How often the robot climbed the tower at the end, from official results (every match it played, not only the ones on video)." },
+  hopper: { name: "FUEL per volley", short: "Volley", how: "How much FUEL it usually shoots in one go: roughly how much it carries." },
+  defense_played: { name: "Defense played", short: "Def.", how: "Times it stayed close to an opponent in that opponent's scoring area for 2 seconds or more." },
+  defense_kept: { name: "Scoring kept when defended", short: "Kept", how: "How much of its usual scoring a team still managed while defended: 60% means it lost 40%. Marked “measured” only when there are enough episodes to be sure; otherwise it is an assumption." },
+  rp: { name: "Ranking points (RP)", short: "RP", how: "What the official ranking is sorted by: the average ranking points per match. A win gives the most, and there are bonus points on top." },
+  odds: { name: "Odds", short: "Odds", how: "How often something happened when we played the rest of the event thousands of times in a simulation. 70% means 7 times out of 10, not a promise." },
+  hub_active: { name: "Hub active", short: "Active", how: "In teleop each alliance's hub takes turns being switched on. FUEL scored while the hub is off gives no points." },
+  assumption: { name: "Assumption or measured", short: "Assumption", how: "“Measured” means the data from this event is strong enough to say it. “Assumption” is our best guess until it is." },
+};
+CS.term = (key, o = {}) => {
+  const t = CS.terms[key], el = document.createElement("span"); el.className = "term";
+  el.innerHTML = !t ? esc(key) : `${esc(o.short ? t.short : t.name)}${CS.help(`<b>${esc(t.name)}</b><span class="hl">${esc(t.how)}</span><span class="hl"><a href="#/words">What all the words mean</a></span>`, `What “${t.name}” means`)}`;
+  el.toString = () => el.outerHTML;
+  return el;
+};
+CS.globalRoute("words", () => {
+  crumbs([["What the words mean"]]); $updated.textContent = "";
+  $app.innerHTML = `<div class="words"><h1>What the words mean</h1><dl>${Object.values(CS.terms).map(t => `<div><dt>${esc(t.name)}</dt><dd>${esc(t.how)}</dd></div>`).join("")}</dl></div>`;
+});
+
+// CS.dataChip(ev, el): the one label that says how fresh the numbers are and how much of the event is on video:
+// "Live | Latest | Final" (as of when, and why it stopped) + "video 40/69" (matches tracked / played). Tapping it says it in full.
+// Appended to el when given; returned either way. The toolbar has one on every page with data (renderTimebar).
+CS.dataChip = (ev, el, o = {}) => {
+  const id = "hlp" + (++hlpN), w = document.createElement("span"); w.className = "hlp";
+  w.innerHTML = `<button type="button" class="fresh" data-pop aria-expanded="false" aria-controls="${id}" hidden></button><span class="hlp-p" id="${id}" role="note" hidden></span>`;
+  const b = w.firstChild, p = w.lastChild;
+  const fill = e => {
+    const c = CS.compInfo(ev), pr = CS.processing, ms = e.matches || [], down = workerDown(pr), stopped = !!(pr && pr.paused) || !!down;
+    const played = ms.filter(m => m.winner || (m.red && m.red.score >= 0 && m.red.score != null)).length, tracked = ms.filter(m => m.state === "done").length;
+    const over = latestLabel(ev) !== "Latest data", live = isLive(ev, e), word = over ? "Final" : live ? "Live" : "Latest";
+    const vid = played || tracked ? `video ${tracked}/${Math.max(played, tracked)}` : "no matches yet";
+    b.className = `fresh ${live ? "live" : stopped && !over ? "stopped" : ""}`; b.hidden = false;
+    b.innerHTML = `<i aria-hidden="true"></i><b>${word}</b><span>${vid}</span>`;
+    b.setAttribute("aria-label", `${word} data, ${vid}. About this data`); b.title = "About this data";
+    p.innerHTML = `<b>${over ? "End-of-event data" : live ? "Live data" : "Latest data"}</b><span class="hl">${over ? "The competition is over: these are its final numbers." : live ? "New results show up here by themselves." : "Everything posted so far, not a replay time."}${e.updated ? ` Updated ${esc(CS.fmtWhen(e.updated, { day: true }))}.` : ""}</span>
+      ${stopped && !over ? `<span class="hl"><b>Not updating:</b> ${down ? "the server's worker isn't running" : "processing is paused on the server"}, so nothing new is added until that's fixed.</span>` : ""}
+      <span class="hl">${played || tracked ? `Robot video: ${tracked} of ${Math.max(played, tracked)} played matches are tracked. Scores and ranks come from The Blue Alliance for every match.` : "No match has been played yet."}</span><span class="hl" data-ver hidden></span>${o.extra || ""}<span class="hl"><a href="#/words">What the words mean</a></span>`;
+    if (o.onFill) o.onFill(p);
+  };
+  // which matches the video numbers use: only fetched when someone asks
+  p.addEventListener("cs:pop", async x => {
+    const v = p.querySelector("[data-ver]"), sd = v && v.hidden ? await scoutData(ev) : null, vm = sd && sd.verified_matches; if (!vm || !v.isConnected) return;
+    v.hidden = false; v.textContent = vm.length ? `Team video numbers use the ${vm.length} match${vm.length === 1 ? "" : "es"} where we could tell the robots apart: ${vm.map(shortKey).join(", ")}.` : "No match is clear enough on video yet to give team video numbers.";
+    x.detail.place();
+  });
+  // the list of competitions (over or not) and the server's state may arrive later, or change while the page is open
+  const start = e => { fill(e); w.refill = () => { if (p.hidden) fill(e); }; if (!CS.compInfo(ev)) CS.comps().then(w.refill, () => { }); };
+  if (o.event) start(o.event); else api(`${ev}/event.json`).then(start, () => { });
+  if (el) el.append(w);
+  return w;
+};
+/** the competition is on, the server is working and the last build is under half an hour old */
+const isLive = (ev, e) => { const c = CS.compInfo(ev), pr = CS.processing;
+  return !!c && compStatus(c) === "live" && !(pr && pr.paused) && !workerDown(pr) && !!e.updated && Date.now() / 1000 - e.updated < 1800; };
 
 // ------------------------------------------------------------------ tables never scroll sideways
 // Every <table> with a <thead> inside .tablewrap is fitted to its width: columns that do not fit (lowest priority first) fold into a
@@ -361,11 +484,6 @@ async function home() {
   const b = document.getElementById("addcomp"); if (b) b.onclick = () => openComps(null, true);
 }
 
-// The old tab links (#/<ev>/compare, picklist, matches, specs, defense) are redirects (see OLD_LINKS below); an unknown
-// #/<ev>/<word> lands on Teams. eventPage is only the fallback for those.
-async function eventPage(ev, tab, arg) {
-  location.replace(`#/${ev}/teams`);
-}
 function sessionStorageGet(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
 function sessionStorageSet(k, v) { try { sessionStorage.setItem(k, v); } catch (e) { } }
 
@@ -381,57 +499,15 @@ function statusPill(m) {
     return `<span class="pill no_video"${tipA("Not tracked: processing is paused on the server. " + (m.state_note || ""), true)}>not tracked (paused)</span>`;
   return `<span class="pill ${m.state}"${m.state_note ? tipA(m.state_note, true) : ""}>${STATE_LABEL[m.state] || esc(m.state)}</span>`;
 }
-// Matches: every match with its tracking state; "ours only" and a search (team number or match, as on Schedule)
-const MT = { ev: null, ours: null, q: "" };
-function matchesTable(el, d, ev) {
-  if (MT.ev !== ev) Object.assign(MT, { ev, ours: null, q: "" });
-  const tl = (ts, al, us) => ts.map(t => `<a class="team ${al[0]}${t === us ? " us" : ""}" href="#/${ev}/t/${t}">${num(t)}</a>`).join(" ");
-  const short = m => m.short || shortKey(m.key);
-  el.innerHTML = `<div class="mt-bar"><div class="chips" role="group" aria-label="Show"></div>
-      <label class="mt-q"><span class="vh">Find a match or team</span><input class="csin" type="search" id="mtq" placeholder="Team or match (4911, Q12)…" autocomplete="off" spellcheck="false" enterkeyhint="search" value="${esc(MT.q)}"></label></div>
-    <div class="tablewrap"><table><thead><tr><th>Match</th><th data-pri="800">Red</th><th class="num" data-pri="850">Score</th><th data-pri="790">Blue</th><th data-pri="40">Tracking</th><th data-pri="30">ID confidence ${CS.help(`How sure the tracker is about which robot is which team in this match (bumper numbers read off the video). ${ID_CAL}`, "What ID confidence means")}</th></tr></thead><tbody></tbody></table></div>
-    <div class="muted small mt-none" hidden></div>`;
-  const tb = el.querySelector("tbody"), chips = el.querySelector(".chips"), none = el.querySelector(".mt-none");
-  const draw = us => {
-    const q = MT.q.trim().toLowerCase().replace(/^frc/, ""), ours = !!(us && MT.ours);
-    const ms = d.matches.filter(m => (!ours || m.red.teams.includes(us) || m.blue.teams.includes(us))
-      && (!q || short(m).toLowerCase() === q || (m.label || "").toLowerCase().includes(q) || m.red.teams.concat(m.blue.teams).some(t => num(t) === q)));
-    chips.innerHTML = us ? [["0", "All", d.matches.length], ["1", `${num(us)} only`, d.matches.filter(m => m.red.teams.includes(us) || m.blue.teams.includes(us)).length]]
-      .map(([k, t, n]) => `<button type="button" class="chip${(k === "1") === ours ? " on" : ""}" data-ours="${k}" aria-pressed="${(k === "1") === ours}">${esc(t)} <span class="chipn">${n}</span></button>`).join("") : "";
-    tb.innerHTML = ms.map(m => `<tr>
-      <td data-label="${esc(short(m))}">${m.state === "done" || (m.live && CS.mediaUrl(m.live.clip)) ? `<a href="#/${ev}/m/${m.key}" title="${esc(m.label)}"><b>${esc(short(m))}</b></a>` : `<b title="${esc(m.label)}">${esc(short(m))}</b>`}</td>
-      <td>${tl(m.red.teams, "red", us)}</td>
-      <td class="num"><span class="score r ${m.winner === "red" ? "win" : ""}">${m.red.score ?? "–"}</span>
-        <span class="muted">–</span> <span class="score b ${m.winner === "blue" ? "win" : ""}">${m.blue.score ?? "–"}</span>${CS.liveTag(m, "blk")}</td>
-      <td>${tl(m.blue.teams, "blue", us)}</td>
-      <td>${statusPill(m)}</td>
-      <td>${confBar(m.team_conf ?? m.id_conf) || '<span class="muted">–</span>'}</td></tr>`).join("");
-    none.hidden = !!ms.length; none.textContent = ms.length ? "" : `No match matches “${MT.q.trim()}”${ours ? ` among ${num(us)}'s` : ""}.`;
-  };
-  let us = null;
-  draw(null);
-  api(`${ev}/schedule.json`).then(x => {
-    us = x && /^frc\d+$/.test(x.team || "") ? x.team : null;
-    if (MT.ours == null) MT.ours = !!us && d.matches.some(m => m.red.teams.includes(us) || m.blue.teams.includes(us)) && compStatus(CS.compInfo(ev) || {}) === "live";
-    if (us && el.isConnected) draw(us);
-  }).catch(() => { });
-  chips.onclick = e => { const b = e.target.closest("[data-ours]"); if (b) { MT.ours = b.dataset.ours === "1"; draw(us); } };
-  let t = 0;
-  el.querySelector("#mtq").oninput = e => { MT.q = e.target.value; clearTimeout(t); t = setTimeout(() => draw(us), 120); };
-  const re = () => { if (el.isConnected) draw(us); else removeEventListener("cs:processing", re); };
-  addEventListener("cs:processing", re); cleanup.push(() => removeEventListener("cs:processing", re));
-}
-
 // ------------------------------------------------------------------ match page
 // One match page: the viewer in player.js (video / field / overlay, one View menu) with the Teams panel and Robots summary.
 // #/<ev>/a/<key> is the same page (kept for old links and the defense library's ?t=<video s>).
 const matchPage = (ev, key) => analyzePage(ev, key);
 
 // ------------------------------------------------------------------ shell: one navigation that never moves
-// Sidebar (desktop) / bottom tab bar + "More" sheet (phone) built from CS.nav items. Every section is always listed in
-// the same place; the current one is marked (aria-current). Items: {label, key, href(ev, ts), order, group, icon,
-// tab (phone tab bar), replay (href takes the shared as-of time), global, roles|minRole}.
-const NAV_GROUPS = [["day", "Match day"], ["picks", "Picks"], ["scout", "Scouting"], ["manage", "Manage"]];
+// Sidebar (desktop) / bottom tab bar + "More" sheet (phone) built from CS.nav items (NAV_ITEMS at the top of this file). Every
+// section is always listed in the same place; the current one is marked (aria-current).
+const NAV_GROUPS = [["day", "Match day"], ["picks", "Picks"], ["manage", "Manage"]];
 const ICON = {
   dash: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3.5h6v3H9zM8.5 11.5h7M8.5 15.5h5"/>',
   schedule: '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
@@ -468,13 +544,38 @@ const ICON = {
   key: '<circle cx="8" cy="15" r="4"/><path d="M10.9 12.1L19 4M15.5 7.5l2.5 2.5M17.5 5.5l2 2"/>',
   copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>',
   power: '<path d="M12 3.5v8"/><path d="M7.2 6.6a7 7 0 1 0 9.6 0"/>',
+  notes: '<path d="M5 4.5h14v10.2l-4.3 4.8H5z"/><path d="M19 14.7h-4.3v4.8M8.5 9h7M8.5 12.5h4.5"/>',
+  machines: '<rect x="3.5" y="4.5" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="13" width="17" height="6.5" rx="1.5"/><path d="M7 7.75v.1M7 16.25v.1M11 7.75h6M11 16.25h6"/>',
+  odds: '<path d="M18 6L6 18"/><circle cx="7.5" cy="7.5" r="2.6"/><circle cx="16.5" cy="16.5" r="2.6"/>',
+  robot: '<rect x="4.5" y="8" width="15" height="10.5" rx="2.5"/><path d="M12 8V4.5M9.2 12v.8M14.8 12v.8M9.5 15.7h5M2.3 11.5v3.5M21.7 11.5v3.5"/>',
+  device: '<rect x="4" y="5" width="16" height="11" rx="1.8"/><path d="M2.5 19.5h19"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>',
+  share: '<path d="M12 14.5V4M8 7.5L12 3.5l4 4"/><path d="M7 11H5v9h14v-9h-2"/>',
+  print: '<path d="M7 8.5V4h10v4.5M7 16.5H4.5V10A1.5 1.5 0 0 1 6 8.5h12a1.5 1.5 0 0 1 1.5 1.5v6.5H17"/><path d="M7 14h10v6H7z"/>',
+  book: '<path d="M5 4.5h10.5a3 3 0 0 1 3 3v12H8a3 3 0 0 1-3-3z"/><path d="M5 16.5a3 3 0 0 1 3-3h10.5"/>',
 };
 CS.icon = (k, cls) => `<svg${cls ? ` class="${cls}"` : ""} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k] || ICON.more}</svg>`;
 const withTs = (base, ts) => base + (ts ? "/" + ts : "");
-CS.nav({ label: "Dashboard", key: "dash", href: (ev, ts) => withTs(`#/${ev}/dash`, ts), order: 10, group: "day", icon: "dash", tab: true, replay: true });
-CS.nav({ label: "Teams", key: "teams", href: ev => `#/${ev}/teams`, order: 35, group: "day", icon: "teams", tab: true });
-// Matches, Specs, Defense, Compare and Picklist are not nav items any more: Matches became the Schedule, Specs became each
-// team's fields (Teams), and Compare / Picklist / Defense are tabs of Selection (rankings.js). Their old links redirect.
+CS.nav({ key: "dash", href: (ev, ts) => withTs(`#/${ev}/dash`, ts), replay: true });
+CS.nav({ key: "teams", href: ev => `#/${ev}/teams` });
+CS.nav({ key: "notes", href: ev => `#/${ev}/notes`, show: () => !!CS.routes.notes });                 // notes.js
+CS.nav({ key: "machines", href: () => "#/machines", show: () => !!CS.globalRoutes.machines });         // machines.js
+// their scripts load when opened (CS.need); the scripts register the same keys again, with the badge
+CS.nav({ key: "admin", href: () => "#/admin", roles: ["admin"] });
+CS.nav({ key: "activity", href: () => "#/activity", roles: ["admin"] });
+CS.nav({ key: "fixes", href: ev => `#/${ev}/fixes`, minRole: "strategist" });
+CS.nav({ key: "sources", href: ev => `#/${ev}/sources`, roles: ["admin"] });
+if (LAZY.admin) lazyRoute(CS.globalRoutes, "admin", "admin");
+if (LAZY.activity) { lazyRoute(CS.globalRoutes, "activity", "activity"); lazyRoute(CS.globalRoutes, "fixes", "fixes"); lazyRoute(CS.routes, "fixes", "fixes"); }
+if (LAZY.sources) {
+  lazyRoute(CS.routes, "sources", "sources");
+  // the Dashboard's livestream line comes from sources.js: fetched for it only while the competition is on (or for an admin),
+  // and after the page itself is up
+  const stub = CS.liveRecorder = { line: () => "", load: async ev => {
+    const c = CS.compInfo(ev); if (!(CS.platform && CS.user && CS.can("admin")) && !(c && compStatus(c) === "live")) return null;
+    await pageUp; await CS.need("sources"); return CS.liveRecorder === stub ? null : CS.liveRecorder.load(ev);
+  } };
+}
 
 const lsGet2 = (s, k) => { try { return s.getItem(k); } catch (e) { return null; } };
 const lsSet2 = (s, k, v) => { try { v == null ? s.removeItem(k) : s.setItem(k, v); } catch (e) { } };
@@ -540,54 +641,97 @@ function compStatusText(c) {
   return "Dates unknown";
 }
 const compProgress = c => c && c.n_total ? `${c.n_done ?? 0} of ${c.n_total} tracked` : c && compStatus(c) === "upcoming" ? "no schedule yet" : "not built yet";
-/** where switching to ev2 lands: the same page type (Teams -> Teams, Picklist -> Picklist); a team or match page falls back to
- * the competition's team list / dashboard; pages outside a competition -> its dashboard */
+/** where switching to ev2 lands: the same page type (Teams -> Teams, Picklist -> Picklist); a team page falls back to the
+ * competition's team list, a match page to its dashboard; pages outside a competition -> its dashboard */
 function compHref(ev2) {
-  const p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
-  if (!p.length || CS.globalRoutes[p[0]] || !EVK.test(p[0])) return `#/${ev2}`;
-  const s = p[1];
-  if (s === "t" || s === "teams") return `#/${ev2}/teams`;
-  if (s === "selection") return `#/${ev2}/selection` + (p[2] && SEL_TABS.has(p[2]) ? "/" + p[2] : "");
-  if (!s || s === "dash" || s === "m" || s === "a") return `#/${ev2}`;
-  const it = CS.navItems.find(i => !i.global && i.key === s);
+  const p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean), s = p[1];
+  if (!p.length || CS.globalRoutes[p[0]] || !EVK.test(p[0]) || !s || ["dash", "m", "a", "match", "brief"].includes(s)) return `#/${ev2}`;
+  const k = activeKey(p), it = CS.navItems.find(i => !i.global && i.key === (k === "odds" && CS.hasOdds && !CS.hasOdds(ev2) ? "picklist" : k));
   return it ? it.href(ev2, null) : `#/${ev2}`;
 }
 CS.compHref = compHref;
-/** which nav key a hash belongs to (team page -> Teams, match/analyze -> Schedule, Compare / Picklist / Defense -> Selection) */
+/** which nav key a hash belongs to: a team page -> Teams, a match, its replay or its brief -> Schedule, Selection's pages by name */
 function activeKey(p) {
   if (!p.length) return null;
   if (CS.globalRoutes[p[0]]) return p[0];
   const s = p[1];
-  if (!s || s === "dash") return "dash";
+  if (!s || s === "dash" || (s === "brief" && !p[2])) return "dash";
   if (s === "t" || s === "specs") return "teams";
-  if (s === "m" || s === "a" || s === "matches" || s === "match") return "schedule";
-  if (s === "compare" || s === "picklist" || s === "defense") return "selection";
+  if (["m", "a", "matches", "match", "brief"].includes(s)) return "schedule";
+  if (s === "selection") return SEL_TABS.has(p[2]) ? p[2] : /^\d{9,}$/.test(p[2] || "") ? "odds" : "picklist";
   return s;
 }
-// Selection's tabs: #/<ev>/selection[/<ts>] (Odds), /picklist[/<ts>], /compare[/<teams>], /defense[/<team|defenders>]
+// #/<ev>/selection/<page>: picklist[/<ts>], compare[/<teams>], odds[/<ts>], defense[/<team|defenders>]
 const SEL_TABS = new Set(["odds", "picklist", "compare", "defense"]);
-/** the replay time in a Selection url: odds = selection/<ts> or selection/odds/<ts>, picklist = selection/picklist/<ts>; else null */
+/** the replay time in a Picklist or Odds url, else null */
 const selTs = p => /^\d{9,}$/.test(p[2] || "") ? p[2] : (p[2] === "odds" || p[2] === "picklist") && /^\d{9,}$/.test(p[3] || "") ? p[3] : null;
-/** an old link (#/<ev>/matches, specs[/team], defense[/x], compare[/x], picklist[/ts]) -> where it lives now, else null */
+// ---- short and old addresses. People type and send "2910", "q43", "t/2910", "match/q43": each becomes the page's full address
+// (with the competition they were last in, when the address names none).
+/** "2910" or "frc2910" -> "frc2910", else null */
+const teamKeyOf = x => { const m = /^(?:frc)?(\d{1,5})$/i.exec(x || ""); return m && +m[1] ? "frc" + +m[1] : null; };
+/** "q43", "Qual 43", "43", "sf3", "f2", a full key -> <ev>_qm43, <ev>_sf3m1, <ev>_f1m2, else null */
+function matchKeyOf(ev, x) {
+  x = String(x || "").toLowerCase().replace(/[\s.]+/g, "").replace(/(\d)-(\d)/g, "$1m$2").replace(/-/g, ""); if (x.startsWith(ev + "_")) x = x.slice(ev.length + 1);
+  let m = /^(?:q|qm|qual|quals|qualification|match)?(\d{1,3})$/.exec(x); if (m && +m[1]) return `${ev}_qm${+m[1]}`;
+  m = /^(sf|semi|semifinal|qf)(\d{1,2})(?:m(\d))?$/.exec(x); if (m) return `${ev}_${m[1] === "qf" ? "qf" : "sf"}${+m[2]}m${m[3] || 1}`;
+  m = /^(?:f|final|finals)(?:1m)?(\d)$/.exec(x); return m ? `${ev}_f1m${m[1]}` : null;
+}
+CS.teamKeyOf = teamKeyOf; CS.matchKeyOf = matchKeyOf;
+/** the competition a page without one means: the last one opened, else the one that is on (null: none known yet) */
+const curEv = () => { const l = lsGet2(localStorage, "cs:lastev"), known = comps && comps.length ? comps : null;
+  return EVK.test(l || "") && (!known || known.some(c => c.key === l)) ? l : known ? defaultComp(known).key : null; };
+CS.curEv = () => { const h = location.hash.replace(/^#\/?/, "").split("/")[0]; return EVK.test(h) && !CS.globalRoutes[h] && !/^\d+$/.test(h) ? h : curEv(); };
+const EV_PAGES = new Set(["dash", "m", "a", "t", "team", "matches", "specs", "picklist", "compare", "defense", "odds"]);
+/** an address without a competition that one can be put in front of */
+const needsEv = p => p.length > 0 && !CS.globalRoutes[p[0]] && !(NAV_ITEMS[p[0]] || {}).global
+  && (/^(frc)?\d{1,5}$/i.test(p[0]) || !!matchKeyOf("x", p[0]) || EV_PAGES.has(p[0]) || !!CS.routes[p[0]] || !!NAV_ITEMS[p[0]]);
+/** the address a short or old one stands for, else null (null for every full address, so a redirect never repeats) */
 function oldLink(p) {
-  if (p.length < 2 || CS.globalRoutes[p[0]] || !EVK.test(p[0])) return null;
-  const [ev, s, a] = p, tail = a ? "/" + a : "";
+  if (!p.length || CS.globalRoutes[p[0]]) return null;
+  if (needsEv(p)) { const ev = curEv(); return ev ? `#/${ev}/${p.join("/")}` : null; }
+  if (EVK.test(p[0].toLowerCase()) && p[0] !== p[0].toLowerCase()) return "#/" + [p[0].toLowerCase(), ...p.slice(1)].join("/");
+  if (p.length < 2 || !EVK.test(p[0])) return null;
+  const [ev, s, a, b] = p, rest = p.slice(3).map(x => "/" + x).join("");
+  const [key, query] = (a || "").split(/\?(.*)/s), q = query ? "?" + query : "", team = teamKeyOf(key), match = matchKeyOf(ev, key);
+  if (p.length === 2 && !CS.routes[s]) { if (teamKeyOf(s)) return `#/${ev}/t/${teamKeyOf(s)}`; if (matchKeyOf(ev, s)) return `#/${ev}/match/${matchKeyOf(ev, s)}`; }
+  if (s === "team") return a ? `#/${ev}/t/${team || a}${rest}` : `#/${ev}/teams`;
+  if (s === "t" && !a) return `#/${ev}/teams`;
+  if ((s === "match" || s === "m" || s === "a") && !a) return `#/${ev}/schedule`;
   if (s === "matches") return `#/${ev}/schedule`;
-  if (s === "specs") return `#/${ev}/teams${tail}`;
-  if (s === "defense" || s === "compare" || s === "picklist") return `#/${ev}/selection/${s}${tail}`;
+  if (s === "specs") return `#/${ev}/teams${a ? "/" + (team || a) : ""}`;
+  if (s === "odds") return `#/${ev}/selection/odds${a ? "/" + a : ""}`;
+  if (s === "defense" || s === "compare" || s === "picklist") return `#/${ev}/selection/${s}${a ? "/" + (s === "defense" && team || a) : ""}`;
+  if ((s === "t" || s === "teams") && team && team !== a) return `#/${ev}/${s}/${team}${rest}`;
+  if (["match", "m", "a", "schedule", "brief"].includes(s) && match && match !== key) return `#/${ev}/${s}/${match}${q}${rest}`;
+  if (s === "selection") {
+    if (!a) return `#/${ev}/selection/picklist`;
+    if (TS_OK.test(a)) return `#/${ev}/selection/odds/${a}`;
+    if (a === "defense" && b && teamKeyOf(b) && teamKeyOf(b) !== b) return `#/${ev}/selection/defense/${teamKeyOf(b)}`;
+  }
   return null;
 }
 /** the as-of time in the current URL for pages that can replay, else undefined (page can't replay) */
 function urlTs(p) {
   const k = activeKey(p);
-  if (k === "dash") return p[2] && p[2] !== "live" ? p[2] : null;
-  if (k === "selection") return !p[2] || p[2] === "odds" || p[2] === "picklist" || /^\d{9,}$/.test(p[2]) ? selTs(p) : undefined;     // Compare / Defense: latest data only
-  return undefined;
+  if (k === "dash" && p[1] !== "brief") return p[2] && p[2] !== "live" ? p[2] : null;
+  return k === "picklist" || k === "odds" ? selTs(p) : undefined;
 }
-let shellEv = null, shellKey = null;
-CS.markActive = k => { if (k === "matches") k = "schedule"; shellKey = k; document.querySelectorAll("[data-navkey]").forEach(a => { if (a.dataset.navkey === k) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }); };
+let shellEv = null, shellKey = null, shellPath = "";
+CS.markActive = k => {
+  if (k === "matches") k = "schedule"; else if (k === "selection") k = activeKey(location.hash.replace(/^#\/?/, "").split("/").filter(Boolean));
+  shellKey = k;
+  document.querySelectorAll("[data-navkey]").forEach(a => { if (a.dataset.navkey === k) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+  markGroups();
+};
+/** the More tab and the top bar's Manage button stand for the pages behind them */
+function markGroups() {
+  const on = (b, x) => { if (!b) return; if (x) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); };
+  const tb = document.getElementById("tabbar"), mg = document.getElementById("sbmanage");
+  on(document.getElementById("moretab"), !!shellKey && !!tb && !tb.querySelector('a[aria-current="page"]'));
+  on(document.querySelector(".sb-mbtn"), !!mg && !!mg.querySelector('[aria-current="page"]'));
+}
 
-// ---- shell styles that belong to app.js (the global notice, honesty-label tips, nav badges, Matches filter)
+// ---- shell styles that belong to app.js (the global notice, honesty-label tips, nav badges)
 (function shellCss() {
   const st = document.createElement("style");
   st.textContent = `
@@ -600,7 +744,11 @@ CS.markActive = k => { if (k === "matches") k = "schedule"; shellKey = k; docume
   #gnotice .gn + .gn { margin-top: var(--sp-2); }
   #gnotice .gn-why { margin-top: 4px; } #gnotice .gn-raw { margin-top: 4px; } #gnotice .gn-raw summary { cursor: pointer; width: fit-content; }
   #gnotice .code { white-space: normal; overflow-wrap: anywhere; }
-  @media (max-width: 760px) { #gnotice .gn { align-items: flex-start; } #gnotice .gn > div { flex-basis: calc(100% - 40px); } #gnotice .gn-x { margin-left: auto; } }
+  #gnotice .gn-x svg { display: none; }
+  /* phones: two lines with a small close button, so a notice doesn't push the page away; tap it for all of it */
+  @media (max-width: 760px) { #gnotice .gn { align-items: flex-start; flex-wrap: nowrap; padding: 10px 2px 10px 12px; } #gnotice .gn > div { flex: 1; min-width: 0; }
+    #gnotice .gn:not(.open):not(.lk) > div { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+    #gnotice .gn-x { border: 0; margin: -10px 0; min-width: 44px; padding: 0; display: grid; place-items: center; } #gnotice .gn-x span { display: none; } #gnotice .gn-x svg { display: block; width: 18px; height: 18px; } }
   @media (min-width: 761px) { #gnotice .gn.lk { display: none; } #gnotice:not(:has(.gn:not(.lk))) { display: none; } }
   #app:focus { outline: none; }
   #gnotice .gn-x { min-height: 32px; padding: 4px 10px; font-size: var(--fs-foot); background: transparent; border-color: var(--caution-line); }
@@ -609,14 +757,7 @@ CS.markActive = k => { if (k === "matches") k = "schedule"; shellKey = k; docume
   a.team.us { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
   .nav-badge { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent-fill); color: var(--on-accent);
     font-size: 11.5px; font-weight: 700; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums; flex: none; }
-  .evh { margin-bottom: var(--sp-1); } .evsub { margin-bottom: var(--sp-4); }
-  .mt-bar { display: flex; gap: var(--sp-2) var(--sp-3); align-items: center; flex-wrap: wrap; margin-bottom: var(--sp-3); } .mt-bar .chips { margin: 0; }
-  .mt-bar .chip { min-height: 36px; font-size: var(--fs-foot); }
-  .mt-q { flex: 1 1 200px; max-width: 320px; margin-left: auto; } .mt-q .csin { min-height: 36px; }
-  .mt-none { padding: var(--sp-4) 0 var(--sp-2); }
-  .timectl .tc-short { display: none; }
-  @media (max-width: 760px) { .timectl.static .tc-long { display: none; } .timectl.static .tc-short { display: inline; } .timectl.static { padding-right: 4px; } }
-  @media (pointer: coarse) { .mt-bar .chip, .mt-q .csin, #gnotice .gn-x { min-height: 44px; } }`;
+  @media (pointer: coarse) { #gnotice .gn-x { min-height: 44px; } }`;
   document.head.appendChild(st);
 })();
 
@@ -671,10 +812,12 @@ function renderNotice() {
   // lockdown: the toolbar chip says it on wider screens (setup.js renderUserBox); phones hide the user box, so it's here
   const lock = CS.platform && CS.user && CS.session && CS.session.lockdown && !["login", "setup", "connect"].includes(p0)
     ? `<div class="gn lk">${CS.icon("ban")}<div><b>Read-only (lockdown).</b> Only admins can change anything.${admin ? ' <a href="#/activity">End it</a>' : ""}</div></div>` : "";
-  const proc = html && !hide ? `<div class="gn">${CS.icon("warn")}<div>${html}</div><button type="button" class="gn-x" aria-label="Hide this notice until the next visit">Hide</button></div>` : "";
+  const proc = html && !hide ? `<div class="gn">${CS.icon("warn")}<div>${html}</div><button type="button" class="gn-x" aria-label="Hide this notice until the next visit"><span>Hide</span>${CS.icon("close")}</button></div>` : "";
   el.hidden = !proc && !lock;
   el.innerHTML = lock + proc;
   const x = el.querySelector(".gn-x"); if (x) x.onclick = () => { sessionStorageSet("cs:gnotice", sig); renderNotice(); };
+  if (x) x.parentNode.onclick = e => { if (!e.target.closest("a, button")) x.parentNode.classList.toggle("open"); };
+  document.querySelectorAll(".hlp").forEach(w => w.refill && w.refill());                   // the data chip says it too
 }
 CS.renderNotice = renderNotice;
 /** the "worker isn't running" notice: what it means, and for admins Docker's reason + the fix (or what to check) */
@@ -692,44 +835,63 @@ function renderTopNav(p) {
   const bare = CS.platform && !CS.user;
   document.body.classList.toggle("bare", !!bare);
   // only well-formed event keys from the URL or storage reach the nav hrefs (security audit: fragment XSS)
-  const sv = lsGet2(localStorage, "cs:lastev");
-  const hev = p.length && !CS.globalRoutes[p[0]] && EVK.test(p[0]) ? p[0] : null;
-  const known = comps && comps.length ? comps : null;
-  const last = EVK.test(sv || "") && (!known || known.some(c => c.key === sv)) ? sv : null;   // a competition no longer followed: default
-  const dc = known ? defaultComp(known) : null;
-  const ev = hev || last || (dc ? dc.key : null);
+  const hev = p.length && !CS.globalRoutes[p[0]] && EVK.test(p[0]) ? p[0] : null, ev = hev || curEv();
   if (!bare) loadComps().then(l => {
     if (location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).join("/") !== p.join("/")) return;
     if (!ev && l.length) renderTopNav(p); else renderComp(shellEv);
   });
   if (hev) lsSet2(localStorage, "cs:lastev", hev);
-  shellEv = ev; shellKey = activeKey(p);
+  const key0 = shellPath; shellPath = p.join("/"); shellEv = ev; shellKey = activeKey(p);
   const ts = ev ? CS.asofGet(ev) : null;
-  const items = CS.navItems.filter(i => ev || i.global).sort((a, b) => (a.order || 50) - (b.order || 50));
-  const key = i => i.key || (i.global ? i.href(ev).replace(/^#\//, "").split("/")[0] : i.href(ev).split("/")[2]);
+  const items = CS.navItems.filter(i => i.key && (ev || i.global) && (!i.show || i.show(ev))).sort((a, b) => (a.order || 50) - (b.order || 50));
+  const key = i => i.key;
   const badge = i => { const n = i.badge && ev && CS.platform && CS.user ? i.badge(ev) : 0; return n ? `<span class="nav-badge" aria-label="${n} waiting">${n}</span>` : ""; };
   const link = (i, cls) => { const k = key(i), b = badge(i); return `<a class="${cls}" data-navkey="${esc(k)}" href="${esc(i.href(ev, i.replay ? ts : null))}" title="${esc(i.label)}${b ? ` (${i.badge(ev)} waiting)` : ""}"${k === shellKey ? ' aria-current="page"' : ""}>${CS.icon(i.icon)}<span>${esc(i.label)}</span>${b}</a>`; };
-  const groups = NAV_GROUPS.map(([g, t]) => { const its = items.filter(i => (i.group || (i.global ? "manage" : "scout")) === g); return its.length ? `<div class="sb-group" role="group" aria-label="${t}"><div class="sb-h">${t}</div>${its.map(i => link(i, "sb-item")).join("")}</div>` : ""; }).join("");
+  // Manage is folded behind one button in the Top bar layout (style.css .sb-mbtn), where every section can't fit side by side
+  const group = (its, g, t, cls) => { const l = its.filter(i => (i.group || "manage") === g); if (!l.length) return "";
+    const links = l.map(i => link(i, "sb-item")).join("");
+    return `<div class="sb-group${cls || ""}" role="group" aria-label="${t}"><div class="sb-h">${t}</div>${g === "manage" && !cls
+      ? `<button type="button" class="sb-item sb-mbtn" aria-expanded="false" aria-controls="sbmanage">${CS.icon("settings")}<span>${t}</span></button><div class="sb-mitems" id="sbmanage">${links}</div>` : links}</div>`; };
+  const groups = NAV_GROUPS.map(([g, t]) => group(items, g, t)).join("");
   const acct = CS.platform && CS.user ? `<div class="sb-group" role="group" aria-label="Account"><div class="sb-h">Account</div><a class="sb-item" data-navkey="account" href="#/account">${CS.icon("account")}<span>${esc(CS.user.display_name || CS.user.username)}</span></a>
     <button type="button" class="sb-item ms-signout">${CS.icon("close")}<span>Sign out</span></button></div>` : "";
   el.innerHTML = groups;
   renderComp(ev);
-  // phone: four tabs + More
+  wireManage(el);
+  // phone: four tabs + More (the sheet lists what the tabs don't)
   const tb = document.getElementById("tabbar");
   if (tb) {
-    const tabs = items.filter(i => i.tab), inTabs = tabs.some(i => key(i) === shellKey);
-    tb.innerHTML = tabs.map(i => link(i, "")).join("") + `<button id="moretab" type="button"${!inTabs && shellKey ? ' aria-current="page"' : ""} aria-haspopup="dialog">${CS.icon("more")}<span>More</span></button>`;
+    const tabs = items.filter(i => i.tab), rest = items.filter(i => !i.tab);
+    tb.innerHTML = tabs.map(i => link(i, "")).join("") + `<button id="moretab" type="button" aria-haspopup="dialog">${CS.icon("more")}<span>More</span></button>`;
     const ms = document.getElementById("moresheet"), body = document.getElementById("msbody");
-    body.innerHTML = (ev && !bare ? `<div class="sb-group" role="group" aria-label="Competition"><div class="sb-h">Competition</div><button type="button" class="sb-item ms-comp" aria-haspopup="dialog">${CS.icon("updown")}<span>${esc(compName(ev))}</span></button></div>` : "") + groups + acct;
+    body.innerHTML = (ev && !bare ? `<div class="sb-group" role="group" aria-label="Competition"><div class="sb-h">Competition</div><button type="button" class="sb-item ms-comp ms-wide" aria-haspopup="dialog">${CS.icon("updown")}<span>${esc(compName(ev))}</span></button></div>` : "")
+      + NAV_GROUPS.map(([g, t]) => group(rest, g, t, " ms-g")).join("") + acct;
     const mc = body.querySelector(".ms-comp"); if (mc) mc.onclick = () => { ms.close(); openComps(document.getElementById("tbcomp")); };
     const so = body.querySelector(".ms-signout"); if (so) so.onclick = () => { ms.close(); if (CS.signOut) CS.signOut(); };
     document.getElementById("moretab").onclick = () => { try { ms.showModal(); } catch (e) { ms.setAttribute("open", ""); } };
     document.getElementById("msclose").onclick = () => ms.close();
     ms.onclick = e => { if (e.target === ms || e.target.closest("a")) ms.close(); };
+    if (ms.open && key0 !== p.join("/")) ms.close();                      // Back with the sheet open: the page behind it changed
   }
+  markGroups();
   renderTimebar(p, ev);
   renderNotice();
 }
+
+/** draw the navigation again (a page's script arrived, or this competition turned out to have Odds) */
+CS.redrawNav = () => renderTopNav(location.hash.replace(/^#\/?/, "").split("/").filter(Boolean));
+/** the top bar's Manage button: a small list under it */
+function wireManage(el) {
+  const b = el.querySelector(".sb-mbtn"), l = el.querySelector(".sb-mitems"); if (!b) return;
+  const set = on => { b.setAttribute("aria-expanded", String(on)); l.classList.toggle("open", on);
+    if (on) { const r = b.getBoundingClientRect(); l.style.top = r.bottom + 4 + "px"; l.style.right = Math.max(8, document.documentElement.clientWidth - r.right) + "px"; } };
+  b.onclick = e => { e.stopPropagation(); const on = b.getAttribute("aria-expanded") !== "true"; set(on); if (on) { const a = l.querySelector("a"); if (a) a.focus(); } };
+  l.onclick = e => { if (e.target.closest("a")) set(false); };
+  el.onkeydown = e => { if (e.key === "Escape" && b.getAttribute("aria-expanded") === "true") { set(false); b.focus(); } };
+  CS.closeManage = () => { if (b.isConnected && b.getAttribute("aria-expanded") === "true") set(false); };
+}
+document.addEventListener("click", e => { if (CS.closeManage && !(e.target.closest && e.target.closest(".sb-mitems"))) CS.closeManage(); });
+addEventListener("resize", () => { if (CS.closeManage) CS.closeManage(); });
 
 // ---- the competition switcher: sidebar header (desktop), toolbar subtitle (phone / Command / top bar / hidden sidebar), More sheet
 const compDot = c => `<i class="cmp-dot ${compStatus(c)}" aria-hidden="true"></i>`;
@@ -896,16 +1058,12 @@ function drawCompAdded(ev) {
   const f = d.querySelector(".cmp-btn.primary"); if (f) f.focus();
 }
 
-/** shown on a competition's dashboard while it has no camera calibration */
-function compSetupBanner(ev) {
-  const at = location.hash;
-  loadComps().then(() => {
-    const c = CS.compInfo(ev); if (!c || !c.needs_setup || location.hash !== at || $app.querySelector(".cmp-setup")) return;
-    const admin = CS.platform && CS.user && CS.can("admin");
-    $app.insertAdjacentHTML("afterbegin", `<div class="cmp-setup" role="status">${CS.icon("warn")}<div><b>${esc(c.name)} needs video setup</b>
-      Robots aren't tracked here until its video is set up (stream or uploads, layout boxes, camera calibration: each competition has its own).
-      Schedule, rankings and predictions from TBA still work.</div>${admin ? `<a class="cmp-btn" href="#/${esc(ev)}/sources">Set up video</a>` : `<span class="muted small">Ask an admin to set it up.</span>`}</div>`);
-  });
+/** the line about what a competition still needs (ready.js), above its dashboard; empty when it needs nothing */
+function readyTop(ev) {
+  const old = document.getElementById("readytop"); if (old) old.remove();
+  if (!ev || !CS.readyStrip) return;
+  const el = document.createElement("div"); el.id = "readytop"; $app.before(el);
+  CS.readyStrip(el, ev);
 }
 /** why nothing new is being built right now, as a sentence for empty states ("" when the worker is running normally) */
 function buildStall(admin) {
@@ -920,12 +1078,12 @@ CS.buildStall = buildStall;
 /** the page a hash points at, for titles when its data can't be shown: "Selection", "Match Q12", "Team 4911", ... */
 function pageLabel(p) {
   if (!p.length) return "Competitions";
-  if (CS.globalRoutes[p[0]]) { const it = CS.navItems.find(i => i.global && (i.key || "") === p[0]); return it ? it.label : ""; }
+  if (CS.globalRoutes[p[0]]) return (NAV_ITEMS[p[0]] || {}).label || "";
   const s = p[1], a = (p[2] || "").split("?")[0];
   if (s === "m" || s === "a" || s === "match") return a ? `Match ${shortKey(a)}` : "Match";
+  if (s === "brief") return a ? `Brief for ${shortKey(a)}` : "Brief";
   if (s === "t") return a ? `Team ${num(a)}` : "Team";
-  const k = activeKey(p), it = CS.navItems.find(i => !i.global && i.key === k);
-  return it ? it.label : EV_TABS[k] || "";
+  return (NAV_ITEMS[activeKey(p)] || {}).label || "";
 }
 /** a followed competition the worker hasn't built yet (no api/<ev>/event.json): say so instead of an error */
 async function compNotBuilt(ev, p) {
@@ -934,10 +1092,10 @@ async function compNotBuilt(ev, p) {
   const c = CS.compInfo(ev), admin = CS.platform && CS.user && CS.can("admin"), lab = p ? pageLabel(p) : "";
   crumbs(lab && lab !== "Dashboard" ? [[c ? c.name : ev, `#/${ev}`], [lab]] : [[c ? c.name : ev]]); $updated.textContent = "";
   const stall = c ? buildStall(admin) : "";
-  $app.innerHTML = `<div class="empty cs-notbuilt"><b>${esc(c ? c.name : ev)} isn't ready yet</b>${c ? `${stall || "The worker builds a competition's pages on its next pass (every few minutes) once The Blue Alliance lists its teams."}${c.needs_setup ? " Robots are tracked once its video is set up." : ""}`
-    : "This competition isn't followed, so there's nothing to show. Pick another one from the competition menu."}
-    <div class="acts">${c && c.needs_setup && admin ? `<a class="cmp-btn primary" href="#/${esc(ev)}/sources">Set up video</a>` : ""}<button type="button" id="routeretry">Try again</button></div></div>`;
-  document.getElementById("routeretry").onclick = () => route(false);
+  $app.innerHTML = `<div class="empty cs-notbuilt"><b>${c ? `${esc(c.name)} isn't ready yet` : `No competition “${esc(ev)}” here`}</b>${c ? `${stall || "The worker builds a competition's pages on its next pass (every few minutes) once The Blue Alliance lists its teams."}${c.needs_setup ? " Robots are tracked once its video is set up." : ""}`
+    : "Cyber-Scout doesn't follow it, or the link has a typo. Pick a competition from the menu."}
+    <div class="acts">${c && c.needs_setup && admin ? `<a class="cmp-btn primary" href="#/${esc(ev)}/sources">Set up video</a>` : ""}${c ? "" : `<button type="button" class="primary" id="nbcomps">Choose a competition</button>`}<button type="button" id="routeretry">Try again</button></div></div>`;
+  document.getElementById("routeretry").onclick = () => route(false); if (!c) document.getElementById("nbcomps").onclick = e => openComps(e.currentTarget);
   const re = () => { if ($app.querySelector(".cs-notbuilt")) route(false); };
   addEventListener("cs:processing", re); cleanup.push(() => removeEventListener("cs:processing", re));
   return true;
@@ -950,10 +1108,9 @@ function applyTitle() {
   document.title = [pageTitle, c !== pageTitle ? c : "", "Cyber-Scout"].filter(Boolean).join(" · ");
 }
 
-// ---- the time control: one place, in the toolbar, on every event page with data
-// Replayable pages (Dashboard, Picklist: dash/index.json snapshots; Selection: selection/index.json) get the full control,
-// with only that page's snapshot times; other data pages get a "Latest data" label with a "?"; admin / setup pages and
-// competitions that aren't built get nothing.
+// ---- the data chip and the time control: one place, in the toolbar, on every event page with data. Pages that can go back in time
+// (Dashboard, Picklist: dash/index.json snapshots; Odds: selection/index.json) also get the earlier / later steps with that page's
+// own times; on a narrow toolbar those move into the chip's popover until a past time is on, which gets a loud row of its own.
 const TIMES = {};
 function eventTimes(ev, kind = "dash") {
   const k = ev + ":" + kind;
@@ -963,48 +1120,60 @@ function eventTimes(ev, kind = "dash") {
     .then(l => { setTimeout(() => { delete TIMES[k]; }, 120000); return l; }));
 }
 const fmtDay = ts => { const d = new Date(ts * 1000); return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()] + " " + d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); };
-const DATA_PAGES = new Set(["teams", "selection", "schedule", "rankings"]);
+const DATA_PAGES = new Set(["teams", "schedule", "rankings", "defense", "compare", "picklist", "odds"]);
 let tbSeq = 0;
 async function renderTimebar(p, ev) {
   const el = document.getElementById("timebar"); if (!el) return;
   const seq = ++tbSeq;
   if (!ev || !p.length || CS.globalRoutes[p[0]]) { el.innerHTML = ""; return; }
   const ts = urlTs(p), k = activeKey(p);
-  if (ts === undefined && !DATA_PAGES.has(k)) { el.innerHTML = ""; return; }      // video setup, identity fixes, match pages
+  if (ts === undefined && !DATA_PAGES.has(k)) { el.innerHTML = ""; return; }      // video setup, robot check, notes
   let evj = null; try { evj = await api(`${ev}/event.json`); } catch (e) { }
   if (seq !== tbSeq) return;
   if (!evj) { el.innerHTML = ""; return; }                                        // not built yet: its page says so
-  const lab = latestLabel(ev);
-  const latestTag = () => `<div class="timectl static"><span class="tc-tag"><span class="tc-long">${lab}</span><span class="tc-short">${lab === "Latest data" ? "Latest" : "Final"}</span></span>${CS.help(`<span class="hl">This page uses everything posted so far${lab === "Latest data" ? "" : " (the competition is over)"}, not a replay time.</span><span class="hl">To see the event as it was at a moment, use the time control on the Dashboard, Selection or Picklist.</span>${CS.processing && CS.processing.paused ? `<span class="hl">Processing is paused on the server: nothing new is added until it's turned back on.</span>` : ""}`, "About the data on this page")}</div>`;
-  if (ts === undefined) { el.innerHTML = latestTag(); return; }
-  CS.asofSet(ev, ts);
-  const onPl = k === "selection" && p[2] === "picklist";
-  const times = await eventTimes(ev, k === "selection" && !onPl ? "selection" : "dash"); if (seq !== tbSeq) return;
-  if (!times.length && !ts) { el.innerHTML = latestTag(); return; }                // nothing to replay here
-  const item = CS.navItems.find(i => (i.key || "") === k) || CS.navItems.find(i => i.key === "dash");
-  const go = t => { CS.asofSet(ev, t); location.hash = onPl ? `#/${ev}/selection/picklist${t ? "/" + t : ""}` : item.href(ev, t || null); };
-  const i = ts ? times.findIndex(t => t.ts === ts) : times.length;
-  const narrow = matchMedia("(max-width: 760px)").matches;
-  // "Live" only while the competition is on, processing runs and the data is fresh; otherwise "Latest"
-  const c = CS.compInfo(ev), pr = CS.processing;
-  const live = !!c && compStatus(c) === "live" && !(pr && pr.paused) && !workerDown(pr) && evj.updated && Date.now() / 1000 - evj.updated < 1800;
-  const opt = t => `<option value="${t.ts}"${t.ts === ts ? " selected" : ""}>${esc(t.label)}${t.q != null && !narrow ? ` · ${t.q} qual${t.q === 1 ? "" : "s"}` : ""}</option>`;
-  el.innerHTML = `<div class="timectl ${ts ? "replay" : live ? "live" : "latest"}" role="group" aria-label="Data time">
-    <span class="tc-tag"${!ts && !live ? tipA(`Latest data: the newest build${evj.updated ? `, ${CS.fmtWhen(evj.updated, { day: true })}` : ""}.${pr && pr.paused ? " Processing is paused on the server, so it isn't updating." : ""}`) : ""}><i aria-hidden="true"></i>${ts ? "Replay" : live ? "Live" : "Latest"}</span>
-    <button class="tc-step" id="tcprev" type="button" aria-label="Earlier snapshot" title="Earlier snapshot"${i <= 0 ? " disabled" : ""}>${CS.icon("chevL")}</button>
-    <select id="tcsel" aria-label="Show data as of"><option value="">${ts ? "Latest data" : "Now"}</option>${times.map(opt).join("")}</select>
-    <button class="tc-step" id="tcnext" type="button" aria-label="Later snapshot" title="Later snapshot"${!ts ? " disabled" : ""}>${CS.icon("chevR")}</button>
-    ${ts ? `<button class="tc-live" id="tclive" type="button">${live ? "Go live" : "Latest"}</button>` : ""}</div>`;
-  document.getElementById("tcsel").onchange = e => go(e.target.value || null);
-  document.getElementById("tcprev").onclick = () => { const j = (i < 0 ? times.length : i) - 1; if (j >= 0) go(times[j].ts); };
-  document.getElementById("tcnext").onclick = () => { const j = i + 1; go(j >= times.length ? null : times[j].ts); };
-  const gl = document.getElementById("tclive"); if (gl) gl.onclick = () => go(null);
+  if (ts !== undefined) CS.asofSet(ev, ts);
+  const times = ts === undefined ? [] : await eventTimes(ev, k === "odds" ? "selection" : "dash"); if (seq !== tbSeq) return;
+  const item = CS.navItems.find(i => i.key === k) || CS.navItems.find(i => i.key === "dash");
+  // stepping through time replaces the address and keeps the place on the page: Back leaves the page, not one step
+  const go = t => { CS.asofSet(ev, t); if (CS.closeHelp) CS.closeHelp(); stayAt = scrollY; location.replace(item.href(ev, t || null)); };
+  const i = ts ? times.findIndex(t => t.ts === ts) : times.length, live = isLive(ev, evj);
+  const opt = t => `<option value="${t.ts}"${t.ts === ts ? " selected" : ""}>${esc(t.label)}${t.q != null ? ` · ${t.q} qual${t.q === 1 ? "" : "s"}` : ""}</option>`;
+  const sel = `<select aria-label="Show data as of"><option value="">${ts ? "Latest data" : "Now"}</option>${times.map(opt).join("")}</select>`;
+  const steps = `<button class="tc-step" data-step="-1" type="button" aria-label="Earlier" title="Earlier"${i <= 0 ? " disabled" : ""}>${CS.icon("chevL")}</button>${sel}
+    <button class="tc-step" data-step="1" type="button" aria-label="Later" title="Later"${!ts ? " disabled" : ""}>${CS.icon("chevR")}</button>`;
+  const wire = box => {
+    box.querySelectorAll("select").forEach(s => { s.onchange = () => go(s.value || null); });
+    box.querySelectorAll("[data-step]").forEach(b => { b.onclick = () => { const j = (i < 0 ? times.length : i) + +b.dataset.step; if (j >= 0) go(j >= times.length ? null : times[j].ts); }; });
+  };
+  const box = document.createElement("div"); box.setAttribute("role", "group"); box.setAttribute("aria-label", "How fresh this data is");
+  if (ts) {
+    box.className = "timectl replay";
+    box.innerHTML = `<span class="tc-tag"><i aria-hidden="true"></i>Replay</span>${steps}<button class="tc-live" type="button">${live ? "Go live" : "Latest"}</button>`;
+    box.querySelector(".tc-live").onclick = () => go(null);
+  } else {
+    box.className = `timectl${times.length ? " has-steps" : ""}`;
+    CS.dataChip(ev, box, { event: evj, extra: times.length ? `<span class="hl tc-pop">See this page as it was at ${sel}</span>` : "", onFill: wire });
+    if (times.length) box.insertAdjacentHTML("beforeend", `<span class="tc-steps">${steps}</span>`);
+  }
+  wire(box);
+  el.replaceChildren(box);
 }
+// paused, resumed, the worker went quiet: the chip follows without a reload
+addEventListener("cs:processing", () => { const p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean); if (document.querySelector("#timebar .fresh")) renderTimebar(p, shellEv); });
 (function wireShell() {
   const b = document.getElementById("sbtoggle"); if (!b) return;
   const set = off => { document.body.classList.toggle("sb-off", off); b.setAttribute("aria-label", off ? "Show sidebar" : "Hide sidebar"); b.title = b.getAttribute("aria-label"); };
   set(lsGet2(localStorage, "cs:sboff") === "1");
   b.onclick = () => { const off = !document.body.classList.contains("sb-off"); lsSet2(localStorage, "cs:sboff", off ? "1" : null); set(off); };
+})();
+
+// Ctrl+P: paper is white, so the page is printed in the light look whatever theme is on (style.css @media print drops the shell;
+// CS.print in pull.js does the same for one element and says so with body.printing)
+(function wirePrint() {
+  let was = null; const h = document.documentElement;
+  addEventListener("beforeprint", () => { if (was || document.body.classList.contains("printing")) return;
+    was = { "data-style": h.getAttribute("data-style"), "data-mode": h.getAttribute("data-mode") }; h.setAttribute("data-style", "jet"); h.setAttribute("data-mode", "light"); });
+  addEventListener("afterprint", () => { if (!was) return; for (const k in was) if (was[k] == null) h.removeAttribute(k); else h.setAttribute(k, was[k]); was = null; });
 })();
 
 // app-wide full screen (pit TVs / projectors): a toolbar button, Fullscreen API on the whole page. Hidden where the browser can't
@@ -1073,6 +1242,8 @@ function routeOk(p) {
   if (!EVK.test(p[0])) return false;
   const [, s, a, b] = p;
   switch (s) {
+    case undefined: return true;
+    case "brief": return !a || MKEY_OK.test(a);
     case "m": case "a": return MKEY_OK.test((a || "").split("?")[0]);
     case "match": return MKEY_OK.test(a || "") && !b;
     case "t": return TEAM_OK.test(a || "") && (!b || /^[a-z0-9_]{1,24}$/.test(b));
@@ -1080,20 +1251,37 @@ function routeOk(p) {
     case "dash": return !a || ((a === "live" || TS_OK.test(a)) && (!b || MKEY_OK.test(b)));
     case "selection": return !a || TS_OK.test(a) || (SEL_TABS.has(a) && (!b || (a === "compare" ? /^(frc)?\d{1,5}(,(frc)?\d{1,5}){0,2}$/.test(b)
       : a === "defense" ? b === "defenders" || b === "team" || TEAM_OK.test(b) : TS_OK.test(b))));
-    case "picklist": return !a || TS_OK.test(a);
-    case "specs": return !a || TEAM_OK.test(a);
-    case "defense": return !a || a === "defenders" || TEAM_OK.test(a);
     case "schedule": return !a || MKEY_OK.test(a);
-    case "compare": return !a || /^(frc)?\d{1,5}(,(frc)?\d{1,5}){0,2}$/.test(a);
-    default: return true;
+    default: return !!CS.routes[s] || !!NAV_ITEMS[s];                 // (listed but not loaded: "didn't finish loading" below, not "no such page")
   }
 }
 CS.routeOk = routeOk;
+/** a team that isn't at this competition, a match that isn't on its schedule: {title, text, href, label}, else null.
+ *  Asked before the page opens; when event.json can't be read the page itself says what is wrong. */
+async function notHere(p) {
+  const [ev, s, a, b] = p, team = s === "t" || s === "teams" ? a : s === "selection" && a === "defense" ? b : null;
+  const match = ["match", "m", "a", "schedule", "brief"].includes(s) && a ? a.split("?")[0] : null;
+  if (!(team && TEAM_OK.test(team)) && !match) return null;
+  const e = await api(`${ev}/event.json`).catch(() => null); if (!e) return null;
+  const at = e.short_name || e.name || ev;
+  if (team) return !(e.teams || []).length || e.teams.some(t => t.key === team) ? null
+    : { title: `Team ${num(team)} isn't at ${at}`, text: "Check the number, or pick another competition.", href: `#/${ev}/teams`, label: "See the teams here" };
+  if ((e.matches || []).some(m => m.key === match)) return null;
+  const sc = await api(`${ev}/schedule.json`).catch(() => null);
+  if (!(e.matches || []).length && !sc) return null;
+  return sc && (sc.matches || []).some(m => m.key === match) ? null
+    : { title: `No ${shortKey(match)} at ${at}`, text: "It isn't on this competition's schedule.", href: `#/${ev}/schedule`, label: "Open the schedule" };
+}
+function sayNotHere(x) {
+  crumbs([["Not found"]]); $updated.textContent = "";
+  $app.innerHTML = `<div class="empty" role="alert"><b>${esc(x.title)}</b>${esc(x.text)}<div class="acts"><a class="cmp-btn primary" href="${esc(x.href)}">${esc(x.label)}</a>${CS.jump ? `<button type="button" data-jump>Find a team or match</button>` : ""}</div></div>`;
+  const j = $app.querySelector("[data-jump]"); if (j) j.onclick = () => CS.jump.open();
+}
 // Back / Forward keep your place: every history entry gets an id (history.state.csn); the scroll position of the page on
 // screen is saved under it when you leave, and put back when you return to that entry (sessionStorage cs:scroll).
 // A new entry (a link, a typed URL) starts at the top.
 try { history.scrollRestoration = "manual"; } catch (e) { }
-let navId = null;
+let navId = null, stayAt = null;      // stayAt: the next address is the same page at another time, so keep the scroll position
 const scrollMem = () => { try { return JSON.parse(sessionStorageGet("cs:scroll") || "{}") || {}; } catch (e) { return {}; } };
 function saveScroll() {
   if (navId == null) return;
@@ -1108,7 +1296,7 @@ function enterEntry() {
   if (st && st.csn) { const back = st.csn !== navId || !document.querySelector("#app > :not(.loading)") ? scrollMem()[st.csn] : null; navId = st.csn; return back ?? null; }
   navId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   try { history.replaceState(Object.assign({}, st || {}, { csn: navId }), ""); } catch (e) { }
-  return null;
+  const y = stayAt; stayAt = null; return y;
 }
 function restoreScroll(y) {
   let n = 0;
@@ -1121,37 +1309,66 @@ document.addEventListener("click", e => { const a = e.target.closest && e.target
 async function route(scroll = true) {
   cleanup.forEach(f => f()); cleanup = [];
   if (scroll) saveScroll();
-  const back = scroll ? enterEntry() : null;
+  const stay = stayAt, back = scroll ? enterEntry() : null;
   const p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
-  const done = () => {
+  // me: this visit. from: what was on screen before it; root: what it painted; late: what an older, slower page painted meanwhile
+  const me = routeCur = { from: $app.firstElementChild, root: null, late: null }, here = () => routeCur === me;
+  let done = () => {
+    done = () => { };
     if (back != null) restoreScroll(back); else if (scroll) window.scrollTo(0, 0);
     // keyboard / screen reader: a new page takes focus (unless the page put it somewhere, e.g. a form field)
     if (scroll && (!document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected)) $app.focus({ preventScroll: true });
+    pageUpDone();
   };
-  if (!routeOk(p)) {
-    renderTopNav([]); crumbs([["Page not found"]]); $updated.textContent = "";
-    $app.innerHTML = `<div class="empty" role="alert"><b>Page not found</b>This link isn't a page of Cyber-Scout. <div class="acts"><a class="cmp-btn" href="#/">Go to the competition</a></div></div>`;
-    done();
-    return;
-  }
+  /** after the page's last await: false when another page was opened meanwhile (and that one is drawn again if this one painted over it) */
+  const settled = () => {
+    const now = $app.firstElementChild;
+    if (!here()) {
+      const c = routeCur; if (now !== (c.root || c.from) && !now?.matches(".loading")) { if (c.root) route(false); else c.late = now; }
+      return false;
+    }
+    if (me.late && me.late === now) { route(false); return false; }
+    me.root = now; return true;
+  };
+  if (needsEv(p) && !curEv()) await loadComps();
   const moved = oldLink(p);
   if (moved) { location.replace(moved); return; }                 // replace, not push: Back doesn't land on the old link again
+  if (!routeOk(p)) {
+    readyTop(null); renderTopNav([]);
+    sayNotHere({ title: "Page not found", text: "This link isn't a page of Cyber-Scout.", href: "#/", label: "Go to the competition" });
+    crumbs([["Page not found"]]); settled(); done();
+    return;
+  }
+  const event = p.length && EVK.test(p[0]) && !CS.globalRoutes[p[0]] ? p[0] : null;
+  document.body.dataset.page = activeKey(p) || ""; document.body.classList.toggle("listpage", !!event && isList(p));
+  if (!event || activeKey(p) !== "dash" || scroll) readyTop(null);
+  if (scroll) try { prefetch(p); } catch (e) { }
+  // the page you left doesn't stay up under the new title while a slow link loads (stepping through time keeps it: same page)
+  if (scroll && stay == null) setTimeout(() => { if (here() && !me.root && $app.firstElementChild === me.from) $app.innerHTML = '<div class="loading">Loading…</div>'; }, 250);
   try {
     renderTopNav(p);
+    const no = event ? await notHere(p) : null; if (!here()) return;
+    if (no) { sayNotHere(no); settled(); done(); return; }
     if (p.length && CS.globalRoutes[p[0]]) await CS.globalRoutes[p[0]](...p.slice(1));
     else if (!p.length) await home();
     else if (p[1] && CS.routes[p[1]]) await CS.routes[p[1]](p[0], ...p.slice(2));
     else if (p[1] === "dash") await dashPage(p[0], p[2]);
-    else if (p.length === 1) { try { await api(`${p[0]}/dashboard.json`); await dashPage(p[0]); } catch (e) { if (!/404/.test(e.message)) throw e; await eventPage(p[0]); } }
+    else if (p.length === 1) { try { await api(`${p[0]}/dashboard.json`); if (here()) await dashPage(p[0]); } catch (e) { if (!/404/.test(e.message)) throw e; location.replace(`#/${p[0]}/teams`); return; } }
     else if (p[1] === "m") await matchPage(p[0], p[2]);
     else if (p[1] === "a") await analyzePage(p[0], p[2]);
     else if (p[1] === "t" && p[3] && CS.fieldPage) await CS.fieldPage(p[0], p[2], p[3]);
     else if (p[1] === "t") await teamPage(p[0], p[2]);
-    else await eventPage(p[0], p[1], p[2]);
-    if (p.length && EVK.test(p[0]) && !CS.globalRoutes[p[0]] && (!p[1] || p[1] === "dash")) compSetupBanner(p[0]);
+    else throw new ReferenceError(`the ${pageLabel(p) || p[1]} page's file is missing`);
+    if (!settled()) return;
+    if (event && activeKey(p) === "dash" && p[1] !== "brief") { if (!document.getElementById("readytop")) readyTop(event); }
+    dispatchEvent(new CustomEvent("cs:route", { detail: { p } }));      // jump.js: what was opened lately
   } catch (e) {
-    const ev = p.length && EVK.test(p[0]) && !CS.globalRoutes[p[0]] ? p[0] : null;
-    const off = CS.sync && CS.sync.isOffline();
+    if (!settled()) return;
+    const ev = event;
+    // a match without robot tracking has no replay: its own page has the teams, the score and why
+    if (ev && (p[1] === "m" || p[1] === "a") && /\b404\b/.test(e.message) && CS.routes.match) { location.replace(`#/${ev}/match/${p[2].split("?")[0]}`); return; }
+    // (a 404 while offline: the whole competition is saved here and has no such file, so "not built yet" is the truth; sw.js)
+    const off = CS.sync && CS.sync.isOffline() && !(CS.sync.mode === "browser" && /\b404\b/.test(e.message));
     if (!off && !(ev && /\b404\b/.test(e.message) && e.message.startsWith(ev + "/"))) console.error(e);     // offline or not built yet: not a bug
     if (ev && !off && /\b404\b/.test(e.message) && await compNotBuilt(ev, p)) { done(); return; }
     // the title is the page you asked for, whatever failed (not the previous page's)
@@ -1168,7 +1385,6 @@ async function route(scroll = true) {
       $updated.textContent = "";
       const missing = ev && /\b404\b/.test(e.message) && e.message.startsWith(ev + "/");
       const admin = CS.platform && CS.user && CS.can("admin"), stall = missing ? buildStall(admin) : "";
-      const sched = ev ? `<a class="cmp-btn" href="#/${esc(ev)}/schedule">Open the schedule</a>` : "";
       // a page file the worker hasn't written (yet): an empty state for that page, not a network error
       // a script that didn't load (a connection hiccup mid-load, e.g. the tunnel while the site restarted): its names are
       // missing, so trying the page again can't help; reloading fetches the scripts again
@@ -1177,31 +1393,42 @@ async function route(scroll = true) {
           <div class="acts"><button type="button" class="primary" id="routereload">Reload</button></div></div>`
         : !missing ? `<div class="empty err" role="alert"><b>Couldn't load this page</b>The server didn't answer as expected (${esc(e.message)}). Check the connection, then try again.
           <div class="acts"><button type="button" id="routeretry">Try again</button></div></div>`
-        : p[1] === "m" || p[1] === "a" ? `<div class="empty"><b>${esc(lab)} wasn't tracked</b>There's no robot tracking for this match${stall ? `: ${stall}` : " yet. A match is tracked once its video is in (minutes after it's played when processing runs)."} Its score and teams are on the Schedule.
-          <div class="acts">${sched}<button type="button" id="routeretry">Try again</button></div></div>`
-        : `<div class="empty"><b>${esc(lab || "This page")} isn't built for ${esc(compName(ev))} yet</b>${stall || (p[1] === "selection" ? "Alliance-selection odds appear once the worker has enough of the schedule and results to project the rankings." : "The worker writes this page on its next pass once there's data for it.")}
+        : `<div class="empty"><b>${esc(lab || "This page")} isn't built for ${esc(compName(ev))} yet</b>${stall || (activeKey(p) === "odds" ? "Alliance-selection odds appear once the worker has enough of the schedule and results to project the rankings." : "The worker writes this page on its next pass once there's data for it.")}
           <div class="acts"><button type="button" id="routeretry">Try again</button></div></div>`;
     }
     const rb = document.getElementById("routeretry"); if (rb) rb.onclick = () => route(false);
     const rl = document.getElementById("routereload"); if (rl) rl.onclick = () => location.reload();
   }
+  me.root = $app.firstElementChild;
   done();
 }
+/** the pages the navigation lists (not one team, match or defender): on phones their heading is only the toolbar's title */
+const isList = p => { const k = activeKey(p); return ["teams", "schedule"].includes(k) ? p.length === 2 : p[2] === "defense" ? !p[3] : ["rankings", "picklist", "compare", "odds", "defense", "notes"].includes(k); };
 window.addEventListener("hashchange", () => route());
-FIELD.onload = () => { };
 // boot as soon as the DOM and all page scripts are in (not window "load", which also waits for fonts / images), and
 // start the URL's main JSON right away so it downloads while setup.js checks the session (saves a round trip).
-function bootPrefetch() {
-  const p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean), ok = s => /^[A-Za-z0-9_]{1,40}$/.test(s || "");
-  if (!p.length || CS.globalRoutes[p[0]] || !/^\d{4}[a-z0-9]{1,16}$/.test(p[0])) return;
+function prefetch(p) {
+  const ok = s => /^[A-Za-z0-9_]{1,40}$/.test(s || "");
+  if (!p.length || CS.globalRoutes[p[0]] || !EVK.test(p[0])) return;
   const ev = p[0], k = (p[2] || "").split("?")[0], want = [`${ev}/event.json`];
   if (!p[1] || p[1] === "dash") want.push(ok(k) && k !== "live" ? `${ev}/dash/${k}.json` : `${ev}/dashboard.json`);
   else if ((p[1] === "m" || p[1] === "a") && ok(k)) want.push(`${ev}/m/${k}.json`);
+  else if (p[1] === "match") want.push(`${ev}/schedule.json`);
   else if (p[1] === "t" && ok(k)) want.push(`${ev}/t/${k}.json`, `${ev}/scout.json`);
   else if (p[1] === "teams") want.push(`${ev}/scout.json`, `${ev}/dashboard.json`);
-  else if (p[1] === "selection") { const st = selTs(p); if (!SEL_TABS.has(p[2]) || p[2] === "odds") want.push(st ? `${ev}/selection/${st}.json` : `${ev}/selection.json`, `${ev}/selection/index.json`); }
-  else if (p[1] === "rankings" || p[1] === "schedule") want.push(`${ev}/${p[1]}.json`);
+  else if (p[1] === "selection") {
+    const st = selTs(p), t = activeKey(p);
+    want.push(...t === "odds" ? [st ? `${ev}/selection/${st}.json` : `${ev}/selection.json`] : t === "defense" ? [`${ev}/defense.json`, `${ev}/scout.json`] : [st && t === "picklist" ? `${ev}/scout/${st}.json` : `${ev}/scout.json`]);
+  } else if (p[1] === "rankings" || p[1] === "schedule") want.push(`${ev}/${p[1]}.json`);
   want.forEach(x => api(x).catch(() => { }));
 }
-function boot() { try { bootPrefetch(); } catch (e) { } route(); }
+/** once the first page is up: fetch the scripts of the admin-side pages this person can open, so they open at once (and offline) */
+async function warmLazy() {
+  await pageUp; await new Promise(r => setTimeout(r, 2500));
+  if (!CS.platform || !CS.user || (CS.sync && CS.sync.isOffline()) || (navigator.connection || {}).saveData) return;
+  const ks = Object.keys(LAZY).filter(k => { const i = CS.navItems.find(n => n.key === k); return i && (!CS.navAllowed || CS.navAllowed(i)); });
+  await Promise.all(ks.map(k => CS.need(k).catch(() => { })));
+  if (ks.length) CS.redrawNav();                                    // the robot check's "n waiting" badge comes with its script
+}
+function boot() { try { prefetch(location.hash.replace(/^#\/?/, "").split("/").filter(Boolean)); } catch (e) { } route(); warmLazy(); }
 if (document.readyState === "complete") boot(); else document.addEventListener("DOMContentLoaded", boot, { once: true });

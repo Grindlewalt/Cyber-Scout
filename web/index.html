@@ -14,6 +14,10 @@
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="themes.css">
+<!-- not loaded here: app.js (CS.need) fetches these when one of the named pages is opened, so scouts don't download the admin pages -->
+<link rel="cs-lazy" data-lazy="admin" href="admin.js">
+<link rel="cs-lazy" data-lazy="activity fixes" href="audit.js">
+<link rel="cs-lazy" data-lazy="sources" href="sources.js">
 </head>
 <body>
 <a class="skip" href="#app">Skip to content</a>
@@ -35,6 +39,7 @@
       Robots and fuel are tracked automatically from the broadcast video (robot tracking builds on
       <a href="https://github.com/samdev-7/autoscout">autoscout</a>), match data from
       <a href="https://www.thebluealliance.com">The Blue Alliance</a>. Team labels are inferred, check the confidence.
+      <a href="#/words">What the words mean</a>
     </footer>
   </div>
 </div>
@@ -43,19 +48,23 @@
 <script src="quant.js"></script>
 <script src="event.js"></script>
 <script src="player.js"></script>
-<script src="matchfield.js"></script>
 <script src="dash.js"></script>
 <script src="app.js"></script>
+<script src="matchfield.js"></script>
 <script src="setup.js"></script>
 <script src="sync.js"></script>
-<script src="admin.js"></script>
-<script src="audit.js"></script>
+<script src="pull.js"></script>
+<script src="qr.js"></script>
+<script src="ready.js"></script>
 <script src="notes.js"></script>
-<script src="sources.js"></script>
+<script src="picks.js"></script>
+<script src="brief.js"></script>
 <script src="rankings.js"></script>
 <script src="schedule.js"></script>
 <script src="teams2.js"></script>
 <script src="defense.js"></script>
+<script src="machines.js"></script>
 <script src="settings.js"></script>
+<script src="jump.js"></script>
 </body>
 </html>

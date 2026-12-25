@@ -1,6 +1,7 @@
 "use strict";
 /* rankings.js: #/<ev>/rankings. Live rankings + RP, projected rank range, district points (now / projected / P(DCMP)) and the
- * season-goal panel (odds, points needed, cutoff projection, value of each remaining match).
+ * season goal, folded above the table (odds, points needed, cutoff projection, value of each remaining match).
+ * Also the router of #/<ev>/selection/<picklist | compare | odds | defense>.
  * Data: api/<ev>/rankings.json (contract: live/strategy/README.md, "District points, season goals ..."). Missing blocks hide. */
 (function () {
   const H = s => esc(s);
@@ -21,6 +22,7 @@
     st.textContent = `
 .rk,.rk>*,.rk .card{min-width:0;max-width:100%}.rk .card{overflow:hidden}.rk .tablewrap{max-width:100%;overflow-x:auto}.rk .vrow>*,.rk .detbox>*{min-width:0}
 .rk .dtop{margin-bottom:12px}
+.rk .goalf{margin-bottom:var(--sp-4)}.rk .goalf .goalcard{border:0;padding:0;background:none;box-shadow:none}
 .rk .goalcard{display:grid;grid-template-columns:minmax(190px,240px) 1fr;gap:18px;align-items:start}
 .rk .bigp{font-family:var(--font-num);font-stretch:var(--num-stretch);font-size:52px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
 .rk .bigp small{display:block;font-family:var(--font);font-stretch:100%;font-size:var(--fs-foot);font-weight:500;color:var(--ink-2);margin-top:var(--sp-2)}
@@ -90,8 +92,10 @@
       return `<div class="tablewrap"><div class="small"><b>${H(evn?.name || e.event)}</b> ${CS.help("Goal odds given how this event goes: conditional, not causal.", "How to read these odds")}</div>
         <table class="mini"><thead><tr><th>Outcome</th><th class="num">Chance</th><th class="num">P(goal)</th></tr></thead><tbody>${rows}${rows2}</tbody></table></div>`;
     }).join("");
-    return `<section class="card goalcard">
-      <div><div class="muted small">Season goal: ${H(goalName)} · ${tn(g.team)} ${CS.help(`${g.dcmp ? `<span class="hl">DCMP capacity ${g.dcmp.capacity} (about ${n0(g.dcmp.points_slots_mean)} places left for points after award pre-qualifiers).</span>` : ""}<span class="hl">Model: ${H(g.model?.theta || "")}; ${g.model?.sims} simulated seasons, alliance score sd ${n0(g.model?.sigma_alliance)}. District points follow the game manual (first two events + DCMP).</span><span class="hl">Bar: green = your projected points (10–90%), yellow = projected cutoff.</span>`, "How the season goal is projected")}</div>
+    // one line until it's opened (remembered on this device), so the table is on the first screen
+    const need = g.points_still_needed;
+    return `<details class="fold card goalf"${lsGet("cs:goalopen", false) ? " open" : ""}><summary><b>Season goal: ${H(goalName)}</b> <span class="${col}">${P(p)}</span><span class="fold-s wide-only">${need > 0 ? `${n0(need)} more points for an even chance` : `${n0(g.current_points)} points now`}</span></summary><section class="goalcard">
+      <div><div class="muted small">${tn(g.team)}'s chance ${CS.help(`${g.dcmp ? `<span class="hl">DCMP capacity ${g.dcmp.capacity} (about ${n0(g.dcmp.points_slots_mean)} places left for points after award pre-qualifiers).</span>` : ""}<span class="hl">Model: ${H(g.model?.theta || "")}; ${g.model?.sims} simulated seasons, alliance score sd ${n0(g.model?.sigma_alliance)}. District points follow the game manual (first two events + DCMP).</span><span class="hl">Bar: green = your projected points (10–90%), yellow = projected cutoff.</span>`, "How the season goal is projected")}</div>
         <div class="bigp ${col}">${P(p)}<small>${g.awards ? H(g.awards.headline) + " · " : ""}90% range ${P(ci[0])}–${P(ci[1])}${g.p_dcmp != null ? ` · DCMP ${P(g.p_dcmp)}` : ""}${g.dcmp?.is_prequalified ? " · pre-qualified by award" : ""}</small></div>
         ${g.awards ? `<div class="small" style="margin-top:6px" title="${H(g.awards.note)}">${g.awards.contender ? `without awards ${P(g.awards.p_no_awards)}` : `+ random awards: <b>${P(g.awards.p_with_awards)}</b>`} · if we win Impact/EI: ${P(g.awards.p_if_impact_or_ei)}</div>` : ""}${bar}</div>
       <div>
@@ -106,11 +110,11 @@
         <h3>Events</h3>${evs || '<div class="muted small">No registered events.</div>'}
         ${vm ? `<h3>Value of each remaining qual ${CS.help("Change in goal odds if we win vs lose that qual.", "What this value means")}</h3>${vm}` : ""}
         ${vev ? `<h3>What each event is worth</h3><div class="grid2">${vev}</div>` : ""}
-      </div></section>`;
+      </div></section></details>`;
   }
 
   const COLS = [
-    ["rank", "Rk", r => r.rank, "num"], ["team", "Team", r => r.number, ""], ["rec", "W-L-T", r => r.record ? parseInt(r.record) : null, "num"],
+    ["rank", "Rank", r => r.rank, "num"], ["team", "Team", r => r.number, ""], ["rec", "W-L-T", r => r.record ? parseInt(r.record) : null, "num"],
     ["rp", "RP", r => r.rp, "num"], ["rs", "RS", r => r.rs, "num"], ["pr", "Proj. rank", r => r.projection?.rank_mean, ""],
     ["t8", "Top 8", r => r.projection?.p_top8, "num"], ["dn", "Dist. pts", r => r.district?.current, "num"],
     ["dp", "Projected pts", r => r.district?.projected, ""], ["dc", "DCMP", r => r.district?.p_dcmp, "num"]];
@@ -158,23 +162,24 @@
 
   CS.route("rankings", async function (ev) {
     css();
+    const here = CS.here();
     S = { ev, sort: S && S.ev === ev ? S.sort : { k: "rank", dir: 1 } };
     crumbs([[ev, `#/${ev}`], ["Rankings"]]);             // this page's title even if its data fails to load (MATCH-8)
     const [d, evj] = await Promise.all([api(`${ev}/rankings.json`), api(`${ev}/event.json`).catch(() => null)]);
-    const name = evj && evj.name || ev, allQ = d.quals_total && d.quals_played >= d.quals_total;
+    if (!here()) return;
+    const name = evj && evj.name || ev;
     // asof: the worker built these with data up to that time (a finished event), not a replay of this page
     crumbs([[name, `#/${ev}`], ["Rankings"]]); $updated.textContent = d.asof ? "data as of " + fmtD(d.asof) : ago(d.generated);
-    // "Latest data" while quals are still being played; it is only final once they're all in (MATCH-12)
-    $app.innerHTML = `<div class="dash rk"><div class="dtop"><div><h1>Rankings &amp; season goal</h1><div class="sub">${H(name)} · us = ${tn(d.team)}${d.district ? " · district " + H(d.district) : ""}</div></div></div>
-      ${`<div class="sc-banner"><b>${CS.latestLabel && CS.latestLabel(ev) !== "Latest data" ? H(CS.latestLabel(ev)) : allQ ? "All quals played" : "Latest data"}</b>${d.asof ? ` as of ${fmtD(d.asof)}` : ""}, not replay time${d.quals_played != null ? ` · ${d.quals_played}/${d.quals_total} quals played` : ""}. Replay: pick a time on <a href="#/${ev}/selection">Selection</a> or the <a href="#/${ev}/dash">Dashboard</a>.</div>`}
-      ${goalPanel(d)}<div style="height:16px"></div><div id="rk-table">${table(d)}</div></div>`;
+    $app.innerHTML = `<div class="dash rk"><div class="dtop"><div><h1>Rankings</h1><div class="sub">${H(name)}${d.district ? " · district " + H(d.district) : ""}</div></div></div>
+      ${dataBanner()}${goalPanel(d)}<div id="rk-table">${table(d)}</div></div>`;
+    const gf = $app.querySelector(".goalf"); if (gf) gf.ontoggle = () => lsSet("cs:goalopen", gf.open);
     wire(d);
     const iv = setInterval(async () => { try { const n = await api(`${ev}/rankings.json`); if (n.generated !== d.generated) route(false); } catch (e) { } }, 90000);
     cleanup.push(() => clearInterval(iv));
   });
-  CS.nav({ label: "Rankings", key: "rankings", href: ev => `#/${ev}/rankings`, order: 30, group: "day", icon: "rankings", tab: true });
+  CS.nav({ key: "rankings", href: ev => `#/${ev}/rankings` });
 
-  // ================================================================== Selection tab (#/<ev>/selection[/<ts>])
+  // ================================================================== Odds (#/<ev>/selection/odds[/<ts>])
   // Data: api/<ev>/selection.json (live) or selection/<ts>.json (replay snapshot, goals --asof <ts>), index in
   // selection/index.json. Contract: live/strategy/README.md "selection.json".
   const ROLE_SHORT = { captain: "captain", "first pick": "R1 pick", "second pick": "R2 pick", "not selected": "not picked" };
@@ -186,7 +191,7 @@
 
   function selPage(ev, d, times, ts, name) {
     const u = d.us, tm = tn(d.team);
-    const head = `<div class="dtop"><div><h1>Alliance selection</h1><div class="sub">${H(name || ev)} · us = ${tm} · projection ${d.asof ? "as of " + fmtDT(d.asof) : "on all data"} · ${d.quals_played ?? "?"}/${d.quals_total ?? "?"} quals played${d.asof ? " · replay snapshot: only data posted before that time" : ""}</div></div></div>`;
+    const head = `<div class="dtop"><div><h1>Alliance selection odds</h1><div class="sub">${H(name || ev)} · us = ${tm} · projection ${d.asof ? "as of " + fmtDT(d.asof) : "on all data"} · ${d.quals_played ?? "?"}/${d.quals_total ?? "?"} quals played${d.asof ? " · replay snapshot: only data posted before that time" : ""}</div></div></div>`;
     if (d.status !== "projected" && d.status !== "fixed" || !u) {
       if (d.actual) return head + `<section class="card"><h3 style="margin-top:0">Actual alliances (event finished)</h3>
         ${d.actual_us ? `<div class="need">${tm}: ${d.actual_us.seed ? `A${d.actual_us.seed} ${ROLE_SHORT[d.actual_us.role] || d.actual_us.role}` : "not selected"} · ${n0(d.actual_us.event_points)} event pts · DCMP ${P5(d.actual_us.p_dcmp)}</div>` : ""}
@@ -248,52 +253,62 @@
   function selEmpty(ev, name, times, ts) {
     const near = ts ? [...times].sort((a, b) => Math.abs(a - ts) - Math.abs(b - ts)).slice(0, 3).sort((a, b) => a - b) : [];
     const stall = CS.buildStall ? CS.buildStall(CS.platform && CS.user && CS.can("admin")) : "";      // paused / no TBA key / worker quiet (app.js)
-    return `<div class="dtop"><div><h2 class="sel-h2">Alliance selection odds</h2><div class="sub">${H(name)}</div></div></div>
+    return `<div class="dtop"><div><h1>Alliance selection odds</h1><div class="sub">${H(name)}</div></div></div>
       <section class="card"><div class="empty sel-empty">${ts
-        ? `<b>No selection projection at ${H(fmtDT(+ts))}.</b>${near.length ? ` Snapshots near that time: ${near.map(t => `<a href="#/${ev}/selection/${t}">${H(fmtDT(t))}</a>`).join(" · ")}.` : " This competition has no selection snapshots."}
-          <span class="muted">The latest projection (if there is one) is on <a href="#/${ev}/selection">Selection without a replay time</a>.</span>`
+        ? `<b>No selection projection at ${H(fmtDT(+ts))}.</b>${near.length ? ` Snapshots near that time: ${near.map(t => `<a href="#/${ev}/selection/odds/${t}">${H(fmtDT(t))}</a>`).join(" · ")}.` : " This competition has no selection snapshots."}
+          <span class="muted">The latest projection (if there is one) is on <a href="#/${ev}/selection/odds">Odds without a replay time</a>.</span>`
         : `<b>No alliance-selection projection for this competition.</b> It's built with the strategy data for district events and needs the
           simulation to have run. This competition may not be a district event, or the worker hasn't built it yet.${stall ? " " + stall : ""}
           <span class="muted">Rankings, the Picklist, Compare and Defense still work: <a href="#/${ev}/rankings">Rankings</a> · <a href="#/${ev}/selection/picklist">Picklist</a>.</span>`}</div></section>`;
   }
 
-  // ---- Selection is four tabs: Odds (the projection above), Picklist, Compare, Defense.
-  // #/<ev>/selection[/<ts>] = Odds (kept: old replay links), /odds[/<ts>], /picklist[/<ts>], /compare[/<teams>], /defense[/<team|defenders|team>]
-  const SELTABS = [["odds", "Odds", "rankings", "Chance of being a captain or picked, what DCMP needs, pitches"], ["picklist", "Picklist", "picklist", "Our ranked list: stars, do-not-pick, weights"],
-    ["compare", "Compare", "compare", "Two or three teams side by side"], ["defense", "Defense", "defense", "The most effective defenders, with clips"]];
-  const SELCSS = `
-.selx .sel-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 var(--sp-4);padding:5px;border-radius:var(--r-m);background:var(--surface-2);border:1px solid var(--line);width:fit-content;max-width:100%}
-.selx .sel-tabs a{display:inline-flex;align-items:center;gap:7px;min-height:38px;padding:6px 16px;border-radius:var(--r-p);color:var(--ink-2);text-decoration:none;font-weight:600;font-size:var(--fs-body);transition:background-color .15s var(--ease),color .15s var(--ease)}
-.selx .sel-tabs a svg{width:17px;height:17px;flex:none}.selx .sel-tabs a:hover{color:var(--ink);background:var(--surface)}
-.selx .sel-tabs a[aria-selected=true]{background:var(--accent-fill);color:var(--on-accent);box-shadow:0 2px 8px color-mix(in srgb,var(--accent) 30%,transparent)}
-.selx .sel-tabs a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.selx .sel-h{margin:0 0 var(--sp-3);font-size:var(--fs-foot);color:var(--ink-2)}
-.selx .sel-h2{margin:0;font-size:var(--fs-t2)}
-@media (max-width:640px){.selx .sel-tabs{width:100%;display:grid;grid-template-columns:repeat(4,1fr);gap:3px;padding:4px}.selx .sel-tabs a{flex-direction:column;gap:2px;padding:6px 2px;min-height:48px;font-size:11.5px;justify-content:center;text-align:center}}
-@media (prefers-reduced-motion:reduce){.selx .sel-tabs a{transition:none}}`;
-  CS.route("selection", async function (ev, a, b) {
+  // ---- Picks: the Picklist, Compare and (where the event has it) Odds; Defense is a Match day page at an address of the same family.
+  // #/<ev>/selection/picklist[/<ts>], /compare[/<teams>], /odds[/<ts>], /defense[/<team|defenders|team>]. Bare #/<ev>/selection
+  // is the Picklist and #/<ev>/selection/<ts> is Odds (app.js oldLink).
+  const TITLE = { picklist: "Picklist", compare: "Compare", odds: "Alliance selection odds", defense: "Defense" };
+  // Odds exist only for some events (district events, once the simulation ran): is there a live file or any replay snapshot?
+  // Remembered per device so the navigation doesn't jump; asked again after 10 minutes, or a day when it's there.
+  const oddsAsked = {};
+  function hasOdds(ev) {
+    const c = lsGet("cs:odds:" + ev, null), now = Date.now();
+    if (!oddsAsked[ev] && !(c && now - c.at < (c.v ? 864e5 : 6e5))) {
+      oddsAsked[ev] = true;
+      (async () => {
+        const has = async () => { try { const x = await api(`${ev}/selection/index.json`); if ((x.times || []).length) return true; } catch (e) { if (!/\b404\b/.test(e.message)) throw e; }
+          try { await api(`${ev}/selection.json`); return true; } catch (e) { if (!/\b404\b/.test(e.message)) throw e; return false; } };
+        await new Promise(r => setTimeout(r, 1500));                 // after the page's own files
+        const v = await has(); lsSet("cs:odds:" + ev, { v, at: now });
+        if (v !== !!(c && c.v)) CS.redrawNav();
+      })().catch(() => { }).finally(() => setTimeout(() => { oddsAsked[ev] = false; }, 6e4));
+    }
+    return !!(c && c.v);
+  }
+  CS.hasOdds = hasOdds;
+  CS.nav({ key: "defense", href: ev => `#/${ev}/selection/defense` });
+  CS.nav({ key: "picklist", href: (ev, ts) => `#/${ev}/selection/picklist${ts ? "/" + ts : ""}`, replay: true });
+  CS.nav({ key: "compare", href: ev => `#/${ev}/selection/compare` });
+  CS.nav({ key: "odds", href: (ev, ts) => `#/${ev}/selection/odds${ts ? "/" + ts : ""}`, replay: true, show: hasOdds });
+
+  CS.route("selection", async function (ev, tab, arg) {
     css();
-    if (!document.getElementById("sel-css")) { const st = document.createElement("style"); st.id = "sel-css"; st.textContent = SELCSS; document.head.appendChild(st); }
+    const here = CS.here();
     S = { ev, sort: S && S.ev === ev ? S.sort : { k: "rank", dir: 1 } };
-    const tab = SELTABS.some(t => t[0] === a) ? a : "odds", arg = SELTABS.some(t => t[0] === a) ? b : a;         // arg: replay time / teams / team
-    const ts = (tab === "odds" || tab === "picklist") && /^\d{9,12}$/.test(arg || "") ? arg : "";
-    const label = SELTABS.find(t => t[0] === tab)[1];
-    crumbs([[ev, `#/${ev}`], tab === "odds" ? ["Selection"] : ["Selection", `#/${ev}/selection`], ...(tab === "odds" ? [] : [[label]])]);             // this page's title even if its data fails to load (MATCH-8)
+    const ts = (tab === "odds" || tab === "picklist") && /^\d{9,12}$/.test(arg || "") ? arg : "", nav = CS.navItems.find(i => i.key === tab);
+    crumbs([[ev, `#/${ev}`], [nav.label]]);             // this page's title even if its data fails to load (MATCH-8)
     const evj = await api(`${ev}/event.json`), name = evj && evj.name || ev;
-    crumbs([[name, `#/${ev}`], tab === "odds" ? ["Selection"] : ["Selection", `#/${ev}/selection`], ...(tab === "odds" ? [] : [[label]])]);
-    const href = t => `#/${ev}/selection` + (t === "odds" ? "" : "/" + t) + (ts && (t === "odds" || t === "picklist") ? "/" + ts : "");
-    $updated.textContent = "";
-    $app.innerHTML = `<div class="selx"><div class="dtop"><div><h1>Selection</h1><div class="sub">${H(name)} · alliance odds, our picklist, side-by-side comparison and the best defenders</div></div></div>
-      <div class="sel-tabs" role="tablist" aria-label="Selection views">${SELTABS.map(([t, l, ic, tip]) => `<a role="tab" id="seltab-${t}" aria-selected="${t === tab}" aria-controls="selbody" href="${href(t)}" title="${H(tip)}"${t === tab ? ' tabindex="0"' : ""}>${CS.icon(ic)}<span>${l}</span></a>`).join("")}</div>
-      <div id="selbody" role="tabpanel" aria-labelledby="seltab-${tab}"></div></div>`;
+    if (!here()) return;
+    crumbs([[name, `#/${ev}`], [nav.label]]); $updated.textContent = "";
+    $app.innerHTML = `<div class="selx">${tab === "odds" ? "" : `<h1>${TITLE[tab]}</h1>`}
+      <div id="selbody"><div class="loading">Loading…</div></div></div>`;
     const host = document.getElementById("selbody");
     if (tab === "picklist") { host.innerHTML = `<div class="card" id="plhost"></div>`; return picklistPane(document.getElementById("plhost"), evj, ev); }
     if (tab === "compare") { host.innerHTML = `<div class="card" id="cmphost"></div>`; return comparePane(document.getElementById("cmphost"), evj, ev, arg || ""); }
     if (tab === "defense") {
       host.innerHTML = `<div id="dxhost"><div class="loading">Loading defense…</div></div>`;
-      if (!CS.defensePane) { host.innerHTML = `<div class="empty">The defense view isn't loaded.</div>`; return; }
-      try { await CS.defensePane(ev, arg || "", document.getElementById("dxhost")); }
-      catch (e) { if (!/404/.test(e.message)) throw e; host.innerHTML = `<div class="empty"><b>No defense data for ${H(name)} yet</b>Defense episodes are found in tracked matches; the worker writes them with the scouting data once matches are tracked.${CS.buildStall ? " " + CS.buildStall(CS.platform && CS.user && CS.can("admin")) : ""}</div>`; }
+      const dx = document.getElementById("dxhost");
+      if (!CS.defensePane) throw new ReferenceError("defense.js is missing");
+      try { await CS.defensePane(ev, arg || "", dx); }
+      catch (e) { if (!/404/.test(e.message)) throw e; if (!here()) return; host.innerHTML = `<div class="empty"><b>No defense data for ${H(name)} yet</b>Defense is found in tracked matches, so it appears once some matches are tracked.${CS.buildStall ? " " + CS.buildStall(CS.platform && CS.user && CS.can("admin")) : ""}</div>`; }
       return;
     }
     // Odds
@@ -302,9 +317,9 @@
     try { d = await api(ts ? `${ev}/selection/${ts}.json` : `${ev}/selection.json`); }
     catch (e) { if (!/404/.test(e.message)) throw e; }
     const idx = await idxP;
+    if (!here()) return;
     if (!d) { host.innerHTML = `<div class="dash rk">${selEmpty(ev, name, idx.times || [], ts ? +ts : 0)}</div>`; return; }
     $updated.textContent = d.asof ? "replay " + fmtDT(d.asof) : ago(d.generated);
-    host.innerHTML = `<div class="dash rk">${selPage(ev, d, idx.times || [], ts, name).replace(/<h1>Alliance selection<\/h1>/, '<h2 class="sel-h2">Alliance selection odds</h2>')}</div>`;
+    host.innerHTML = `<div class="dash rk">${selPage(ev, d, idx.times || [], ts, name)}</div>`;
   });
-  CS.nav({ label: "Selection", key: "selection", href: (ev, ts) => `#/${ev}/selection` + (ts ? "/" + ts : ""), order: 40, group: "picks", icon: "selection", replay: true });
 })();

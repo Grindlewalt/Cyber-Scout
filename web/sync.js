@@ -6,14 +6,19 @@
 //                   answers it served from its cache, which drives the connection pill and the toolbar's "Saved copy · as of".
 //                   CS.app GETs of scouting data (competitions, notes, picklists, identity fixes) fall back to a copy in
 //                   IndexedDB when the server is slow (4 s) or unreachable.
-//   writes          browser mode: notes, picklist and identity-fix writes carry an Idempotency-Key; when the server can't be
-//                   reached they go to an IndexedDB outbox and are sent in order later (Background Sync where supported, else
+//   writes          browser mode: notes, picklist and identity-fix writes carry an Idempotency-Key and are written to an
+//                   IndexedDB outbox before they are sent, so closing the page on a dead link loses nothing. No answer in 2 s:
+//                   the page goes on with {queued:true}. The rest is sent in order later (Background Sync where supported, else
 //                   online / focus / visibility), back-off on failure, 409 picklist conflicts offer "keep mine / take theirs".
 //                   Client mode: the Client queues them itself (202 {queued:true}).
-//   offline copy    browser mode: "Save this event for offline" = app/v1/sync/manifest + sync/bundle (gzip tar, unpacked here)
-//                   into the cache "cs-ev-<ev>" that sw.js reads.
+//   offline copy    browser mode: app/v1/sync/manifest + sync/bundle (gzip tar, unpacked here) into the cache "cs-ev-<ev>" that
+//                   sw.js reads. The main pages of the competition on screen (tier "core", about 1 MB) are kept without asking;
+//                   "Save this event on this phone" adds match replays, plans and earlier times (tier "all").
+//   signed out      a session that ended on the server (a week unused, 30 days, a password change) doesn't take the copy on this
+//                   device away: CS.session.expired, one bar "Sign in to sync" (CS-1). Signing out does.
 //   UI              connection pill (sidebar footer, or the toolbar on phones / Top bar / Command / hidden sidebar), toasts
-//                   (CS.toast), the Connection sheet (pill click), Settings sections, #/connect (Client first run).
+//                   (CS.toast), the Connection sheet (pill click), Settings sections, the "Ready for the venue" card,
+//                   #/connect (sign in with a key or an invite link; the Client's first run).
 // Storage: IndexedDB "cyberscout" {outbox, reads, kv}; localStorage cs:sync:user (last signed-in user, for offline use).
 (function () {
   const ME = (document.currentScript && document.currentScript.src) || "";
@@ -22,8 +27,8 @@
   const CACHE_OK = "caches" in window && window.isSecureContext;
   const EVP = "cs-ev-", CHUNK = 8 << 20, EVK_RE = /^\d{4}[a-z0-9]{1,16}$/;
   const S = CS.sync = { mode: null, status: null, ver: VER };
-  const NET = { state: "online", lastFresh: 0, lastSync: 0, toastAt: 0 };
-  let OB = [], SAVED = {}, JOB = null, FLUSHING = false, asof = null;
+  const NET = { state: "online", lastFresh: 0, lastSync: 0, toastAt: 0, slow: false };
+  let OB = [], SAVED = {}, SAVED_READY = false, JOB = null, FLUSHING = false, asof = null, young = null;
 
   // ================================================================ small helpers
   const enc = encodeURIComponent;
@@ -44,6 +49,7 @@
   };
   const clock = ms => { const d = new Date(ms), t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     return new Date().toDateString() === d.toDateString() ? t : d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + t; };
+  const oldTxt = ms => agoTxt(ms).replace(/ ago$/, " old");
   const who = u => (u && typeof u === "object" ? u.display_name || u.username : u) || "someone";
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
   const curEv = () => {
@@ -58,7 +64,11 @@
     if (opt && opt.signal) opt.signal.addEventListener("abort", () => ac.abort());
     try { return await fetch(url, Object.assign({}, opt, { signal: ac.signal })); } finally { clearTimeout(t); }
   }
-  /** "scout.grantrindal.dev" -> https://scout.grantrindal.dev, "10.0.0.58:7560" -> http://10.0.0.58:7560; null if not an address */
+  /** what this device is called in sentences */
+  const DEV = /iPad|Tablet/i.test(navigator.userAgent) || (/Android/i.test(navigator.userAgent) && !/Mobile/i.test(navigator.userAgent)) || (/Mac/.test(navigator.platform || "") && navigator.maxTouchPoints > 1) ? "tablet"
+    : /iPhone|iPod|Android/i.test(navigator.userAgent) ? "phone" : "computer";
+  S.device = DEV;
+  /** "scout.example.org" -> https://scout.example.org, "192.168.1.20:7560" -> http://192.168.1.20:7560; null if not an address */
   function normServer(v) {
     let s = String(v || "").trim();
     if (!s || /\s/.test(s)) return null;      // ("not a url!!" must not become http://not%20a%20url!!)
@@ -129,7 +139,8 @@
     return S.mode;
   })();
   S.needsServer = () => S.mode === "client" && !!S.status && !S.status.server;
-  S.isOffline = () => S.mode === "client" ? !S.status || !S.status.online : NET.state !== "online";
+  const expired = () => !!(CS.session && CS.session.expired);
+  S.isOffline = () => expired() || (S.mode === "client" ? !S.status || !S.status.online : NET.state !== "online");
 
   // ---- the signed-in user, remembered so the app still opens (read-only data + outbox) when the server can't be reached
   S.rememberUser = u => { if (u && u.role) lsPut("cs:sync:user", JSON.stringify({ id: u.id, username: u.username, display_name: u.display_name, role: u.role })); };
@@ -137,14 +148,43 @@
   S.offlineSession = () => {
     let u = null; try { u = JSON.parse(lsGet("cs:sync:user") || "null"); } catch (e) { }
     if (S.mode === "client") {
-      const su = S.status && S.status.user; if (!su) return null;
+      const su = S.status && (S.status.user || S.status.local_user); if (!su) return null;
       u = Object.assign({}, u && u.display_name === su.display_name ? u : {}, su);
     }
     if (!u || !u.role) return null;
     return { user: u, configured: true, setup_required: false, offline: true, csrf: "" };
   };
-  S.signedOut = () => {      // browser mode, Sign out: forget the user, drop what was cached while browsing (saved events stay)
+  /** the server says nobody is signed in, but this device was and has a copy: the session to go on reading it with (changes
+   *  wait), or null = show the sign-in page. The Client says so itself (status.local_user: not after Sign out). */
+  S.expiredSession = async () => {
+    if (S.mode === "client" ? !(S.status && S.status.local_user) : !CACHE_OK || !Object.keys((await kvGet("saved")) || {}).length) return null;
+    const s = S.offlineSession();
+    return s && Object.assign(s, { expired: true, client: S.mode === "client" });
+  };
+  /** signed in here just now (password, key or link): send what waited */
+  S.signedIn = u => {
+    let was = null; try { was = JSON.parse(lsGet("cs:sync:user") || "null"); } catch (e) { }
+    if (was && u && was.id !== u.id && S.mode === "browser") S.signedOut();          // someone else now: not with the last person's pages
+    S.rememberUser(u);
+    if (S.mode === "browser") { markOk(true); setTimeout(() => { flush(true); keepCore(); }, 1500); }
+    paint();
+  };
+  /** a site file from this device's own copy (setup.js api(), when the server won't give it to a signed-out device) */
+  S.saved = async p => {
+    if (!CACHE_OK) return undefined;
+    const u = absUrl("api/" + p), m = /^(\d{4}[a-z0-9]{1,16})\//.exec(p), at = r => +(r.headers.get("x-cs-at") || 0); let best = null;
+    for (const n of ["cs-data", m && EVP + m[1]]) {
+      if (!n || !await caches.has(n)) continue;
+      const r = await (await caches.open(n)).match(u, { ignoreVary: true }); if (r && (!best || at(r) > at(best))) best = r;
+    }
+    if (!best) return undefined;
+    if (m && at(best)) noteAsOf(at(best));
+    return best.json();
+  };
+  S.signedOut = () => {      // browser mode, Sign out: forget the user, drop what was kept without asking (events someone saved stay)
     S.forget();
+    for (const r of Object.values(SAVED)) if (r.tier === "core") { delete SAVED[r.ev]; caches.delete(EVP + r.ev).catch(() => { }); kvSet("files:" + r.ev, undefined); }
+    kvSet("saved", SAVED); coreTry = 0;
     idb("reads", "readwrite", s => s.clear()).catch(() => { });
     if (SW_OK && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: "clear-data" });
   };
@@ -168,7 +208,7 @@
     paint();
   }
   function markOk(fresh) {
-    if (fresh) { const was = NET.lastFresh; NET.lastFresh = Date.now(); if (NET.state === "online" && Date.now() - was > 20000) paintSoon(); }
+    if (fresh) { NET.slow = false; const was = NET.lastFresh; NET.lastFresh = Date.now(); if (NET.state === "online" && Date.now() - was > 20000) paintSoon(); }
     setNet("online");
   }
   function markFail() { if (S.mode === "browser") setNet(navigator.onLine === false ? "offline" : "unreachable"); else if (S.mode === "client") refresh(); }
@@ -192,23 +232,36 @@
     if (S.mode !== "browser") return;
     const src = r.headers.get("x-cs-src"), at = +(r.headers.get("x-cs-at") || 0);
     if (src === "offline" || src === "none") { markFail(); if (at) noteAsOf(at); }
-    else if (src === "stale") { if (at) noteAsOf(at, true); }
+    else if (src === "stale") { if (at) noteAsOf(at, true); slowLink(); }
     else if (r.status >= 502) markFail();
-    else markOk(true);
+    else markOk(r.status !== 401);
   };
+  /** a saved copy was shown because nothing came back in time. Slow, or a Wi-Fi that is connected but dead? Ask once: no
+   *  answer in 8 s means the server can't be reached, and the pill and pages say so (OFF-4) */
+  let askedAt = 0, asking = 0;
+  function slowLink() {
+    if (!NET.slow) { NET.slow = true; paintSoon(); }
+    if (S.mode !== "browser" || NET.state !== "online" || asking) return;
+    asking = setTimeout(() => {
+      askedAt = Date.now();
+      fetchT("app/v1/info", { cache: "no-store", credentials: "same-origin" }, 8000).then(r => { if (r.status >= 502) markFail(); }, () => markFail()).finally(() => { asking = 0; });
+    }, Math.max(0, 10000 - (Date.now() - askedAt)));
+  }
+  S.slow = slowLink;
   S.lost = () => markFail();
 
   // ---- "Saved copy · as of …" in the toolbar subtitle, per page
   function noteAsOf(at, slowOnly) {
-    if (slowOnly && Date.now() - at < 120000) return;
-    if (!asof || at < asof) { asof = at; paintAsOf(); }
+    if (slowOnly && Date.now() - at < 120000) { if (!young || at < young) young = at; return; }      // (seconds old: only worth a word once the server is known to be gone)
+    if (!asof || at < asof) { asof = at; paintAsOf(); paintSoon(); }
   }
   const narrow = matchMedia("(max-width: 760px)");
   function paintAsOf() {
     let el = document.getElementById("asof");
     if (!el) { const sub = document.getElementById("tbsub"); if (!sub) return; el = document.createElement("span"); el.id = "asof"; sub.appendChild(el); }
-    // phones: the short form, so the time (the useful part) isn't the bit that gets cut off (CLIENT-14)
-    el.textContent = asof ? (narrow.matches ? `Saved ${clock(asof)}` : `Saved copy · as of ${clock(asof)}`) : "";
+    // phones: the connection bar has the age (OFF-7: it was cut to "Sa…" here); only without that bar, the short form
+    const inBar = narrow.matches && !/^(online|sync)$/.test(pillState().k);
+    el.textContent = !asof || inBar ? "" : narrow.matches ? `Saved ${clock(asof)}` : `Saved copy · as of ${clock(asof)}`;
     el.title = asof ? `This page shows data saved on this device ${agoTxt(asof)}: the server couldn't be reached (or was slow). It refreshes by itself when the connection is back.` : "";
   }
   try { narrow.addEventListener("change", () => { if (asof) paintAsOf(); }); } catch (e) { }
@@ -225,14 +278,15 @@
    *  online). The page shows no saved data, so the toolbar's "Saved copy · as of" goes too (CLIENT-7, CLIENT-14). */
   S.offlineHint = () => {
     if (!S.isOffline()) return "";
-    asof = null; paintAsOf();
+    asof = young = null; paintAsOf(); paintSoon();
+    if (expired()) return `<b>This page isn't in this ${DEV}'s copy</b>The server signed this ${DEV} out, so only what was kept here opens. <a href="#/login">Sign in</a> to get everything again.`;
     if (S.mode === "client" && !S.status) return `<b>The Cyber-Scout Client isn't running</b>This page comes from the Cyber-Scout Client on this computer, and it stopped answering. ${CLIENT_START}`;
     if (S.mode === "client") {
       const st = S.status;
       return `<b>This page isn't on this computer yet</b>The Cyber-Scout server${st.server ? ` (${esc(S.host(st.server))})` : ""} can't be reached${st.offline_reason ? ` (${esc(st.offline_reason)})` : ""}, and this computer's copy doesn't have this page${st.last_sync ? ` (last sync ${esc(clock(st.last_sync * 1000))})` : ""}. Pages that were synced still open; this one comes with the first sync after the server is back.`;
     }
     return `<b>This page isn't saved on this device</b>${navigator.onLine === false || NET.state === "offline" ? "This device has no connection" : "The Cyber-Scout server can't be reached"}, and this page wasn't opened or saved while it could be. ${CACHE_OK
-      ? "Next time you're online, use “Save this event for offline” in the connection menu to keep every page of a competition." : "Offline copies need the secure (https://) address of this site."}`;
+      ? `The main pages of a competition are kept by themselves. For match replays and plans too, use “Save this event on this ${DEV}” in the connection menu while you're online.` : "A browser only keeps pages on an https address."}`;
   };
   /** one phrasing per mode for "your change is queued" (toasts, notes, identity fixes; CLIENT-28) */
   S.queuedMsg = () => S.mode === "client" ? "Saved on this computer. It's sent when the server is back." : "Saved on this device. It's sent when the connection to the server is back.";
@@ -241,8 +295,8 @@
   S.readInfo = path => RINFO.get(path) || null;
   // every page starts without one (setup.js wraps route() first; this wraps that)
   const prevRoute = route;
-  route = function (scroll) { takeKeyLink(); asof = null; paintAsOf(); return prevRoute(scroll); };
-  /** #/connect?k=<connection key> (the Client installer opens that): keep the key in memory for the Connect page, which
+  route = function (scroll) { takeKeyLink(); asof = young = null; paintAsOf(); drawBar(); venueCard(); return prevRoute(scroll); };
+  /** #/connect?k=<connection key> (an invite link or QR code, and what the Client installer opens): keep the key in memory for the Connect page, which
    *  uses it once, and take it out of the address bar and history before any other code sees it. Runs before the
    *  route checks (a "?k=" segment isn't a page, and the sign-in redirect would drop it). */
   let KEYLINK = null;
@@ -259,6 +313,9 @@
   const READ_OK = /^(events|sync\/events|events\/[^/?]+\/(notes\?[^#]*|picklists\/[\w-]+|overrides))$/;
   const QUEUE_OK = [/^events\/[^/]+\/notes$/, /^notes\/\d+(\/restore)?$/, /^events\/[^/]+\/picklists\/[\w-]+$/,
     /^events\/[^/]+\/overrides\/[^/]+$/, /^events\/[^/]+\/override-requests\/[^/]+\/(approve|reject)$/];
+  const INFLIGHT = new Set();       // keys of the changes on their way right now (the outbox leaves those alone)
+  // no answer, or the session ended there: neither says anything about the change or the data, so go on with what's here
+  const away = e => netErr(e) || e.status === 401;
   const netErr = e => !e.status || e.status === 502 || e.status === 503 || e.status === 504 || !!(e.data && e.data.offline);
   const uidOf = u => u ? String(u.id ?? u.username ?? u.display_name ?? "") : "";
   CS.app = async function (method, path, body, opts) {
@@ -271,19 +328,36 @@
         return d;
       } catch (e) { if (netErr(e) && !/^auth\//.test(path)) markFail(); throw e; }
     }
-    const key = uuid();
-    if (navigator.onLine === false || NET.state !== "online" || pendingMine().length) {      // keep the order: behind what's waiting
-      const it = await enqueue(method, path, body, key); flush(); return { queued: true, id: it.seq };
+    if (S.isOffline() || navigator.onLine === false || pendingMine().length) {      // keep the order: behind what's waiting
+      const it = await enqueue(method, path, body); flush(); return { queued: true, id: it.seq };
     }
-    try {
-      const d = await rawApp(method, path, body, Object.assign({}, opts, { timeout: 20000, headers: Object.assign({ "Idempotency-Key": key }, opts && opts.headers) }));
-      markOk(); return d;
-    } catch (e) {
-      if (!netErr(e)) throw e;                              // the server answered: a real error for the page to show
-      markFail();
-      const it = await enqueue(method, path, body, key);     // same key: if it did arrive, the server replays instead of applying twice
+    // on disk first, then on the wire: a page closed on a dead link loses nothing (OFF-6). Same key all along: if a try did
+    // arrive, the server replays its answer instead of applying the change twice.
+    const it = newItem(method, path, body), kept = store(it); let shown = false;
+    await Promise.race([kept, sleep(400)]);
+    const show = () => { if (shown) return; shown = true; OB.push(it); obChanged(); };
+    INFLIGHT.add(it.key);
+    const sent = rawApp(method, path, body, Object.assign({}, opts, { timeout: 25000, headers: Object.assign({ "Idempotency-Key": it.key }, opts && opts.headers) }))
+      .then(d => ({ d }), e => ({ e }));
+    const done = sent.then(async r => {
+      await Promise.race([kept, sleep(2000)]);
+      INFLIGHT.delete(it.key);
+      if (r.e && (away(r.e) || (shown && r.e.status === 429))) {
+        // (a request that never left this device isn't a try: the next save of the same list may still replace it)
+        if (r.e.status !== 401 && navigator.onLine !== false) backoff(it, netErr(r.e) ? "Couldn't reach the server" : r.e.message);
+        if (netErr(r.e)) markFail();
+        show(); askSync(); scheduleFlush(); return { queued: true, id: it.seq };
+      }
+      if (!shown) { await delIt(it); if (r.e) throw r.e; markOk(); return r.d; }          // in time: the page gets the server's own answer
+      const res = r.e ? await refused(it, r.e.status, r.e.data) : (await accepted(it, r.d), null);       // late: like a change sent from the outbox
+      sentToast(res ? 0 : newlySent([it.key]), res === "conflict" ? 1 : 0, res === "failed" ? 1 : 0); obChanged(); flush(true);
       return { queued: true, id: it.seq };
-    }
+    });
+    done.catch(() => { });
+    const first = await Promise.race([done.then(d => ({ d }), e => ({ e })), sleep(2000)]);
+    if (!first) { show(); return { queued: true, id: it.seq }; }
+    if (first.e) throw first.e;
+    return first.d;
   };
   async function read(path, go) {
     if (!READ_OK.test(path)) {
@@ -297,10 +371,10 @@
     if (!ok) return net.catch(e => { if (netErr(e)) markFail(); throw e; });
     const page = /^events\/[^/?]+\//.test(path);     // the competition list (sidebar) doesn't make a page "as of"
     const asOf = slow => { RINFO.set(path, { at: ok.at, saved: true }); if (page) noteAsOf(ok.at, slow); };
-    if (S.isOffline() && (S.mode === "client" || navigator.onLine === false)) { net.catch(() => { }); asOf(); return ok.d; }
+    if (expired() || (S.isOffline() && (S.mode === "client" || navigator.onLine === false))) { net.catch(() => { }); asOf(); return ok.d; }
     const r = await Promise.race([net.then(d => ({ d }), e => ({ e })), sleep(4000).then(() => null)]);
-    if (!r) { net.catch(() => { }); asOf(true); return ok.d; }
-    if (r.e) { if (!netErr(r.e)) throw r.e; markFail(); asOf(); return ok.d; }
+    if (!r) { net.catch(() => { }); asOf(true); slowLink(); return ok.d; }
+    if (r.e) { if (!away(r.e)) throw r.e; if (netErr(r.e)) markFail(); asOf(); return ok.d; }
     return r.d;
   }
 
@@ -338,19 +412,24 @@
         current: (r && r.detail && typeof r.detail === "object" && r.detail.current) || null, server: x.server, held: cHeld(x) }; });
   }
   const loadOB = () => idb("outbox", "readonly", s => s.getAll()).then(l => (l || []).sort((a, b) => a.seq - b.seq), () => OB);
+  // (leaves out a change its page is still waiting on: not queued yet, as far as anyone can see)
+  const fromDisk = l => l.filter(x => !INFLIGHT.has(x.key) || OB.some(y => y.seq === x.seq)).map(x => Object.assign(OB.find(y => y.seq === x.seq) || {}, x));
   const saveIt = it => idb("outbox", "readwrite", s => s.put(Object.assign({}, it))).catch(() => { });
   const delIt = it => { OB = OB.filter(x => x.seq !== it.seq); return idb("outbox", "readwrite", s => s.delete(it.seq)).catch(() => { }); };
   function obChanged() { paint(); document.dispatchEvent(new CustomEvent("cs:outbox")); }
-  async function enqueue(method, path, body, key) {
+  const newItem = (method, path, body) => ({ key: uuid(), method, path, body, at: Date.now(), uid: uidOf(CS.user), csrf: CS.csrf ? CS.csrf() : "", state: "pending", tries: 0, next: 0 });
+  async function store(it) {
+    try { const seq = await idb("outbox", "readwrite", s => s.add(it)); it.seq = seq; }
+    catch (e) { it.seq = -Date.now(); }                     // no IndexedDB (private window): kept for this page only
+  }
+  const askSync = () => { if (SW_OK) navigator.serviceWorker.ready.then(r => r.sync && r.sync.register("cs-outbox")).catch(() => { }); };
+  async function enqueue(method, path, body) {
     const uid = uidOf(CS.user);
     // a picklist save replaces an earlier one that was never tried: only the latest list matters
     const prev = method === "PUT" && /\/picklists\//.test(path) && OB.find(x => x.state === "pending" && !x.tries && x.method === "PUT" && x.path === path && x.uid === uid);
     if (prev) { prev.body = body; prev.at = Date.now(); await saveIt(prev); obChanged(); return prev; }
-    const it = { key: key || uuid(), method, path, body, at: Date.now(), uid, csrf: CS.csrf ? CS.csrf() : "", state: "pending", tries: 0, next: 0 };
-    try { it.seq = await idb("outbox", "readwrite", s => s.add(it)); }
-    catch (e) { it.seq = -Date.now(); }                     // no IndexedDB (private window): kept for this page only
-    OB.push(it); obChanged();
-    if (SW_OK) navigator.serviceWorker.ready.then(r => r.sync && r.sync.register("cs-outbox")).catch(() => { });
+    const it = newItem(method, path, body);
+    await store(it); OB.push(it); obChanged(); askSync();
     return it;
   }
   let flushT = 0;
@@ -360,7 +439,7 @@
     flushT = setTimeout(flush, Math.max(1500, Math.min(...due) - Date.now()));
   }
   async function flush(manual) {
-    if (S.mode !== "browser" || FLUSHING || !CS.user || (CS.session && CS.session.offline && NET.state !== "online")) return;
+    if (S.mode !== "browser" || FLUSHING || !CS.user || expired() || (CS.session && CS.session.offline && NET.state !== "online")) return;
     // offline / server unreachable: don't even try (the probe flushes once it's back). A try would count against the
     // change, and an untried picklist save can still be replaced by the next one (one save per list, CLIENT-6).
     if (navigator.onLine === false || NET.state !== "online") return;
@@ -369,9 +448,9 @@
     let sent = 0, conflicts = 0, failed = 0;
     const sentKeys = [];
     const run = async () => {
-      const fresh = await loadOB();                          // the service worker may have sent some already
-      OB = fresh.map(x => Object.assign(OB.find(y => y.seq === x.seq) || {}, x));
+      OB = fromDisk(await loadOB());                         // the service worker may have sent some already
       for (const it of pendingMine()) {
+        if (INFLIGHT.has(it.key)) break;                       // its own request is still out: it goes first
         if (!manual && (it.next || 0) > Date.now()) continue;
         it.state = "sending"; paint();
         let r, d = null;
@@ -385,18 +464,10 @@
           markFail(); break;
         }
         if (r.status !== 204) { try { d = await r.json(); } catch (e) { } }
-        if (r.ok) {
-          await delIt(it); sent++; sentKeys.push(it.key); markOk();
-          await rebaseAfter(it, d);
-          document.dispatchEvent(new CustomEvent("cs:sent", { detail: { path: it.path, method: it.method, data: d } }));
-          continue;
-        }
+        if (r.ok) { sent++; sentKeys.push(it.key); await accepted(it, d); continue; }
         if (r.status === 401) { it.state = "pending"; await saveIt(it); if (CS.reauth) CS.reauth(); break; }
         if (r.status >= 500 || r.status === 408 || r.status === 429) { backoff(it, errText(d, r.status)); if (r.status >= 502) markFail(); break; }
-        const cur = r.status === 409 && d && d.detail && d.detail.current;
-        if (cur && /\/picklists\//.test(it.path)) { it.state = "conflict"; it.current = cur; conflicts++; }
-        else { it.state = "failed"; failed++; it.error = CS.writeErr ? CS.writeErr({ status: r.status, message: errText(d, r.status) }) : errText(d, r.status); }
-        it.status = r.status; await saveIt(it);
+        if (await refused(it, r.status, d) === "conflict") conflicts++; else failed++;
       }
     };
     // no Web Lock with the service worker's Background Sync: both send with the same Idempotency-Key, so a change
@@ -409,6 +480,20 @@
     }
     sentToast(newlySent(sentKeys), conflicts, failed);
     obChanged(); scheduleFlush();
+  }
+  /** the server took a queued change */
+  async function accepted(it, d) {
+    await delIt(it); markOk();
+    await rebaseAfter(it, d);
+    document.dispatchEvent(new CustomEvent("cs:sent", { detail: { path: it.path, method: it.method, data: d } }));
+  }
+  /** ... or said no: "conflict" (someone else saved the picklist meanwhile: it asks) or "failed" (what was written is kept) */
+  async function refused(it, status, d) {
+    const cur = status === 409 && d && d.detail && d.detail.current;
+    if (cur && /\/picklists\//.test(it.path)) { it.state = "conflict"; it.current = cur; }
+    else { it.state = "failed"; it.error = CS.writeErr ? CS.writeErr({ status, message: errText(d, status) }) : errText(d, status); }
+    it.status = status; await saveIt(it);
+    return it.state;
   }
   /** a picklist save was accepted: later queued saves of the same list made on top of it (same base_version, i.e.
    *  offline after it) now build on the version it created instead of conflicting with it (CLIENT-2) */
@@ -477,7 +562,14 @@
     return { t: `${it.method} ${p}` };
   }
 
-  // ================================================================ "Save this event for offline" (browser mode)
+  // ================================================================ the copy of a competition on this device (browser mode)
+  // tier "core": what the pages of a competition need (Dashboard, Teams, spec sheets, Schedule, Rankings, Defense), about 1 MB
+  // to download, kept by itself. "all": match replays, plans and earlier times too. Never the ball tracks (*.fuel.json: more
+  // than half of everything, only drawn over the overhead video) and never videos.
+  const MORE_RE = /^(?:(?:m|mp|dash|scout)\/|defense_clips\.json$)/;
+  const inTier = (p, ev, tier) => okPath(p) && !/\.fuel\.json$/.test(p) && (tier === "all" || !p.startsWith(`api/${ev}/`) || !MORE_RE.test(p.slice(ev.length + 5)));
+  const WIRE = 5;                             // the files are about 5 times smaller on the wire than in the manifest (measured: 5.2-6)
+  const about = b => b == null ? "" : `about ${b / WIRE < 1048576 ? "1 MB" : `${Math.round(b / WIRE / 1048576)} MB`}`;
   const absUrl = p => new URL(p, document.baseURI).href;
   const okPath = p => typeof p === "string" && /^api\/[\w\-./]+$/.test(p) && !p.includes("..");
   const ctype = p => /\.json$/.test(p) ? "application/json" : /\.jpe?g$/.test(p) ? "image/jpeg" : /\.png$/.test(p) ? "image/png" : /\.mp4$/.test(p) ? "video/mp4" : "application/octet-stream";
@@ -560,16 +652,18 @@
     if (cur.length) out.push(cur);
     return out;
   }
-  async function saveEvent(ev, quiet) {
-    if (!CACHE_OK) throw new Error("offline copies need this site's secure (https) address");
+  async function saveEvent(ev, tier, quiet) {
+    if (!CACHE_OK) throw new Error("a browser only keeps pages on an https address");
+    if (JOB && JOB.quiet && !quiet) { JOB.ac.abort(); for (let i = 0; JOB && i < 100; i++) await sleep(50); }      // asked for: the background one gives way
     if (JOB) throw new Error("already saving " + evName(JOB.ev));
     const ac = new AbortController();
     JOB = { ev, done: 0, total: 0, quiet: !!quiet, ac }; paint();
     try {
       const meta = SAVED[ev], files = (await kvGet("files:" + ev)) || {};      // also what an interrupted save already got
-      const since = meta && meta.cursor && await caches.has(EVP + ev) ? meta.cursor : null;
+      // (a copy made before there were tiers, or the first full one: list everything once; what's here already isn't fetched again)
+      const since = meta && meta.tier === tier && meta.cursor && await caches.has(EVP + ev) ? meta.cursor : null;
       const man = await getJSON(`app/v1/sync/manifest?ev=${enc(ev)}${since ? "&since=" + enc(since) : ""}`, ac.signal);
-      const cache = await caches.open(EVP + ev), list = (man.files || []).filter(f => okPath(f.path));
+      const cache = await caches.open(EVP + ev), list = (man.files || []).filter(f => inTier(f.path, ev, tier));
       const have = man.full || !since ? {} : files;    // (a full listing starts over, keeping files whose sha256 still matches)
       if (man.full || !since) {           // a full listing: anything not in it is gone
         const keep = new Set(list.map(f => absUrl(f.path)));
@@ -597,11 +691,11 @@
         await kvSet("files:" + ev, have);
       }
       const all = Object.values(have);
-      SAVED[ev] = { ev, name: evName(ev), cursor: man.cursor || null, bytes: all.reduce((a, f) => a + (f.size || 0), 0), count: all.length, at: Date.now() };
+      SAVED[ev] = { ev, tier, name: evName(ev), cursor: man.cursor || null, bytes: all.reduce((a, f) => a + (f.size || 0), 0), count: all.length, at: Date.now() };
       await kvSet("files:" + ev, have); await kvSet("saved", SAVED);
       NET.lastSync = Date.now(); markOk(true);
       if (!quiet) {
-        toast(`${evName(ev)} is saved on this device. Its pages open without a connection.`, { kind: "good" });
+        toast(`${evName(ev)} is saved on this ${DEV}. You can lose Wi-Fi now.`, { kind: "good" });
         if (navigator.storage && navigator.storage.persist) navigator.storage.persisted().then(p => p || navigator.storage.persist()).then(() => storageLine(true)).catch(() => { });
       }
       return need.length;
@@ -611,20 +705,38 @@
     if (JOB && JOB.ev === ev) JOB.ac.abort();
     if (CACHE_OK) await caches.delete(EVP + ev);
     delete SAVED[ev]; await kvSet("files:" + ev, undefined); await kvSet("saved", SAVED);
+    lsPut("cs:nocopy", JSON.stringify([...noCopy().filter(x => x !== ev), ev].slice(-20)));       // (removed by hand: not kept again by itself)
     paint(); storageLine(true); toast(`Removed the offline copy of ${evName(ev)}.`);
   }
+  const noCopy = () => { try { const l = JSON.parse(lsGet("cs:nocopy") || "[]"); return Array.isArray(l) ? l : []; } catch (e) { return []; } };
+  const canKeep = () => S.mode === "browser" && CACHE_OK && !JOB && NET.state === "online" && !NET.slow && !!CS.user && !expired() && !document.hidden;
   let refreshing = false;
   async function refreshSaved() {          // keep saved events current: only what changed since the last cursor
-    if (S.mode !== "browser" || refreshing || JOB || NET.state !== "online" || !CS.user || document.hidden) return;
+    if (!canKeep() || refreshing) return;
     refreshing = true;
-    try { for (const r of Object.values(SAVED)) if (Date.now() - (r.at || 0) > 5 * 60000) { try { await saveEvent(r.ev, true); } catch (e) { console.warn("offline copy refresh:", r.ev, e.message); } } }
+    // (one kept by itself is only kept current while it's the one being looked at)
+    try { for (const r of Object.values(SAVED)) if (Date.now() - (r.at || 0) > 5 * 60000 && ((r.tier || "all") === "all" || r.ev === curEv())) { try { await saveEvent(r.ev, r.tier || "all", true); } catch (e) { console.warn("offline copy refresh:", r.ev, e.message); } } }
     finally { refreshing = false; }
   }
-  const MAN = {};       // manifest size estimate per event (sheet: "about 120 MB")
+  /** the main pages of the competition on screen are kept without asking (OFF-5), unless this device saves data, or someone
+   *  removed that copy. At most three competitions are kept this way. */
+  let coreTry = 0;
+  async function keepCore() {
+    const ev = curEv();
+    if (!ev || !SAVED_READY || SAVED[ev] || !canKeep() || refreshing || noCopy().includes(ev) || Date.now() - coreTry < 60000 || (navigator.connection || {}).saveData) return;
+    coreTry = Date.now();
+    try {
+      await saveEvent(ev, "core", true);
+      const cores = Object.values(SAVED).filter(r => r.tier === "core" && r.ev !== ev).sort((a, b) => b.at - a.at).slice(2);
+      for (const r of cores) { await caches.delete(EVP + r.ev); delete SAVED[r.ev]; await kvSet("files:" + r.ev, undefined); }
+      if (cores.length) await kvSet("saved", SAVED);
+    } catch (e) { console.warn("offline copy:", ev, e.message); }
+  }
+  const MAN = {};       // what a full copy would be, per event (sheet and card: "about 6 MB")
   function estimate(ev) {
     const m = MAN[ev]; if (m && (m.p || Date.now() - m.at < 300000)) return m;
     const e = MAN[ev] = { at: Date.now(), p: getJSON(`app/v1/sync/manifest?ev=${enc(ev)}`).then(d => {
-      const l = (d.files || []).filter(f => okPath(f.path)), own = l.filter(f => f.path.startsWith(`api/${ev}/`));
+      const l = (d.files || []).filter(f => inTier(f.path, ev, "all")), own = l.filter(f => f.path.startsWith(`api/${ev}/`));
       Object.assign(e, { bytes: l.reduce((a, f) => a + (f.size || 0), 0), count: l.length, own: own.length, p: null }); paint();
     }, err => { Object.assign(e, { err: err.status === 404 ? "This server can't make offline copies yet." : null, p: null }); paint(); }) };
     return e;
@@ -669,8 +781,10 @@
     if (was && a.online && !b.online) toast(`Offline. Working from this computer's copy${writes ? "; changes wait here until the server is back" : ""}.`, { kind: "warn" });
     else if (was && !a.online && b.online) toast("Back online.", { kind: "good" });
     // (not while the Connect page uses a connection key: it changes the server and signs in itself, then re-routes)
-    if (a.signed_in && !b.signed_in && !KEYFLOW) { toast("Signed out of the server.", { kind: "warn" }); if (CS.user && CS.reauth) CS.reauth(); }
-    if ((!a.server !== !b.server || (a.signed_in !== b.signed_in && b.signed_in && !CS.user)) && !KEYFLOW) { if (CS.reauth) CS.reauth(); }
+    // (a session that ended by itself leaves local_user: the pages stay, with one bar to sign in again)
+    if (a.signed_in && !b.signed_in && !KEYFLOW) { if (!b.local_user) toast("Signed out of the server.", { kind: "warn" }); if (CS.user && CS.reauth) CS.reauth(); }
+    if (was && !a.last_sync && b.last_sync) { const l = b.events || []; toast(`${l.length === 1 ? evLabelOf(l[0]) : `Your team's data (${plural(l.length, "competition")})`} is on this computer now. You can lose Wi-Fi.`, { kind: "good" }); }
+    if ((!a.server !== !b.server || (!a.signed_in && b.signed_in && (!CS.user || expired()))) && !KEYFLOW) { if (CS.reauth) CS.reauth(); }
     if (!a.outbox && b.outbox) { outboxSince = Date.now(); outboxOff = false; }
     if ((a.outbox && !a.online) || (b.outbox && !b.online)) outboxOff = true;
     const key = e => `${e.kind}:${e.id || ""}:${e.time || ""}:${e.message || ""}`;
@@ -689,6 +803,7 @@
     const nc = fresh.filter(e => e.kind === "conflict").length;
     sentToast(sent, nc, fresh.length - nc);
   }
+  const evLabelOf = e => e.name || evName(e.key);
   function startClient() {
     lastErrs = JSON.stringify(((S.status && S.status.errors) || []).map(e => `${e.kind}:${e.id || ""}:${e.time || ""}:${e.message || ""}`));
     mountChrome();
@@ -698,28 +813,32 @@
 
   // ================================================================ browser mode start
   async function startBrowser() {
+    let coreT = 0;
     mountChrome();
     if (navigator.onLine === false) setNet("offline", false);
     addEventListener("online", () => { probeN = 0; probe(); flush(); });
     addEventListener("offline", () => setNet("offline"));
+    addEventListener("pagehide", () => { if (INFLIGHT.size || pendingMine().length) askSync(); });      // closed too soon: the service worker sends the rest
     addEventListener("focus", () => { if (NET.state !== "online") probeSoon(0); else flush(); });
     document.addEventListener("visibilitychange", () => { if (document.hidden) return; if (NET.state !== "online") probeSoon(0); else { flush(); refreshSaved(); } });
     setInterval(() => { paint(); refreshSaved(); }, 60000);
-    try { OB = await loadOB(); SAVED = (await kvGet("saved")) || {}; } catch (e) { }
-    paint(); setTimeout(() => { flush(); refreshSaved(); }, 4000);
+    try { OB = fromDisk(await loadOB()); SAVED = (await kvGet("saved")) || {}; } catch (e) { }
+    SAVED_READY = true; paint(); setTimeout(() => { flush(); refreshSaved(); }, 4000);
+    const coreSoon = () => { clearTimeout(coreT); coreT = setTimeout(keepCore, 6000); };      // (the page itself loads first)
+    addEventListener("cs:route", coreSoon); coreSoon();       // the first page may have come before this listener
     if (SW_OK) {
       navigator.serviceWorker.addEventListener("message", e => {
         const m = e.data || {};
         if (m.type === "cs-net") m.ok ? markOk() : markFail();
         else if (m.type === "cs-outbox") loadOB().then(l => {
-          OB = l.map(x => Object.assign(OB.find(y => y.seq === x.seq) || {}, x)); obChanged();
+          OB = fromDisk(l); obChanged();
           const n = Array.isArray(m.keys) ? newlySent(m.keys) : 0;          // (an older worker sends only a count: no toast)
           if (n || m.conflicts || m.failed) sentToast(n, m.conflicts || 0, m.failed || 0);
         });
       });
       const warm = () => {
         const c = navigator.serviceWorker.controller; if (!c) return;
-        const urls = performance.getEntriesByType("resource").map(e => e.name).filter(u => /\/fonts\/[\w.-]+\.woff2?$|\/field\.jpg$/.test(u));
+        const urls = performance.getEntriesByType("resource").map(e => e.name).filter(u => /\/fonts\/[\w.-]+\.woff2?$|\/field\.jpg$|\/api\/[\w./-]+\.json$/.test(u));      // (its data too: the first page someone opens must open again offline)
         if (urls.length) c.postMessage({ type: "warm", urls });
       };
       navigator.serviceWorker.addEventListener("controllerchange", warm);
@@ -731,8 +850,11 @@
   // ================================================================ UI: pill, toasts, sheet
   // byte-based when the Client reports bytes (a file count stalls on one big file over a slow link, CLIENT-20)
   const syncPct = p => !p ? null : p.total_bytes ? Math.min(99, Math.floor(p.done_bytes / p.total_bytes * 100)) : p.total ? Math.min(99, Math.floor(p.done / p.total * 100)) : null;
-  // the address the Client uses right now, when it isn't the configured one (failover to --alt-server, CLIENT-15)
+  // the address the Client uses right now, when it isn't the configured one (CLIENT-15)
   const altInUse = st => st && st.active_server && st.server && st.active_server !== st.server ? st.active_server : null;
+  /** " · data from 7:51 PM (3 h old)": how old what's on the page is, where nobody can miss it (OFF-7) */
+  const dataAt = () => asof || (NET.state !== "online" ? young : null);
+  const age = ms => ms ? ` · data from ${clock(ms)}${Date.now() - ms > 60000 ? ` (${oldTxt(ms)})` : ""}` : "";
   function pillState() {
     const signedOut = CS.platform && !CS.user && !(CS.session && CS.session.setup_required);
     if (S.mode === "client") {
@@ -746,7 +868,8 @@
       if (st.syncing) { const p = st.progress || {}, pc = syncPct(st.progress), what = p.phase === "media" ? "videos" : "data";
         return { k: "sync", t: pc != null ? `Syncing ${pc}%` : "Syncing…", s: pc != null ? `Syncing ${pc}%` : "Syncing", pc,
           d: `Downloading ${what}${p.total_bytes ? ` · ${fmtB(p.done_bytes || 0)} of ${fmtB(p.total_bytes)}` : ""}${p.ev ? ` · ${evName(p.ev)}` : ""} from ${S.host(st.active_server || st.server)}.` }; }
-      if (!st.online) return { k: "offline", t: "Offline" + w, s: n ? `Offline · ${n}` : "Offline", att: clientAtt(st),
+      if (expired()) return { k: "signedout", t: "Signed out" + w, s: "Signed out", att: clientAtt(st), d: `${S.host(st.server)} signed this computer out. Pages show its own copy${st.last_sync ? ` from ${clock(st.last_sync * 1000)}` : ""}.` };
+      if (!st.online) return { k: "offline", t: "Offline" + age(asof || st.last_sync * 1000) + w, s: n ? `Offline · ${n}` : "Offline", att: clientAtt(st),
         d: `Can't reach ${S.host(st.server)}${st.offline_reason ? ` (${st.offline_reason})` : ""}. Pages show this computer's copy${st.last_sync ? ` from ${clock(st.last_sync * 1000)}` : ""}.` };
       if (!st.signed_in) return { k: "signedout", t: "Signed out", s: "Signed out", d: `Sign in to sync with ${S.host(st.server)}.` };
       return { k: "online", t: `Online · ${n ? plural(n, "change") + " waiting" : st.last_sync ? "synced " + agoTxt(st.last_sync * 1000) : "not synced yet"}`, s: "Online", att: clientAtt(st),
@@ -754,10 +877,12 @@
     }
     const n = pendingMine().length, att = attention().length, w = n ? ` · ${plural(n, "change")} waiting` : "";
     if (JOB && !JOB.quiet) { const pc = JOB.total ? Math.min(99, Math.floor(JOB.done / JOB.total * 100)) : 0; return { k: "sync", t: `Syncing ${pc}%`, s: `Syncing ${pc}%`, d: `Saving ${evName(JOB.ev)} for offline.`, pc }; }
-    if (NET.state === "offline") return { k: "offline", t: "Offline" + w, s: n ? `Offline · ${n}` : "Offline", d: "This device has no connection. Pages show saved data.", att };
-    if (NET.state === "unreachable") return { k: "down", t: "Server unreachable" + w, s: n ? `Unreachable · ${n}` : "Unreachable", d: "The Cyber-Scout server isn't answering. Pages show saved data.", att };
+    if (NET.state === "offline") return { k: "offline", t: "Offline" + age(dataAt()) + w, s: n ? `Offline · ${n}` : "Offline", d: "This device has no connection. Pages show saved data.", att };
+    if (NET.state === "unreachable") return { k: "down", t: (narrow.matches && dataAt() ? "No server" : "Server unreachable") + age(dataAt()) + w, s: n ? `Unreachable · ${n}` : "Unreachable", d: "The Cyber-Scout server isn't answering. Pages show saved data.", att };
     if (signedOut) return { k: "signedout", t: "Signed out", s: "Signed out", d: "Sign in to see your team's data." };
+    if (expired()) return { k: "signedout", t: "Signed out" + w, s: "Signed out", d: `The server signed this ${DEV} out. Pages show the copy kept here.`, att };
     if (FLUSHING) return { k: "sync", t: `Sending ${plural(n, "change")}…`, s: `Sending ${n}`, d: "Sending what you changed while offline.", att };
+    if (NET.slow && asof) return { k: "slow", t: "Slow connection" + age(asof) + w, s: "Slow", d: "The server answers slowly, so this page shows the copy kept here. It's replaced when the answer comes.", att };
     if (n) return { k: "online", t: `Online · ${plural(n, "change")} waiting`, s: "Online", d: "Changes made offline are sent in a moment (or use Send now).", att };
     const last = Math.max(NET.lastFresh, NET.lastSync);
     return { k: "online", t: `Online${last ? " · synced " + agoTxt(last) : ""}`, s: "Online", d: `Connected to ${location.host}.`, att };
@@ -771,6 +896,7 @@
     offline: '<path d="M7 18h10a4 4 0 0 0 .5-8 6 6 0 0 0-11.3-1.5A4.5 4.5 0 0 0 7 18z"/><path d="M4 4l16 16"/>',
     down: '<path d="M12 4l9 16H3z"/><path d="M12 10v4.5M12 17.2v.1"/>',
     sync: '<path d="M19.5 12a7.5 7.5 0 0 1-13.2 4.9M4.5 12a7.5 7.5 0 0 1 13.2-4.9"/><path d="M18 3.5v3.8h-3.8M6 20.5v-3.8h3.8"/>',
+    slow: '<path d="M12 7v5l3 2"/><circle cx="12" cy="12" r="8"/>',
     signedout: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.8-4 3.5-6 7-6s6.2 2 7 6"/>',
   };
   const pillIco = k => `<span class="conn-ico" hidden><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PILL_ICO[k] || PILL_ICO.down}</svg></span>`;
@@ -814,6 +940,7 @@
     }
     for (const u of [...UIS]) { if (!u.el.isConnected) UIS.delete(u); else u.render(); }
     if (asof) paintAsOf();
+    drawBar(); venueCard();
   }
   S.paint = paint;
 
@@ -867,6 +994,90 @@
     else { const top = Math.round(r.bottom + 6); sheet.style.left = left + "px"; sheet.style.top = top + "px"; sheet.style.maxHeight = `calc(100vh - ${top + 16}px)`; }
   }
 
+  // ---- one line above every page: the server signed this device out (CS-1), or a browser that can't keep pages (CS-6)
+  const above = id => { let el = document.getElementById(id); if (!el) { el = document.createElement("div"); el.id = id; $app.before(el); } return el; };
+  const setHTML = (el, html) => { if (el.__h !== html) { el.__h = html; el.innerHTML = html; } };
+  const signPage = () => /^#\/?(login|setup|connect)\b/.test(location.hash);
+  let httpsAt = 0, httpsUrl = null;                    // the https address of this server, when it knows one
+  function httpsAddress() {
+    if (!httpsAt && CS.user && CS.addresses) {
+      httpsAt = Date.now();
+      CS.addresses().then(r => { const l = ((r && r.addresses) || []).filter(a => a && a.secure).map(a => a.url), u = r && l.includes(r.share) ? r.share : l[0];
+        if (u && /^https:\/\/[^\s"'<>]+$/.test(u)) { httpsUrl = u.replace(/\/+$/, ""); paintSoon(); } }, () => { httpsAt = 0; });
+    }
+    return httpsUrl;
+  }
+  /** why nothing can be kept here, and what to do about it: on http a browser keeps no pages, whatever someone taps */
+  function httpWhy() {
+    const u = httpsAddress(), adm = CS.can && CS.can("admin");
+    if (u) return { t: "Pages here need the Wi-Fi", d: `${S.host(u)} is the same app and keeps them on this ${DEV}.`, u };
+    return DEV === "computer" ? { t: "This address (http) can't keep pages in a browser", d: "To work without Wi-Fi, install Cyber-Scout on this laptop.", add: true }
+      : { t: `Pages only open while this ${DEV} can reach the server`, d: adm ? "Give the server an https address and phones can keep pages too (setup guide)." : "A browser keeps pages only on an https address. Notes you write do wait here." };
+  }
+  const httpNote = () => { const w = httpWhy(); return `<p class="cx-note"><b>${esc(w.t)}.</b> ${esc(w.d)}</p>${w.u ? `<div class="cx-acts"><button type="button" class="primary" data-act="https">Open ${esc(S.host(w.u))}</button></div>` : ""}`; };
+  /** go on at the https address, signed in there too (a one-time key of this account; without one its sign-in page) */
+  async function toHttps(b) {
+    const u = httpsUrl; if (!u) return;
+    if (b) b.disabled = true;
+    let k = null; try { k = (await CS.app("POST", "auth/device-key", {}, { timeout: 8000 })).key; } catch (e) { }
+    location.href = `${u}/#/${k ? "connect?k=" + enc(k) : "login"}`;
+  }
+  function drawBar() {
+    const el = above("csbar"); let html = "";
+    if (signPage() || !CS.user) html = "";
+    else if (expired()) {
+      const n = S.mode === "client" ? (S.status || {}).outbox || 0 : pendingMine().length, sv = curEv() && SAVED[curEv()];
+      const at = asof || (S.mode === "client" ? ((S.status || {}).last_sync || 0) * 1000 : sv && sv.at);
+      html = `<div class="csbar out" role="status">${CS.icon("warn")}<div><b>This ${DEV} was signed out.</b> You see the copy kept here${at ? `, from ${esc(clock(at))}` : ""}${n ? `; ${plural(n, "change")} wait${n === 1 ? "s" : ""}` : ""}.</div>
+        <a class="cmp-btn primary" href="#/login" data-in>Sign in to sync</a></div>`;
+    } else if (S.mode === "browser" && !CACHE_OK && !lsGet("cs:httpok")) {
+      const w = httpWhy();
+      html = `<div class="csbar" role="note">${CS.icon("warn")}<div><b>${esc(w.t)}.</b> ${esc(w.d)}</div>
+        ${w.u ? `<button type="button" class="cmp-btn primary" data-https>Open it</button>` : w.add ? `<a class="cmp-btn" href="#/account">How</a>` : ""}<button type="button" class="tb-btn" data-x aria-label="Hide this" title="Hide this">${CS.icon("close")}</button></div>`;
+    }
+    setHTML(el, html);
+    if (!el.onclick) el.onclick = e => {
+      if (e.target.closest("[data-in]")) { e.preventDefault(); CS.goLogin ? CS.goLogin() : (location.hash = "#/login"); }
+      else if (e.target.closest("[data-https]")) toHttps(e.target.closest("button"));
+      else if (e.target.closest("[data-x]")) { lsPut("cs:httpok", "1"); drawBar(); }
+    };
+  }
+
+  // ---- "Ready for the venue" (CS-5): on the dashboard of a competition that is on or coming up, until it's done or hidden
+  const compSoon = ev => { const c = CS.compInfo && CS.compInfo(ev); if (!c || !c.start_date) return false;
+    const day = 864e5, t = Date.now(); return t > new Date(c.start_date + "T00:00:00") - 14 * day && t < +new Date((c.end_date || c.start_date) + "T00:00:00") + day; };
+  function venueCard() {
+    const el = above("csvenue"), p = location.hash.replace(/^#\/?/, "").split("/"), ev = curEv();
+    setHTML(el, !CS.user || expired() || !ev || p[0] !== ev || (p[1] && p[1] !== "dash") ? "" : S.mode === "client" ? venueClient() : venueBrowser(ev));
+    if (!el.onclick) el.onclick = e => {
+      if (e.target.closest("[data-x]")) { const k = e.target.closest("[data-x]").dataset.x; lsPut(k, "ok"); venueCard(); }
+      else panelClick(e, el);
+    };
+  }
+  const vcard = (o) => `<section class="vcard${o.ok ? " ok" : ""}" aria-label="Ready for the venue">${CS.icon(o.ok ? "check" : "device")}<div class="vc-t"><b>${o.t}</b><span>${o.d}</span>${o.pc != null ? `<div class="progress cx-prog" role="progressbar" aria-label="Saving" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${o.pc}"><div style="width:${o.pc}%"></div></div>` : ""}</div>${o.b || ""}${
+    o.x ? `<button type="button" class="${o.ok ? "" : "tb-btn"}" data-x="${esc(o.x)}"${o.ok ? ">OK" : ` aria-label="Not now" title="Not now">${CS.icon("close")}`}</button>` : ""}</section>`;
+  function venueBrowser(ev) {
+    const k = "cs:venue:" + ev, st = lsGet(k); if (!CACHE_OK || !SAVED_READY || st === "ok") return "";
+    const rec = SAVED[ev], full = rec && (rec.tier || "all") === "all", job = JOB && JOB.ev === ev && !JOB.quiet ? JOB : null, name = esc(evName(ev));
+    if (job) { const pc = job.total ? Math.min(99, Math.floor(job.done / job.total * 100)) : 0; return vcard({ t: `Saving ${name} on this ${DEV}: ${pc}%`, d: "Keep this page open.", pc, b: `<button type="button" data-act="cancel">Cancel</button>` }); }
+    if (full) return st === "saving" ? vcard({ ok: true, t: `${name} is on this ${DEV}`, d: `Every page opens without Wi-Fi (as of ${esc(clock(rec.at))}; it updates by itself when you're connected). Videos aren't included.`, x: k }) : "";
+    if (!compSoon(ev) || NET.state !== "online") return "";
+    const est = estimate(ev); if (!est || est.err || est.own === 0) return "";
+    return vcard({ t: `Save this event on this ${DEV}${est.bytes != null ? ` (${about(est.bytes).replace("about ", "")})` : ""}`, d: "For when the venue Wi-Fi drops. No videos.",
+      b: `<button type="button" class="primary" data-act="save" data-ev="${esc(ev)}">Save</button>`, x: k });
+  }
+  /** the Client downloads by itself: say how far it is, then that it's done (once per server) */
+  function venueClient() {
+    const st = S.status; if (!st || !st.server || !st.signed_in) return "";
+    const k = "cs:venue:client:" + st.server, was = lsGet(k); if (was === "ok") return "";
+    if (st.last_sync && was !== "new") { lsPut(k, "ok"); return ""; }        // (it was complete before this card existed)
+    if (was !== "new") lsPut(k, "new");
+    const ev = st.events || [], pc = syncPct(st.progress);
+    if (!st.last_sync) return vcard({ t: `Copying your team's data to this computer${pc != null ? `: ${pc}%` : "…"}`, d: st.online ? "Stay on Wi-Fi until this says it's done. You can use the app meanwhile." : "The server can't be reached right now. It goes on by itself when it can.", pc: pc == null ? 0 : pc });
+    return vcard({ ok: true, t: `${ev.length === 1 ? `${esc(evLabelOf(ev[0]))} is` : `${plural(ev.length, "competition")} are`} on this computer now (${fmtB(clientBytes(st).total)})`,
+      d: `Every page opens without Wi-Fi, as of ${esc(clock(st.last_sync * 1000))}; it updates by itself when you're connected. ${(st.media || "none") === "none" ? `Match videos aren't included (<a href="#/settings">change that</a>).` : "Match videos follow in the background."}`, x: k });
+  }
+
   // ---- live panels: the sheet body and the Settings sections re-render themselves on every state change
   const UIS = new Set();
   function live(el, render) { const u = { el, render }; UIS.add(u); render(); return u; }
@@ -874,7 +1085,8 @@
     if (S.mode === "client") {
       el.onclick = async e => {
         const b = e.target.closest("[data-act]"); if (!b) return;
-        if (b.dataset.act === "sync") { b.disabled = true; try { await ctl("POST", "sync", {}, 30000); await refresh(); } catch (x) { toast(x.message, { kind: "bad" }); } }
+        if (b.dataset.act === "adddev") { if (sheet && sheet.open) sheet.close(); CS.addDevice(); }
+        else if (b.dataset.act === "sync") { b.disabled = true; try { await ctl("POST", "sync", {}, 30000); await refresh(); } catch (x) { toast(x.message, { kind: "bad" }); } }
         else if (b.dataset.ref) changeAct(b.dataset.act, b.dataset.ref, b);
       };
       live(el, () => {
@@ -888,7 +1100,8 @@
           ${progress(p)}
           ${items.length ? `<section class="cx-sec"><h3>Changes on this computer <span class="cx-n">${items.length}</span></h3><ul class="cx-ob">${items.map(obItem).join("")}</ul></section>` : ""}
           <div class="cx-acts">${st.server && st.signed_in ? `<button type="button" class="primary" data-act="sync"${st.syncing || !st.online ? " disabled" : ""}>Sync now</button>` : ""}
-            <a class="cmp-btn" href="#/${st.server ? "settings" : "connect"}">${st.server ? "Connection settings" : "Connect to a server"}</a></div>`;
+            <a class="cmp-btn" href="#/${st.server ? "settings" : "connect"}">${st.server ? "Connection settings" : "Connect to a server"}</a>
+            ${st.signed_in && CS.addDevice ? `<button type="button" data-act="adddev">Add another device</button>` : ""}</div>`;
       });
       clientOutbox(S.status, true);
       return;
@@ -908,7 +1121,7 @@
     const b = e.target.closest && e.target.closest("[data-sugg]"); if (!b) return;
     const f = b.closest("form, .cx-v"), i = f && f.querySelector("input"); if (i) { i.value = b.dataset.sugg; i.focus(); }
   });
-  const CLIENT_START = `Start it again: open “Cyber-Scout Client” (or run <span class="code">python3 client/cyberscout_client.py</span> in its folder), then reload this page. Your data and the changes you made are kept on this computer.`;
+  const CLIENT_START = `Start it again: open Cyber-Scout from its icon (or run <span class="code">python3 client/cyberscout_client.py</span> in its folder), then reload this page. Your data and the changes you made are kept on this computer.`;
   /** bytes the Client keeps (the same total in the sheet and in Settings) */
   const clientBytes = st => { const g = (st && st.storage) || {}, ev = (st && st.events) || [];
     const data = g.api_bytes != null ? g.api_bytes : ev.reduce((a, e) => a + (e.bytes || 0), 0), media = g.media_bytes != null ? g.media_bytes : ev.reduce((a, e) => a + (e.media_bytes || 0), 0);
@@ -940,23 +1153,27 @@
   const stLine = p => `<div class="cx-st" data-st="${p.k}"><i class="conn-dot" aria-hidden="true"></i><div><b>${esc(p.t)}</b><span>${esc(p.d)}</span></div></div>`;
   const progress = p => p.k === "sync" && p.pc != null ? `<div class="progress cx-prog" role="progressbar" aria-label="Sync progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p.pc}"><div style="width:${p.pc}%"></div></div>` : "";
   function browserPanel() {
-    const p = pillState(), ev = curEv(), rec = ev && SAVED[ev], job = JOB && JOB.ev === ev ? JOB : null;
+    const p = pillState(), ev = curEv(), rec = ev && SAVED[ev], job = JOB && JOB.ev === ev && !JOB.quiet ? JOB : null;
+    const full = !!rec && (rec.tier || "all") === "all", off = NET.state !== "online" || !CS.user || expired();
     const others = Object.values(SAVED).filter(r => r.ev !== ev);
     let copy;
-    if (!CACHE_OK) copy = `<p class="cx-note">Offline copies need the secure address of this site (https://…). Open it that way to save competitions on this device.</p>`;
+    if (!CACHE_OK) copy = httpNote();
     else if (!ev) copy = `<p class="cx-note">Open a competition to save it for offline use.</p>`;
     else {
-      const est = !rec && !job && NET.state === "online" && CS.user ? estimate(ev) : null;
+      const est = !full && !job && !off ? estimate(ev) : null;
       const pc = job && job.total ? Math.min(99, Math.floor(job.done / job.total * 100)) : 0;
       const empty = est && est.own === 0 && !est.p;          // nothing built for it yet: no pages to save (SETUP-33)
       copy = `<div class="cx-ev"><b>${esc(evName(ev))}</b>
-        ${empty ? `<span class="cx-m">Nothing to save yet: this competition's pages aren't built. Save it once they are.</span>` : job ? `<span class="cx-m">Saving… ${fmtB(job.done)}${job.total ? ` of ${fmtB(job.total)}` : ""}</span>
+        ${empty ? `<span class="cx-m">Nothing to save yet: this competition's pages aren't built. Save it once they are.</span>` : job ? `<span class="cx-m">Saving… ${job.total ? `${pc}% of ${about(job.total)}` : ""}</span>
           <div class="progress cx-prog" role="progressbar" aria-label="Saving for offline" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pc}"><div style="width:${pc}%"></div></div>`
-        : rec ? `<span class="cx-m">${CS.icon("check", "ico")} Saved · ${plural(rec.count, "file")} · ${fmtB(rec.bytes)} · updated ${agoTxt(rec.at)}</span>`
-        : `<span class="cx-m">Save it to open every page of this competition without a connection${est && est.bytes != null ? ` (about ${fmtB(est.bytes)})` : ""}. Videos aren't included.</span>${est && est.err ? `<span class="cx-m warn">${esc(est.err)}</span>` : ""}`}
+        : rec ? `<span class="cx-m">${CS.icon("check", "ico")} ${full ? "All pages" : "The main pages"} are on this ${DEV} · ${fmtB(rec.bytes)} · updated ${agoTxt(rec.at)}</span>
+          <span class="cx-m">${full ? "Videos aren't included." : `Not yet: match replays, match plans and earlier times. Videos are never included.`}</span>`
+        : `<span class="cx-m">Save it to open every page of this competition without a connection. Videos aren't included.</span>`}
+        ${est && est.err ? `<span class="cx-m warn">${esc(est.err)}</span>` : ""}
         <div class="cx-acts">${job ? `<button type="button" data-act="cancel" data-focus="cancel">Cancel</button>`
-          : rec ? `<button type="button" data-act="save" data-ev="${esc(ev)}" data-focus="upd"${NET.state !== "online" ? " disabled" : ""}>Update now</button><button type="button" class="danger" data-act="remove" data-ev="${esc(ev)}" data-focus="rm">Remove offline copy</button>`
-          : empty ? "" : `<button type="button" class="primary" data-act="save" data-ev="${esc(ev)}" data-focus="save"${NET.state !== "online" || !CS.user || JOB ? " disabled" : ""}>Save this event for offline</button>`}</div></div>`;
+          : empty ? "" : `${full ? `<button type="button" data-act="save" data-ev="${esc(ev)}" data-focus="upd"${off ? " disabled" : ""}>Update now</button>`
+            : `<button type="button" class="primary" data-act="save" data-ev="${esc(ev)}" data-focus="save"${off || (JOB && !JOB.quiet) ? " disabled" : ""}>Save this event on this ${DEV}${est && est.bytes != null ? ` (${about(est.bytes)})` : ""}</button>`}
+          ${rec ? `<button type="button" class="danger" data-act="remove" data-ev="${esc(ev)}" data-focus="rm">Remove</button>` : ""}`}</div></div>`;
     }
     const oth = others.length ? `<ul class="cx-saved">${others.map(r => `<li><span><b>${esc(evName(r.ev))}</b><span class="cx-m">${fmtB(r.bytes)} · updated ${agoTxt(r.at)}</span></span>
       <button type="button" class="danger" data-act="remove" data-ev="${esc(r.ev)}" data-focus="rm-${esc(r.ev)}">Remove</button></li>`).join("")}</ul>` : "";
@@ -1051,7 +1268,9 @@
   async function panelClick(e, el) {
     const b = e.target.closest("[data-act]"); if (!b) return;
     const act = b.dataset.act, ev = b.dataset.ev;
-    if (act === "save") { saveEvent(ev).catch(x => { if (x.message !== "cancelled") toast(`Couldn't save ${evName(ev)}: ${x.message}.`, { kind: "bad" }); }); paint(); }
+    if (act === "adddev") { if (sheet && sheet.open) sheet.close(); if (CS.addDevice) CS.addDevice(); }
+    else if (act === "save") { if (compSoon(ev)) lsPut("cs:venue:" + ev, "saving"); saveEvent(ev, "all").catch(x => { if (x.message !== "cancelled") toast(`Couldn't save ${evName(ev)}: ${x.message}.`, { kind: "bad" }); }); paint(); }
+    else if (act === "https") toHttps(b);
     else if (act === "cancel") { if (JOB) JOB.ac.abort(); }
     else if (act === "remove") { if (confirm(`Remove the offline copy of ${evName(ev)} from this device?`)) await removeSaved(ev); }
     else if (act === "send") flush(true);
@@ -1065,7 +1284,7 @@
     if (S.mode === "client") return clientSettings(el);
     if (CS.comps) Promise.resolve(CS.comps()).then(() => paint(), () => { });       // competition names, not raw keys
     el.innerHTML = `<fieldset class="st-sec" id="offline"><legend><h2>Offline</h2></legend>
-      <p class="st-why">Pages you open are kept on this device and still show when the connection drops. Save a whole competition before you go to the venue; notes, picklist changes and identity fixes made offline are sent when the connection is back.</p>
+      <p class="st-why">${CACHE_OK ? `The main pages of a competition are kept on this ${DEV} by themselves and still open when the connection drops. Save the whole event before you go to the venue.` : ""} Notes, picklist changes and identity fixes made offline are sent when the connection is back.</p>
       <div class="card cx-card"></div></fieldset>`;
     const c = el.querySelector(".cx-card"); c.onclick = e => panelClick(e, c);
     live(c, () => { if (c.contains(document.activeElement) && document.activeElement.tagName !== "BUTTON") return; c.innerHTML = browserPanel(); storageLine(); });
@@ -1079,7 +1298,7 @@
       <p class="st-why">This computer keeps its own copy of your team's data, so every page works without a connection. Robot tracking runs on the server, or on this computer if you turn on Settings → Help process matches.</p>
       <div class="cx-grid">
         <div class="cx-row"><div class="cx-k" id="cxk-srv">Server</div><div class="cx-v">
-          <form class="cx-srv" novalidate><input id="cxsrv" class="csin" aria-labelledby="cxk-srv" value="${esc(st0.server || "")}" placeholder="scout.example.org or 10.0.0.58:7560" autocomplete="url" inputmode="url" spellcheck="false" autocapitalize="none">
+          <form class="cx-srv" novalidate><input id="cxsrv" class="csin" aria-labelledby="cxk-srv" value="${esc(st0.server || "")}" placeholder="scout.example.org or 192.168.1.20:7560" autocomplete="url" inputmode="url" spellcheck="false" autocapitalize="none">
             <button type="button" data-act="test">Test connection</button><button type="submit" class="primary">Save</button></form>
           <div class="cx-res" role="status" aria-live="polite"></div><div data-part="alt"></div></div></div>
         <div class="cx-row"><div class="cx-k">Account</div><div class="cx-v" data-part="acct"></div></div>
@@ -1094,7 +1313,7 @@
     const say = (cls, html) => { res.className = "cx-res " + cls; res.innerHTML = html; };
     async function test() {
       const s = normServer(inp.value);
-      if (!s) { say("bad", "That isn't a server address. Try something like <b>scout.example.org</b> or <b>10.0.0.58:7560</b>."); return null; }
+      if (!s) { say("bad", "That isn't a server address. Try something like <b>scout.example.org</b> or <b>192.168.1.20:7560</b>."); return null; }
       inp.value = s; say("", "Testing…");
       try {
         const r = await ctl("POST", "test", { server: s }, 30000) || {};
@@ -1215,7 +1434,7 @@
       const acct = $("[data-part=acct]"), sy = $("[data-part=sync]"), sto = $("[data-part=storage]"), ob = $("[data-part=outbox]"), alt = $("[data-part=alt]");
       if (!acct) return;
       const inUse = altInUse(st);
-      alt.innerHTML = (st.alt_servers || []).length ? `<p class="cx-note">${inUse ? `${CS.icon("warn", "ico")} Using <b>${esc(S.host(inUse))}</b> now: ${esc(S.host(st.server))} isn't answering. ` : ""}Other addresses of this server, used when this one can't be reached: ${(st.alt_servers || []).map(a => `<span class="code">${esc(S.host(a))}</span>`).join(", ")} (set when the Client is started, with <span class="code">--alt-server</span>).</p>` : "";
+      alt.innerHTML = (st.alt_servers || []).length ? `<p class="cx-note">${inUse ? `${CS.icon("warn", "ico")} Using <b>${esc(S.host(inUse))}</b> now: ${esc(S.host(st.server))} isn't answering. ` : ""}Other addresses of this server, used when this one can't be reached: ${(st.alt_servers || []).map(a => `<span class="code">${esc(S.host(a))}</span>`).join(", ")}.</p>` : "";
       acct.innerHTML = !st.server ? `<span class="muted">Set the server first.</span>` : st.signed_in && st.user
         ? `<span>Signed in as <b>${esc(st.user.display_name || "")}</b> · ${esc(st.user.role || "")}</span><button type="button" data-act="logout">Sign out</button>`
         : `<span class="muted">Not signed in.</span><a class="cmp-btn primary" href="#/login">Sign in</a>`;
@@ -1260,7 +1479,7 @@
         // (no answer at all: it is most likely on its way out already)
         if (x.status) { b.disabled = false; toast(x.status === 404 ? "This Client is too old to be stopped from here: close it the way you started it." : CS.sentence(x.message), { kind: "bad" }); return; }
       }
-      gonePage("The Client stopped", `<p>${a ? `It starts again ${a.when}` : "It doesn't start again by itself"}${ins.program ? `, or start it from <span class="code">${esc(ins.program)}</span>` : ": open “Cyber-Scout Client” to start it"}. Your data${n ? ` and the ${plural(n, "change")} waiting` : ""} stay on this computer.</p>
+      gonePage("The Client stopped", `<p>${a ? `It starts again ${a.when}` : "It doesn't start again by itself"}${ins.program ? `, or start it from <span class="code">${esc(ins.program)}</span>` : ": open Cyber-Scout from its icon to start it"}. Your data${n ? ` and the ${plural(n, "change")} waiting` : ""} stay on this computer.</p>
         <p>This page can't reach it any more. Once it runs again, reload.</p><div class="cx-acts"><button type="button" class="primary" data-reload>Reload</button></div>`);
     }
     async function uninstallClient(b) {
@@ -1309,7 +1528,7 @@
   // The admin's sheet shows "cyberscout:<server>#<KEY>". The Connect page takes that, "<server>#<KEY>", "server=<s> key=<k>"
   // (any order; spaces, ";" or new lines between) or a bare KEY (then this computer's server), also out of a pasted install
   // line. The key is 16 characters of Crockford base32; what people type is forgiven (lower case, spaces, dashes, O for 0,
-  // I / L for 1). It works once, until it expires (server).
+  // I / L for 1), and so is the whole invite link (<server>/#/connect?k=<KEY>). It works once, until it expires (server).
   const KEY_ABC = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
   /** "7kq2 m9xa-p4hd-w8ne" -> "7KQ2-M9XA-P4HD-W8NE"; null unless 16 characters of the key alphabet */
   function normKey(k) {
@@ -1321,7 +1540,10 @@
     let t = String(text || "").trim();
     const inLine = /cyberscout:[^\s'"`]+/i.exec(t); if (inLine) t = inLine[0];
     t = t.replace(/^["'`]+|["'`]+$/g, "").replace(/\b(server|key)\s*=\s*/gi, "$1=").trim();
-    if (!t) return { error: "Paste the connection key your admin gave you." };
+    const inv = /(https?:\/\/[^\s#'"<>]+)#\/?connect\?(?:[^\s#]*&)?k=([^&\s'"<>]+)/i.exec(t);        // the invite link itself
+    if (inv) { let k = inv[2]; try { k = decodeURIComponent(k); } catch (e) { } t = `${inv[1]}#${k.split("#").pop()}`; }
+    if (!t) return { error: "Paste the link or connection key your admin gave you." };
+    if (/(^|[#=\s])M-?([0-9A-Z]{4}-?){3}[0-9A-Z]{4}$/i.test(t) && !normKey(t.split("#").pop())) return { error: "That's a machine key: it lets a computer help with tracking, but nobody signs in with it. Run its install line on that computer (Machines page)." };
     let srv = null, key = null;
     const kv = t.split(/[\s;]+/).filter(x => /^(server|key)=/i.test(x));
     if (kv.length) for (const x of kv) { const i = x.indexOf("="), v = x.slice(i + 1); if (/^server/i.test(x)) srv = v; else key = v; }
@@ -1346,11 +1568,57 @@
   /** what went wrong with POST client/v1/login-key, and what to do about it */
   function keyErr(x) {
     const st = x.status || 0, m0 = CS.sentence ? CS.sentence(x.message || "") : x.message || "", m = m0 && !/[.!?…]$/.test(m0) ? m0 + "." : m0;
-    if (st === 503 || (x.data && x.data.offline)) return "The server can't be reached from this computer right now, so the key wasn't used. Check the network, then try again.";
+    if (st === 503 || (x.data && x.data.offline) || (!st && S.mode === "browser")) return `The server can't be reached from this ${DEV} right now, so the key wasn't used. Check the network, then try again.`;
     if (st === 400) return "Set the server address first.";
     if (st === 429) return m || "Too many tries. Wait a minute, then try again.";
-    if ([401, 403, 404, 409, 410, 422].includes(st)) return /admin/i.test(m) ? m : `${m || "The server didn't accept this key."} Keys work once and expire: ask your admin for a new one (Admin → Teammates → Connection key).`;
+    if ([401, 403, 404, 409, 410, 422].includes(st)) return /admin/i.test(m) ? m : `${m || "The server didn't accept this key."} A link or key works once and expires: ask your admin for a new one, or make one yourself where you're signed in (My account → Add another device).`;
     return m || "Couldn't sign in with the key.";
+  }
+
+  // ================================================================ #/connect in a browser: an invite link, QR code or key signs in on the spot (CS-2)
+  async function connectBrowser(link) {
+    const home = normServer(location.origin), logo = document.querySelector(".sb-brand .logo"), me = CS.user && !expired() ? CS.user : null;
+    let busy = false;
+    const p0 = link ? parseConn(link, home) : null;
+    // someone is signed in here: a link must not quietly turn this device into another account
+    if (p0 && !p0.error && me) {
+      const n = pendingMine().length;
+      $app.innerHTML = `<div class="card authcard cx-onb"><div class="cx-hero">${logo ? logo.outerHTML : ""}<div><h1>You're signed in as ${esc(who(me))}</h1>
+        <div class="sub">This link signs this ${DEV} in as the person it was made for. Use it here?${n ? ` ${plural(n, "change")} you made ${n === 1 ? "is" : "are"} still waiting, and ${n === 1 ? "goes" : "go"} out when you sign in as ${esc(who(me))} again.` : ""}</div></div></div>
+        <div class="cx-acts"><a class="cmp-btn primary" href="#/">Stay signed in</a><button type="button" data-use>Use the link</button></div><div class="cx-res" role="status" aria-live="polite"></div></div>`;
+      const b = $app.querySelector("[data-use]"); b.onclick = () => { b.disabled = true; go(p0); };
+      return;
+    }
+    $app.innerHTML = `<div class="card authcard cx-onb"><div class="cx-hero">${logo ? logo.outerHTML : ""}<div><h1>${p0 ? "Signing you in" : "Sign in with a link or key"}</h1>
+        <div class="sub">Your team's scouting app: match plans, team reports and picklists.</div></div></div>
+      <form class="cx-key" novalidate${p0 && !p0.error ? " hidden" : ""}><h2 id="cxkh">${CS.icon("key", "ico")}Paste it here</h2>
+        <p class="cx-note" id="cxkd">Your admin makes one in Admin → Teammates. Or on a device where you're signed in: My account → Add another device.</p>
+        <label class="vh" for="cxkin">Link or key</label>
+        <input id="cxkin" class="csin cx-kin" name="key" aria-describedby="cxkd" placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" autocapitalize="characters" autocorrect="off">
+        <div class="cx-kgo"><button type="submit" class="primary">Sign in</button></div></form>
+      <div class="cx-res" role="status" aria-live="polite"></div>
+      <p class="cx-note"><a href="#/login">Sign in with a username instead</a></p></div>`;
+    const f = $app.querySelector("form"), inp = f.querySelector("input");
+    inp.addEventListener("input", () => { inp.removeAttribute("aria-invalid"); say("", ""); });
+    f.onsubmit = e => { e.preventDefault(); const p = parseConn(inp.value, home); if (p.error) { say("bad", esc(p.error)); inp.setAttribute("aria-invalid", "true"); inp.focus(); } else go(p); };
+    if (p0 && !p0.error) go(p0);
+    else { if (p0) { inp.value = link; say("bad", esc(p0.error)); } inp.focus(); }
+
+    function say(cls, html) { const r = $app.querySelector(".cx-res"); if (!r) return; r.className = "cx-res " + cls; r.innerHTML = html ? `${cls === "bad" ? CS.icon("warn", "ico") : ""}<span>${html}</span>` : ""; }
+    async function go(p) {
+      if (busy) return; busy = true; say("", "Signing in…");
+      try {
+        const s = await CS.app("POST", "auth/key-login", { key: p.key }, { timeout: 20000 });
+        toast(`Signed in as ${who(s.user)}.`, { kind: "good" });
+        CS.signedIn(s);
+      } catch (x) {
+        const other = p.server !== home && !p.bare ? p.server : null, h1 = $app.querySelector("h1"), a = [401, 403, 404, 410].includes(x.status);
+        const u = $app.querySelector("[data-use]"); if (u && a) u.remove(); else if (u) u.disabled = false;
+        if (f0()) { f0().hidden = false; if (h1 && !me) h1.textContent = "That didn't work"; }
+        say("bad", other && a ? `This key is for ${esc(S.host(other))}. <a href="${esc(`${other}/#/connect?k=${enc(p.key)}`)}">Open it there</a>` : esc(keyErr(x)));
+      } finally { busy = false; }
+    }
+    function f0() { return $app.querySelector(".cx-key"); }
   }
 
   // ================================================================ #/connect: Cyber-Scout Client, first run (or "Change server")
@@ -1359,15 +1627,15 @@
   // runs it once (takeKeyLink).
   CS.globalRoute("connect", async () => {
     crumbs([["Connect"]]); $updated.textContent = "";
-    if (S.mode !== "client") { KEYLINK = null; location.replace("#/"); return; }
     const st = S.status || {}, link = KEYLINK; KEYLINK = null;
+    if (S.mode !== "client") return connectBrowser(link);
     const logo = document.querySelector(".sb-brand .logo");
     $app.innerHTML = `<div class="card authcard cx-onb">
       <div class="cx-hero">${logo ? logo.outerHTML : ""}<div><h1>${st.server ? "Change server" : "Welcome to Cyber-Scout"}</h1>
         <div class="sub">${st.server ? `Connected to <b>${esc(S.host(st.server))}</b> now${st.signed_in && st.user && st.user.display_name ? ` as ${esc(st.user.display_name)}` : ""}.` : "This computer keeps a copy of your team's scouting data, so every page works even when the venue Wi-Fi doesn't."}</div></div></div>
       <form class="cx-key" novalidate>
         <h2 id="cxkh">${CS.icon("key", "ico")}Have a connection key?</h2>
-        <p class="cx-note" id="cxkd">Your admin makes one in Admin → Teammates. Paste it here: this computer connects to your team's server and signs you in, in one step.</p>
+        <p class="cx-note" id="cxkd">Your admin makes one in Admin → Teammates. Paste it (or the whole invite link) here: this computer connects to your team's server and signs you in, in one step.</p>
         <label class="vh" for="cxkin">Connection key</label>
         <input id="cxkin" class="csin cx-kin" name="key" aria-describedby="cxkd" placeholder="cyberscout:https://…#XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off">
         <div class="cx-res cx-kp"></div>
@@ -1377,7 +1645,7 @@
       <div class="cx-or"><span>or connect with the server address</span></div>
       <ol class="cx-steps"><li class="on"><span><b>Connect</b> to your team's Cyber-Scout server</span></li><li><span><b>Sign in</b> with your Cyber-Scout account</span></li><li><span><b>Sync</b>: the data downloads in the background</span></li></ol>
       <form class="csform cx-addr" novalidate><label>Server address<input name="server" value="${esc(st.server || "")}" placeholder="scout.example.org" autocomplete="url" inputmode="url" spellcheck="false" autocapitalize="none" required></label>
-        <p class="cx-note">The address you use for Cyber-Scout in a browser, like <span class="code">scout.example.org</span>, <span class="code">https://scout.example.org</span> or <span class="code">10.0.0.58:7560</span>. Ask your team's admin if you don't know it.</p>
+        <p class="cx-note">The address you use for Cyber-Scout in a browser, like <span class="code">scout.example.org</span>, <span class="code">https://scout.example.org</span> or <span class="code">192.168.1.20:7560</span>. Ask your team's admin if you don't know it.</p>
         <div class="row"><button type="button" data-act="test">Test connection</button><button type="submit" class="primary">Connect</button></div>
         <div class="cx-res" role="status" aria-live="polite"></div></form>
       <p class="cx-note">The look of the app is in <a href="#/settings">Settings</a>.</p></div>`;
@@ -1386,7 +1654,7 @@
     const say = (cls, html) => { res.className = "cx-res " + cls; res.innerHTML = html; };
     async function test() {
       const s = normServer(inp.value);
-      if (!s) { say("bad", "That isn't a server address. Try something like <b>scout.example.org</b> or <b>10.0.0.58:7560</b>."); inp.focus(); return null; }
+      if (!s) { say("bad", "That isn't a server address. Try something like <b>scout.example.org</b> or <b>192.168.1.20:7560</b>."); inp.focus(); return null; }
       inp.value = s; say("", "Testing…");
       try {
         const r = await ctl("POST", "test", { server: s }, 30000) || {};
@@ -1436,7 +1704,8 @@
           return;
         }
         let changed = false;
-        if ((S.status || {}).server !== p.server) { sayK("", `Connecting to ${esc(S.host(p.server))}…`); await ctl("PUT", "config", { server: p.server }); changed = true; await refresh(); }
+        // (another address of the server it's connected to already is no change)
+        if (!cAddrs().includes(p.server)) { sayK("", `Connecting to ${esc(S.host(p.server))}…`); await ctl("PUT", "config", { server: p.server }); changed = true; await refresh(); }
         sayK("", "Signing in…");
         let d = null;
         for (let i = 0; ; i++) {
@@ -1450,7 +1719,14 @@
         toast(`Signed in as ${who(d.user || CS.user)}. The data syncs in the background.`, { kind: "good" });
         if (CS.afterAuth) CS.afterAuth(); else location.hash = "#/";
       } catch (x) {
-        const now = (S.status || {}).server;
+        const cs = S.status || {}, now = cs.server;
+        // the install line was run again (an update): its key is used up, but this computer is signed in there already (CS-9)
+        if (fromLink && x.status === 401 && cAddrs().includes(p.server) && cs.signed_in) {
+          await CS.refreshSession();
+          toast(`Cyber-Scout is up to date on this computer. Still signed in as ${who(cs.user || CS.user)}.`, { kind: "good" });
+          if (CS.afterAuth) CS.afterAuth(); else location.hash = "#/";
+          return;
+        }
         sayK("bad", `${CS.icon("warn", "ico")}<span>${esc(keyErr(x))}${now && now !== was ? ` This computer is set to ${esc(S.host(now))} now: sign in there, or use another key.` : ""}</span>`);
       }
       finally { busy = KEYFLOW = false; if (kbtn.isConnected) { kbtn.disabled = false; kin.readOnly = false; } }

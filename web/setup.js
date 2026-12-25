@@ -4,6 +4,8 @@
 //   CS.app(method, path, body?)  fetch app/v1/<path> with the session cookie + CSRF header; throws Error{status,data}
 //   CS.user {id, username, display_name, role} | null      CS.can(role) -> bool (viewer < scout < strategist < admin)
 //   CS.platform  true when the API is present (false = legacy static site: no sign-in, localStorage only)
+//   CS.signedIn(session)      a password, key or link signed in here: take the session over and go on where the person was
+//   CS.addDevice()            the "Add another device" sheet: a QR code / link that signs the next phone in, the Client's install line
 //   CS.eventPicker(el, opts)  TBA event list (team's events first) with Follow buttons (admin)
 //                             opts: {year, showFollowed, allowUnfollow (default true), onFollow(ev | null)}
 //   CS.nav({..., roles: ["admin"]})  or  {minRole: "strategist"}: only shown to those roles
@@ -42,7 +44,7 @@
   #userbox .tb-lock { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--caution-line);
     background: var(--caution-tint); color: var(--ink); font-weight: 600; text-decoration: none; }
   #userbox .tb-lock svg { width: 13px; height: 13px; color: var(--caution); }
-  .steps .later { color: var(--ink-2); font-style: italic; } .steps .need { border-style: dashed; }
+  .steps .need { border-style: dashed; }
   .cserr { color: var(--bad); font-size: var(--fs-foot); font-weight: 500; min-height: 1em; } .csok { color: var(--good); font-size: var(--fs-foot); }
   .authcard { max-width: 440px; margin: var(--sp-7) auto; padding: var(--sp-5); }
   .authcard h1 { margin-bottom: var(--sp-4); }
@@ -71,15 +73,38 @@
   .evctl #evkey { flex: 1 1 220px; max-width: 340px; }
   @media (max-width: 480px) { .evrow .pill { display: none; } }
   @media (pointer: coarse) { .cmp-hit .cmp-btn, .evrow button, .csform .pwrow .pwshow { min-height: 44px; } }
-  /* wizard: video step */
-  .vsl { display: grid; margin: var(--sp-2) 0 0; border-top: 1px solid var(--line); }
-  .vsr { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: var(--sp-1) var(--sp-4); align-items: center; padding: var(--sp-3) 0; border-bottom: 1px solid var(--line); }
-  .vsr b { font-weight: 600; } .vsr .vsm { display: grid; gap: 2px; font-size: var(--fs-foot); color: var(--ink-2); min-width: 0; overflow-wrap: anywhere; }
-  .vsr .vsm .ok { color: var(--good); } .vsr .vsm .ico { width: 14px; height: 14px; vertical-align: -2px; }
-  .vsr a.vsgo { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 6px var(--sp-3); border: 1px solid var(--line-strong); border-radius: var(--r-s);
-    color: var(--ink); font-weight: 600; font-size: var(--fs-foot); text-decoration: none; white-space: nowrap; background: var(--surface); }
-  .vsr a.vsgo:hover { background: var(--surface-2); border-color: var(--ink-3); } .vsr a.vsgo svg { width: 14px; height: 14px; }
-  @media (max-width: 640px) { .vsr { grid-template-columns: minmax(0, 1fr); } .vsr a.vsgo { justify-self: start; } }`;
+  /* wizard: the last page */
+  .stp-done { display: grid; gap: var(--sp-5); max-width: 820px; } .stp-done h2 { margin: 0 0 4px; } .stp-done .sub { margin: 0 0 var(--sp-3); max-width: 70ch; }
+  .stp-next { list-style: none; margin: var(--sp-2) 0 0; padding: 0; } .stp-next li { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) 0; border-top: 1px solid var(--line); }
+  .stp-next li > svg { width: 20px; height: 20px; flex: none; color: var(--accent); } .stp-next li > div { flex: 1 1 auto; min-width: 0; } .stp-next b { display: block; font-weight: 600; } .stp-next span { font-size: var(--fs-foot); color: var(--ink-2); }
+  .stp-next .cmp-btn { flex: none; min-height: 40px; } @media (pointer: coarse) { .stp-next .cmp-btn { min-height: 44px; } }
+  /* sync.js: one line above every page (signed out, no https) and "Ready for the venue" */
+  #csbar, #csvenue { max-width: calc(1320px - 2 * var(--gut)); margin: 0 var(--gut); }
+  .csbar, .vcard { display: flex; align-items: center; gap: var(--sp-2) var(--sp-3); margin-top: var(--sp-3); padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3); border: 1px solid var(--line);
+    border-radius: var(--r-m); background: var(--surface); font-size: var(--fs-foot); color: var(--ink-2); line-height: 1.4; }
+  .csbar.out { border-color: var(--caution-line); background: var(--caution-tint); color: var(--ink); }
+  .csbar b, .vcard b { color: var(--ink); font-weight: 600; } .csbar > div, .vc-t { flex: 1 1 auto; min-width: 0; }
+  .csbar > svg, .vcard > svg { width: 18px; height: 18px; flex: none; color: var(--caution); } .vcard > svg { color: var(--accent); } .vcard.ok > svg { color: var(--good); }
+  .vc-t b { display: block; font-size: var(--fs-body); } .vc-t span { display: block; max-width: 80ch; } .vcard .cx-prog { margin-top: 6px; }
+  .csbar .cmp-btn, .vcard button { flex: none; min-height: 36px; } .csbar .tb-btn svg, .vcard .tb-btn svg { width: 16px; height: 16px; }
+  @media (pointer: coarse) { .csbar .cmp-btn, .csbar .tb-btn, .vcard button { min-height: 44px; min-width: 44px; } }
+  @media (max-width: 640px) { .csbar.out { flex-wrap: wrap; } .csbar.out > div { flex-basis: calc(100% - 40px); } .csbar.out .cmp-btn { flex: 1 1 100%; justify-content: center; }
+    .vcard { padding: var(--sp-2) 4px var(--sp-2) var(--sp-3); } .vcard.ok { padding-right: var(--sp-2); } }
+  /* the sidebar's status: "Server unreachable · data from 7:51 PM (3 h old)" takes two lines, not "…" */
+  .sidebar .conn-pill .conn-t { white-space: normal; text-align: left; line-height: 1.35; }
+  /* phones: the card or bar says it already, so not the connection strip too */
+  @media (max-width: 760px) { body:has(#csbar .csbar.out) #tbconn, body:has(#csvenue .cx-prog) #tbconn { display: none; } }
+  /* "Add another device" */
+  .adddev h3 { margin: 0 0 4px; font-size: var(--fs-callout); } .adddev p { margin: 0 0 var(--sp-2); font-size: var(--fs-foot); color: var(--ink-2); line-height: 1.5; } .adddev p b { color: var(--ink); overflow-wrap: anywhere; }
+  .ad-qr { display: grid; grid-template-columns: 184px minmax(0, 1fr); gap: var(--sp-4); align-items: center; } .ad-code { background: #fff; border-radius: var(--r-s); line-height: 0; } .ad-code svg { width: 100%; height: auto; }
+  .ad-qr.old .ad-code { opacity: .12; } .ad-b { display: flex; flex-wrap: wrap; gap: var(--sp-2); } .adddev button { min-height: 40px; }
+  .ad-lap { margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--line); } .adddev .ad-foot { margin: var(--sp-4) 0 0; }
+  .ad-os { display: flex; gap: 6px; margin-bottom: var(--sp-2); } .ad-os button[aria-pressed=true] { border-color: var(--accent); background: var(--accent-tint); font-weight: 600; }
+  .ad-line { display: flex; gap: var(--sp-2); align-items: stretch; } .ad-line code { flex: 1 1 auto; min-width: 0; font: 12px/1.5 var(--mono); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-s); padding: 8px 10px; overflow-wrap: anywhere; user-select: all; }
+  .ad-line button { flex: none; } .adddev .ad-warn { display: flex; gap: 8px; color: var(--ink); background: var(--caution-tint); border: 1px solid var(--caution-line); border-radius: var(--r-s); padding: 8px 10px; } .ad-warn svg { width: 18px; height: 18px; flex: none; color: var(--caution); }
+  @media (pointer: coarse) { .adddev button { min-height: 44px; } }
+  @media (max-width: 460px) { .ad-qr { grid-template-columns: 1fr; justify-items: center; text-align: center; } .ad-code { width: 200px; } .ad-b { justify-content: center; } }
+  @media print { #csbar, #csvenue { display: none; } }`;
   document.head.appendChild(css);
 
   // ---------------------------------------------------------------- API client
@@ -102,7 +127,9 @@
     if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
     if (opts && opts.headers) Object.assign(opt.headers, opts.headers);
     let ac = null, tm = 0;
-    if (opts && opts.timeout && window.AbortController) { ac = new AbortController(); opt.signal = ac.signal; tm = setTimeout(() => ac.abort(), opts.timeout); }
+    // (a read gives up after 30 s: a browser has six connections per server, and a dead link would keep them all for good)
+    const max = (opts && opts.timeout) || (method === "GET" ? 30000 : 0);
+    if (max && window.AbortController) { ac = new AbortController(); opt.signal = ac.signal; tm = setTimeout(() => ac.abort(), max); }
     let r;
     try { r = await fetch("app/v1/" + path, opt); } finally { clearTimeout(tm); }
     if (CS.sync && CS.sync.seenApp) CS.sync.seenApp(path, r);       // sync.js: the Client's cached answers get "Saved copy · as of"
@@ -110,17 +137,34 @@
     if (r.status !== 204) { try { d = await r.json(); } catch (e) { } }
     if (!r.ok) {
       const err = new Error(errText(d, r.status)); err.status = r.status; err.data = d;
-      if (r.status === 401 && CS.platform && CS.user) { CS.user = null; if (CS.sync) CS.sync.forget(); setTimeout(() => goLogin(), 0); }
+      if (r.status === 401 && CS.platform && CS.user && !/^auth\/(login|key-login)$/.test(path)) {
+        if (!expired()) setTimeout(sessionOver, 0);
+        else if (method !== "GET") err.message = "Sign in to do that: the server signed this device out.";
+      }
       throw err;
     }
     return d;
   };
+  const expired = () => !!(CS.session && CS.session.expired);
+  /** the server says this session is over. With a copy on this device its pages stay, under one bar "Sign in to sync" (CS-1);
+   *  without one there is nothing to show but the sign-in page. */
+  async function sessionOver() {
+    if (!CS.user || expired()) return;
+    const s = CS.sync ? await CS.sync.expiredSession() : null;
+    if (s) { takeSession(s); CS.sync.paint(); }
+    else { CS.user = null; if (CS.sync) CS.sync.forget(); goLogin(); }
+  }
+  function takeSession(s) {
+    CS.session = s; CS.user = s.user;
+    if (CS.setProcessing) CS.setProcessing(s.user && !s.offline ? s.processing : null);
+  }
   CS.can = role => !CS.platform || (!!CS.user && ROLES.indexOf(CS.user.role) >= ROLES.indexOf(role));
 
-  let loaded = false, apiDown = false;
+  let loaded = false, loadedOnce = false, apiDown = false;
   // sync.js (CS.sync): client mode asks the local Cyber-Scout Client first (no server set yet -> #/connect, not signed in ->
   // #/login); when the server can't be reached, the last signed-in user on this device keeps reading the saved data offline.
-  CS.refreshSession = async function () {
+  CS.refreshSession = async () => { const s = await askSession(); if (CS.sync) CS.sync.paint(); return s; };
+  async function askSession() {
     apiDown = false;
     const sy = CS.sync;
     if (sy) await sy.ready;
@@ -128,33 +172,49 @@
       const st = await sy.refresh();
       if (!st) { apiDown = true; loaded = true; return CS.session; }
       CS.platform = true;
-      if (!st.server || !st.signed_in) { CS.session = { client: true, setup_required: false, configured: true, user: null }; CS.user = null; loaded = true; return CS.session; }
+      if (!st.server || !st.signed_in) {
+        const x = st.server && await sy.expiredSession();         // (the session ended by itself: its copy stays readable)
+        if (x) takeSession(x); else { CS.session = { client: true, setup_required: false, configured: true, user: null }; CS.user = null; }
+        loaded = true; return CS.session;
+      }
     }
+    // someone who was signed in here has a copy to look at: don't hold them on a dead Wi-Fi (OFF-1). It goes on in the
+    // background; "Back online" checks the session again.
+    // (the page itself already came from this device because nothing answered: that was the wait)
+    const nav = (performance.getEntriesByType("navigation") || [])[0], late = !loadedOnce && nav && nav.workerStart > 0 && nav.responseStart - nav.workerStart > 3500;
+    const ac = new AbortController(), tm = setTimeout(() => ac.abort(), !(sy && sy.offlineSession()) ? 20000 : late ? 800 : 3000);
+    loadedOnce = true;
     try {
-      const r = await fetch("app/v1/session", { credentials: "same-origin", cache: "no-store" });
+      const r = await fetch("app/v1/session", { credentials: "same-origin", cache: "no-store", signal: ac.signal });
       const json = (r.headers.get("content-type") || "").includes("json");
       if (r.status === 404 || (r.ok && !json)) { CS.platform = false; CS.session = null; CS.user = null; }  // legacy static site / dev server
       else if (!r.ok) { apiDown = true; }
-      else { CS.platform = true; CS.session = await r.json(); CS.user = CS.session.user; if (sy) { if (CS.user) sy.rememberUser(CS.user); else sy.forget(); }
-        if (CS.setProcessing) CS.setProcessing(CS.user ? CS.session.processing : null); }
-    } catch (e) { apiDown = true; }
+      else {
+        CS.platform = true; const s = await r.json(), x = sy && !s.user && !s.setup_required ? await sy.expiredSession() : null;
+        takeSession(x ? Object.assign(x, { csrf: s.csrf }) : s);
+        if (sy && !x) { if (CS.user) sy.rememberUser(CS.user); else sy.forget(); }
+      }
+    } catch (e) { apiDown = true; } finally { clearTimeout(tm); }
     const off = apiDown && sy && sy.offlineSession();
     if (off) { apiDown = false; CS.platform = true; CS.session = off; CS.user = off.user; if (sy.mode === "browser") sy.lost(); }
     loaded = true;
     return CS.session;
-  };
+  }
   /** sign-in state changed outside the login form (client signed out, back online): check the session again and re-route */
   CS.reauth = () => { loaded = false; route(false); };
   // every minute (while the page is visible): lockdown and the worker's processing state can change under an open page
   let pollT = 0;
   async function pollSession() {
     clearTimeout(pollT); pollT = setTimeout(pollSession, 60000);
-    if (document.hidden || !CS.platform || !CS.user || apiDown) return;
+    if (document.hidden || !CS.platform || !CS.user || apiDown || (CS.sync && CS.sync.mode === "client" && expired())) return;
     try {
-      const r = await fetch("app/v1/session", { credentials: "same-origin", cache: "no-store" });
+      const ac = new AbortController(); setTimeout(() => ac.abort(), 15000);
+      const r = await fetch("app/v1/session", { credentials: "same-origin", cache: "no-store", signal: ac.signal });
       if (!r.ok || !(r.headers.get("content-type") || "").includes("json")) return;
       const s2 = await r.json();
-      if (!s2.user || !CS.user || s2.user.id !== CS.user.id) return;            // signed out / switched: the next request handles it
+      if (!s2.user && !expired()) return sessionOver();
+      if (s2.user && expired()) return CS.reauth();                             // (signed in again in another tab)
+      if (!s2.user || !CS.user || s2.user.id !== CS.user.id) return;            // switched: the next request handles it
       const lock = !!(CS.session && CS.session.lockdown) !== !!s2.lockdown;
       CS.session = Object.assign({}, CS.session, { lockdown: s2.lockdown, processing: s2.processing });
       if (lock) renderUserBox();
@@ -167,6 +227,7 @@
 
   // ---------------------------------------------------------------- hooks into app.js (route / nav / api)
   const hashParts = () => location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  CS.goLogin = goLogin;
   function goLogin() {
     const p = hashParts();
     if (p[0] !== "login" && p[0] !== "setup" && p[0] !== "connect") { try { sessionStorage.setItem("cs:next", location.hash); } catch (e) { } }
@@ -180,9 +241,20 @@
     if (location.hash === next) route(); else location.hash = next;
   }
   CS.afterAuth = afterAuth;        // (sync.js: the Client's Connect page after a connection key signed in)
+  CS.signedIn = s => { takeSession(s); loaded = true; apiDown = false; if (CS.sync) CS.sync.signedIn(CS.user); afterAuth(); };
+
+  /** #/setup?code=<setup code> (the server installer opens that, S10): keep it for the first form, out of the address bar */
+  let SETUPCODE = "";
+  function takeSetupLink() {
+    const m = /^#\/?setup\?(.*)$/s.exec(location.hash); if (!m) return;
+    try { SETUPCODE = (new URLSearchParams(m[1]).get("code") || "").trim().slice(0, 40); } catch (e) { }
+    try { history.replaceState(history.state, "", location.pathname + location.search + "#/setup"); } catch (e) { location.replace("#/setup"); }
+  }
+  takeSetupLink();
 
   const appRoute = route;
   route = async function (scroll) {
+    takeSetupLink();
     if (!loaded) await CS.refreshSession();
     const p = hashParts();
     if (apiDown) {
@@ -199,9 +271,9 @@
     }
     if (CS.platform) {
       if (CS.session.setup_required && p[0] !== "setup") { location.replace("#/setup"); return; }
-      // (the Client's Connect page stays reachable signed out: "Change server" and connection keys)
-      if (!CS.session.setup_required && !CS.user && p[0] !== "login" && !(CS.session.client && p[0] === "connect")) { goLogin(); return; }
-      if (CS.user && p[0] === "login") { afterAuth(); return; }
+      // (#/connect works signed out: an invite link or key signs in there; in the Client also "Change server")
+      if (!CS.session.setup_required && !CS.user && p[0] !== "login" && p[0] !== "connect") { goLogin(); return; }
+      if (CS.user && !expired() && p[0] === "login") { afterAuth(); return; }
       if (CS.user && CS.user.role === "admin" && !CS.session.configured && !p.length) { location.replace("#/setup"); return; }
     }
     return appRoute(scroll);
@@ -219,7 +291,10 @@
   api = async function (p) {
     try { return await appApi(p); }
     catch (e) {
-      if (CS.platform && / 401$|: 401$/.test(e.message)) { await CS.refreshSession(); if (!CS.user) { if (CS.sync) CS.sync.forget(); goLogin(); } }
+      if (CS.platform && / 401$|: 401$/.test(e.message)) {
+        if (!expired()) { await CS.refreshSession(); if (!CS.user) goLogin(); else if (!expired()) return appApi(p); else CS.sync.paint(); }
+        const d = expired() ? await CS.sync.saved(p) : undefined; if (d !== undefined) return d;
+      }
       throw e;
     }
   };
@@ -229,12 +304,13 @@
     const cl = CS.sync && CS.sync.mode === "client";
     if (cl && !confirm("Sign this computer out of the server? Saved data stays; syncing stops until you sign in again.")) return;
     if (cl) { try { await CS.sync.clientLogout(); } catch (x) { } }
-    else { try { await CS.app("POST", "auth/logout"); } catch (x) { } if (CS.sync) CS.sync.signedOut(); }
-    CS.user = null; loaded = false; if (CS.setProcessing) CS.setProcessing(null); location.hash = "#/login";
+    else { if (!expired()) try { await CS.app("POST", "auth/logout"); } catch (x) { } if (CS.sync) CS.sync.signedOut(); }
+    CS.user = null; CS.session = null; loaded = false; if (CS.setProcessing) CS.setProcessing(null); location.hash = "#/login";
   };
   function renderUserBox() {
     const el = document.getElementById("userbox"); if (!el) return;
     if (!CS.platform || !CS.user) { el.innerHTML = ""; return; }
+    if (expired()) { el.innerHTML = `<a href="#/login" class="who">${esc(CS.user.display_name || CS.user.username || "")} · signed out</a> <a href="#/login">Sign in</a>`; return; }
     const u = CS.user, lock = !!(CS.session && CS.session.lockdown), admin = CS.can("admin");
     // lockdown: everyone sees it (read-only for all but admins); admins get the way out
     const lk = lock ? `<${admin ? 'a href="#/activity"' : "span"} class="tb-lock" title="${admin ? "Lockdown is on: only admins can change anything. Open Activity to end it." : "Lockdown: the site is read-only right now (an admin turned it on)."}">${CS.icon("ban")}<span>Read-only${admin ? " (lockdown)" : ""}</span></${admin ? "a" : "span"}>` : "";
@@ -305,14 +381,17 @@
   CS.globalRoute("login", async () => {
     crumbs([["Sign in"]]); $updated.textContent = "";
     const cl = CS.sync && CS.sync.mode === "client" ? CS.sync.status || {} : null;   // Cyber-Scout Client: it signs in, keeps the session
-    $app.innerHTML = `<div class="card authcard"><h1>Sign in</h1><div class="sub">${cl ? `This computer's Cyber-Scout Client signs in to <b>${esc(CS.sync.host(cl.server))}</b> and keeps you signed in. <a href="#/connect">Change server</a>`
-      : "Cyber-Scout. Ask your team's admin for an account."}</div>
+    const back = expired() ? CS.user : null, logo = document.querySelector(".sb-brand .logo");
+    $app.innerHTML = `<div class="card authcard"><div class="cx-hero" style="margin-bottom:var(--sp-4)">${logo ? logo.outerHTML : ""}<div><h1>${back ? "Sign in to sync" : "Sign in to Cyber-Scout"}</h1>
+      <div class="sub">${back ? `Sign in as ${esc(back.display_name || back.username || "yourself")} again. What's on this device, and changes that wait here, stay.`
+        : "Your team's scouting app: it watches the match videos and turns them into match plans, team reports and picklists."}</div></div></div>
+      ${cl ? `<p class="cx-note" style="margin:0 0 var(--sp-3)">This computer signs in to <b>${esc(CS.sync.host(cl.server))}</b>. <a href="#/connect">Change server</a></p>` : ""}
       <form class="csform" autocomplete="on">
-        <label>Username<input name="username" autocomplete="username" required maxlength="32" autocapitalize="none" spellcheck="false"></label>
-        <label>Password<input name="password" type="password" autocomplete="current-password" placeholder="Leave blank if you don't have one"></label>
+        <label>Username<input name="username" autocomplete="username" required maxlength="32" autocapitalize="none" spellcheck="false" value="${esc((back && back.username) || "")}"></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" placeholder="Blank if you have none"></label>
         <button type="submit" class="primary">Sign in</button><div class="cserr" aria-live="polite"></div>
-        <div class="note" style="margin:0">Forgot your password? Your team's admin can reset it (Admin → Teammates).</div></form>
-      ${cl ? `<a class="cx-keylink" href="#/connect/key">${CS.icon("key", "ico")}<span><b>Use a connection key</b><small>Your admin can make one (Admin → Teammates): it connects and signs in, no password.</small></span>${CS.icon("chevR", "ico")}</a>` : ""}</div>`;
+        <div class="note" style="margin:0">No account, or forgot your password? Ask your team's admin.</div></form>
+      <a class="cx-keylink" href="#/connect/key">${CS.icon("key", "ico")}<span><b>Have a link, QR code or key?</b><small>It signs you in without a password. Your admin can make one.</small></span>${CS.icon("chevR", "ico")}</a></div>`;
     // a wrong password: say so under the password, and clear it for the next try
     const bad = x => {
       if (x && x.status === 401 && /username or password/i.test(x.message || "")) { const pw = $app.querySelector("input[name=password]"); if (pw) pw.value = ""; x.field = "password"; }
@@ -325,32 +404,71 @@
         if (!CS.user) throw new Error(apiDown ? "Signed in, but the server stopped answering. Try again." : "Signed in, but the server didn't confirm it. Try again.");
         afterAuth(); return;
       }
-      try { CS.session = await CS.app("POST", "auth/login", { username: d.username.trim(), password: d.password || "" }); } catch (x) { throw bad(x); }
-      CS.user = CS.session.user; if (CS.sync) CS.sync.rememberUser(CS.user);
-      if (CS.setProcessing) CS.setProcessing(CS.session.processing);
-      afterAuth();
+      let s; try { s = await CS.app("POST", "auth/login", { username: d.username.trim(), password: d.password || "" }); } catch (x) { throw bad(x); }
+      CS.signedIn(s);
     });
   });
+
+  // ---------------------------------------------------------------- "Add another device" (CS-8)
+  // A key for this account that works once, for 15 minutes (POST auth/device-key): as a QR code / link it signs a phone in on
+  // the spot, in an install line it sets a laptop up. One key, one device: "New code" makes the next.
+  CS.addDevice = async () => {
+    const s = CS.sheet({ title: "Add another device", cls: "adddev", html: `<p class="muted" role="status">Making a code…</p>` }), b = s.body;
+    let tm = 0; const oses = [["mac", "Mac"], ["windows", "Windows"], ["linux", "Linux"]];
+    let os = /Win/.test(navigator.platform || "") ? "windows" : /Linux/.test(navigator.platform || "") && !/Android/.test(navigator.userAgent) ? "linux" : "mac";
+    async function make() {
+      clearTimeout(tm);
+      let k, ad, url;
+      try { k = await CS.app("POST", "auth/device-key", {}); [url, ad] = await Promise.all([CS.inviteUrl(k.key), CS.addresses()]); }
+      catch (x) {
+        if (b.isConnected) b.innerHTML = `<p role="alert">${esc(x.status === 404 ? "This server can't make device codes yet: ask your admin for a connection key." : x.status ? CS.sentence(x.message) : "The server can't be reached right now. Try again when you're connected.")}</p>
+          <div class="sh-acts"><button type="button" data-x>Close</button></div>`;
+        return;
+      }
+      if (!b.isConnected) return;
+      const host = CS.sync ? CS.sync.host(url.split("/#")[0]) : url, own = /^(127\.|localhost|\[?::1)/.test(host), dl = ad && ad.downloads && ad.downloads.url;
+      const until = new Date(k.expires_at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      const lines = dl ? CS.installLines(dl, k.key, { server: url.split("/#")[0] }) : null;
+      b.innerHTML = `${own ? `<p class="ad-warn">${CS.icon("warn")}<span>You opened Cyber-Scout at <b>${esc(host)}</b>, which only works on this computer. Open it at the address your team uses first, then make the code there.</span></p>` : ""}
+        <div class="ad-qr"><div class="ad-code"></div><div><h3>Phone or tablet</h3><p>Point its camera at this code. It opens <b>${esc(host)}</b> and signs in as you, no password.</p>
+          <div class="ad-b"><button type="button" class="primary" data-copy>Copy link</button><button type="button" data-new>New code</button></div></div></div>
+        <div class="ad-lap"><h3>Laptop</h3>${lines ? `<p>Paste this line in its ${os === "windows" ? "PowerShell" : "Terminal"}. Cyber-Scout then works there without Wi-Fi too.</p>
+          <div class="ad-os" role="group" aria-label="Laptop type">${oses.map(([v, t]) => `<button type="button" data-os="${v}" aria-pressed="${v === os}">${t}</button>`).join("")}</div>
+          <div class="ad-line"><code tabindex="0">${esc(lines[os])}</code><button type="button" data-line>Copy</button></div>`
+          : `<p>Open the link above in its browser. (This server doesn't offer the laptop app, which also works without Wi-Fi: an admin can add it.)</p>`}</div>
+        <p class="ad-foot">Works once, for one device, until ${esc(until)}. Whoever uses it is signed in as you, so don't post it in a group chat.</p>`;
+      b.querySelector(".ad-code").appendChild(CS.qr(url, { size: 184, label: "QR code: sign in on another device" }));
+      b.querySelector("[data-copy]").onclick = e => CS.copy(url, e.currentTarget);
+      b.querySelector("[data-new]").onclick = e => { e.currentTarget.disabled = true; make(); };
+      const ln = b.querySelector("[data-line]"); if (ln) ln.onclick = () => CS.copy(lines[os], ln);
+      for (const o of b.querySelectorAll("[data-os]")) o.onclick = () => { os = o.dataset.os; b.querySelectorAll("[data-os]").forEach(x => x.setAttribute("aria-pressed", String(x === o)));
+        b.querySelector(".ad-line code").textContent = lines[os]; b.querySelector(".ad-lap > p").textContent = `Paste this line in its ${os === "windows" ? "PowerShell" : "Terminal"}. Cyber-Scout then works there without Wi-Fi too.`; };
+      tm = setTimeout(() => { if (!b.isConnected) return; b.querySelector(".ad-qr").classList.add("old"); b.querySelector(".ad-foot").textContent = "This code has expired. Press New code."; }, Math.max(1000, k.expires_at * 1000 - Date.now()));
+    }
+    await make();
+  };
 
   // ---------------------------------------------------------------- my account
   CS.globalRoute("account", async () => {
     crumbs([["My account"]]); $updated.textContent = "";
-    if (!CS.user) { goLogin(); return; }
+    if (!CS.user || expired()) { goLogin(); return; }
     const u = CS.user, adm = u.role === "admin";
     $app.innerHTML = `<h1>${esc(u.display_name || u.username)}</h1><div class="sub">Signed in as <b>${esc(u.username)}</b> · role <b>${esc(u.role)}</b> (${esc(ROLE_TIP[u.role])})</div>
       <div class="grid2" style="align-items:start;max-width:980px">
-      <div class="card acctcard" id="acpw"><h2>${adm ? "Change password" : "Password"}</h2>
-      <form class="csform"><label>Current password<input name="current_password" type="password" autocomplete="current-password" placeholder="Leave blank if you don't have one"></label>
-        <label>New password <span class="hint">${adm ? "10+ characters" : "optional: 4+ characters, or leave both blank to sign in with just your username"}</span><input name="new_password" type="password" autocomplete="new-password" ${adm ? 'minlength="10" required' : 'minlength="4"'}></label>
-        <label>Repeat new password<input name="again" type="password" autocomplete="new-password"${adm ? " required" : ""}></label>
-        <button type="submit" class="primary">${adm ? "Change password" : "Save password"}</button><div class="cserr" aria-live="polite"></div><div class="csok" role="status" aria-live="polite"></div></form>
-      <div class="note">Changing your password signs you out everywhere else.${adm ? "" : " Without a password you can sign in only where your admin allows it (Activity → Sign-in rules)."}</div></div>
       <div class="stack">
+      <div class="card acctcard"><h2>Add another device</h2><div class="note" style="margin:0 0 10px">Your phone, tablet or laptop: scan a code and you're signed in there, no password to type.</div>
+        <button type="button" class="primary" id="acdev">Show the code</button></div>
       ${CS.can("scout") ? `<div class="card acctcard" id="acname"><h2>Your name</h2>
         <form class="csform"><label>Shown to teammates (notes, picklist edits, Activity)<input name="display_name" maxlength="64" minlength="2" required autocomplete="name" value="${esc(u.display_name || "")}"></label>
         <button type="submit" class="primary">Save name</button><div class="cserr" aria-live="polite"></div><div class="csok" role="status" aria-live="polite"></div></form></div>` : ""}
-      <div class="card acctcard"><h2>Sign out</h2><div class="note" style="margin:0 0 10px">${CS.sync && CS.sync.mode === "client" ? "Signs this computer's Cyber-Scout Client out of the server. Saved data stays." : "Signs this browser out. Saved copies for offline use stay on this device."}</div>
-        <button type="button" id="acout">Sign out</button></div></div></div>`;
+      <div class="card acctcard"><h2>Sign out</h2><div class="note" style="margin:0 0 10px">${CS.sync && CS.sync.mode === "client" ? "Signs this computer's Cyber-Scout Client out of the server. Saved data stays." : "Signs this browser out. A competition you saved for offline use stays on this device."}</div>
+        <button type="button" id="acout">Sign out</button></div></div>
+      <div class="card acctcard" id="acpw"><h2>${adm ? "Change password" : "Password"}</h2>
+      <form class="csform"><label>Current password<input name="current_password" type="password" autocomplete="current-password" placeholder="Blank if you have none"></label>
+        <label>New password <span class="hint">${adm ? "10+ characters" : "optional: 4+ characters, or leave both blank to sign in with just your username"}</span><input name="new_password" type="password" autocomplete="new-password" ${adm ? 'minlength="10" required' : 'minlength="4"'}></label>
+        <label>Repeat new password<input name="again" type="password" autocomplete="new-password"${adm ? " required" : ""}></label>
+        <button type="submit" class="primary">${adm ? "Change password" : "Save password"}</button><div class="cserr" aria-live="polite"></div><div class="csok" role="status" aria-live="polite"></div></form>
+      <div class="note">Changing your password signs you out everywhere else.${adm ? "" : " Without a password you can sign in only where your admin allows it (Activity → Sign-in rules)."}</div></div></div>`;
     form($app.querySelector("#acpw"), async (d, f) => {
       if ((d.new_password || d.again) && d.new_password !== d.again) throw fieldErr("again", "the new passwords don't match");
       await CS.app("POST", "auth/password", { current_password: d.current_password || "", new_password: d.new_password || "" });
@@ -363,6 +481,7 @@
       f.querySelector(".csok").textContent = "Saved.";
     });
     $app.querySelector("#acout").onclick = () => CS.signOut();
+    $app.querySelector("#acdev").onclick = () => CS.addDevice();
   });
 
   // ---------------------------------------------------------------- TBA event picker (setup + admin)
@@ -419,20 +538,17 @@
   };
 
   // ---------------------------------------------------------------- first-run wizard
-  const STEPS = [["account", "Admin account"], ["tba", "TBA key"], ["team", "Your team"], ["goal", "Season goal"], ["event", "Event"], ["video", "Video"], ["done", "Done"]];
+  // Four things to enter; the last page is the live list of what works and what's left (ready.js). The camera needs no step of
+  // its own: it is set up by itself on the first video, and that list says so, with the button when it isn't.
+  const STEPS = [["account", "Admin account"], ["tba", "TBA key"], ["team", "Your team"], ["event", "Competition"], ["done", "Ready?"]];
   const KEYS = STEPS.map(x => x[0]);
 
   // Until the admin finishes the wizard once (settings.setup_complete), it walks every step in order, even ones that
   // already have a value (e.g. a TBA key / event imported from an old .env), so nothing is silently auto-picked.
-  // Video is optional here (it can be done later): ✓ once every followed event has its video set up, "later" once the
-  // admin pressed Continue on it (this browser remembers), otherwise open.
-  const lsWiz = (v) => { try { if (v === undefined) return localStorage.getItem("cs:wiz-video") === "1"; localStorage.setItem("cs:wiz-video", v ? "1" : "0"); } catch (e) { } return false; };
   async function wizardState(cur) {
     const [s, evs] = await Promise.all([CS.app("GET", "settings"), CS.app("GET", "events")]);
-    const done = { account: true, tba: s.tba_key_set, team: !!s.team_number, goal: !!s.season_goal, event: evs.length > 0,
-      video: evs.length > 0 && evs.every(e => !e.needs_setup) };
-    done.later = !done.video && lsWiz();
-    const firstMissing = KEYS.find(k => k !== "done" && k !== "video" && !done[k]) || "done";
+    const done = { account: true, tba: s.tba_key_set, team: !!s.team_number, event: evs.length > 0 };
+    const firstMissing = KEYS.find(k => k !== "done" && !done[k]) || "done";
     let next = firstMissing;
     if (!s.setup_complete) {
       const after = cur ? KEYS[KEYS.indexOf(cur) + 1] : "tba";
@@ -441,14 +557,11 @@
     return { s, evs, done, next };
   }
 
-  /** the step list (also on the first page, so it's clear what follows): ✓ done, "later" for a skipped Video, links only to
-   *  steps you can reach */
+  /** the step list (also on the first page, so it's clear what follows): ✓ done, links only to steps you can reach */
   function wizHead(step, done = {}, reach = () => false) {
     const n = STEPS.findIndex(([k]) => k === step) + 1;
     return `<h1>Set up Cyber-Scout</h1><div class="sub" style="margin-bottom:var(--sp-2)">Step ${n} of ${STEPS.length}</div><ol class="steps" aria-label="Setup steps" style="list-style:none;padding:0">${STEPS.map(([k, t]) => {
-      const later = k === "video" && done.later && k !== step, ok = done[k] && k !== step;
-      const cls = k === step ? "cur" : ok ? "done" : later ? "later" : "";
-      const lab = `${ok ? "✓ " : ""}${t}${later ? " · later" : ""}`;
+      const ok = done[k] && k !== step, cls = k === step ? "cur" : ok ? "done" : "", lab = `${ok ? "✓ " : ""}${t}`;
       return `<li style="display:contents">${k === "account" || k === step || !reach(k) ? `<span class="${cls}"${k === step ? ' aria-current="step"' : ""}>${lab}</span>` : `<a class="${cls}" href="#/setup/${k}">${lab}</a>`}</li>`;
     }).join("")}</ol>`;
   }
@@ -460,8 +573,8 @@
     if (!CS.can("admin")) { $app.innerHTML = `<div class="empty">Only an admin can change the setup.</div>`; return; }
     const st = await wizardState();
     // required steps can't be skipped: a step is reachable when every required step before it is done
-    const REQ = ["tba", "team", "event"];
-    const reach = k => KEYS.slice(1, KEYS.indexOf(k)).every(x => !REQ.includes(x) || st.done[x]);
+    step = { goal: "team", video: "done" }[step] || step;           // (pages the wizard had before)
+    const reach = k => KEYS.slice(1, KEYS.indexOf(k)).every(x => st.done[x]);
     if (KEYS.includes(step) && step !== "account" && !reach(step)) { location.replace("#/setup/" + st.next); return; }   // a required step first
     step = KEYS.includes(step) && step !== "account" ? step : st.next;
     const head = wizHead(step, st.done, reach);
@@ -482,25 +595,15 @@
       }, { busy: "Checking with The Blue Alliance…" });
       const sk = $app.querySelector("#skip"); if (sk) sk.onclick = next;
     } else if (step === "team") {
+      const cur = st.s.season_goal || "", known = !cur || GOALS.some(g => g[0] === cur);
       $app.innerHTML = head + `<div class="card" data-autofocus style="max-width:620px"><h2>Your team</h2>
-        <div class="note" style="margin:0 0 12px">Used to put your matches, your events and your season goal first.</div>
+        <div class="note" style="margin:0 0 12px">Puts your matches and your events first.</div>
         <form class="csform"><label>FRC team number<input name="team" type="number" min="1" max="99999" required value="${esc(st.s.team_number || "")}" inputmode="numeric" autocomplete="off"></label>
+        <label>Season goal <span class="hint">optional: the Rankings page shows how close you are. Change it any time in Admin → Settings.</span>
+          <select name="goal"><option value="">Decide later</option>${GOALS.map(([v, t]) => `<option value="${esc(v)}"${cur === v ? " selected" : ""}>${esc(t)}</option>`).join("")}${known ? "" : `<option selected>${esc(cur)}</option>`}</select></label>
         <button type="submit" class="primary">Save</button><div class="cserr" aria-live="polite"></div></form>
         ${st.s.team_name ? `<div class="note">Saved: team ${esc(st.s.team_number)} <b>${esc(st.s.team_name)}</b>.</div>` : ""}</div>`;
-      form($app, async d => { try { await CS.app("PATCH", "settings", { team_number: +d.team }); } catch (e) { e.field = "team"; throw e; } next(); }, { busy: "Looking it up…" });
-    } else if (step === "goal") {
-      const cur = st.s.season_goal || "", known = GOALS.some(g => g[0] === cur);
-      $app.innerHTML = head + `<div class="card" data-autofocus style="max-width:620px"><h2>Season goal ${CS.help("The Rankings &amp; goals page tracks how close you are to this (points still needed, odds, what each match is worth).", "What the season goal is for")}</h2>
-        <form class="csform opts" aria-label="Season goal">${GOALS.map(([v, t]) => `<label class="opt"><input type="radio" name="goal" value="${esc(v)}" ${cur === v ? "checked" : ""}> ${esc(t)}</label>`).join("")}
-          <label class="opt"><input type="radio" name="goal" value="__other" ${cur && !known ? "checked" : ""}> Other:
-            <input name="other" maxlength="40" value="${known ? "" : esc(cur)}" aria-label="Other goal"></label>
-          <button type="submit" class="primary">Save</button><div class="cserr" aria-live="polite"></div></form></div>`;
-      form($app, async d => {
-        const g = d.goal === "__other" ? (d.other || "").trim() : d.goal;
-        if (!g) throw fieldErr(d.goal === "__other" ? "other" : "goal", "Pick a goal (or type one next to Other)");
-        await CS.app("PATCH", "settings", { season_goal: g }); next();
-      });
-      const oth = $app.querySelector("input[name=other]"); oth.oninput = () => { if (oth.value) $app.querySelector("input[value=__other]").checked = true; };
+      form($app, async d => { try { await CS.app("PATCH", "settings", { team_number: +d.team, season_goal: d.goal || null }); } catch (e) { e.field = "team"; throw e; } next(); }, { busy: "Looking it up…" });
     } else if (step === "event") {
       $app.innerHTML = head + `<div class="card" style="max-width:760px"><h2>Which event(s) should Cyber-Scout follow? ${CS.help("It processes every match of a followed event as soon as the video is up. You can follow several and change this later in Admin → Competitions.", "What following an event does")}</h2>
         <div id="picker"></div><div class="controls"><button class="primary" id="cont" ${st.evs.length ? "" : "disabled"} aria-describedby="conthint">Continue</button>
@@ -511,45 +614,33 @@
         if (CS.comps) CS.comps(true).then(() => renderTopNav(hashParts()));     // the sidebar shows the new competition right away
       } });
       cont.onclick = next;
-    } else if (step === "video") {
-      const srcs = await Promise.all(st.evs.map(e => CS.app("GET", `events/${e.key}/sources`).then(d => d.sources || [], () => null)));
-      $app.innerHTML = head + `<div class="card" data-autofocus style="max-width:760px"><h2>Match video <span class="muted small" style="font-weight:400">(optional now)</span></h2>
-        <div class="note" style="margin:0 0 12px">For each event, tell Cyber-Scout where its video comes from: the event's stream (TBA lists it on the
-          Video page, or paste a YouTube or Twitch link) and any extra cameras, and what each one is: <b>Main / wide view</b>, <b>Broadcast</b>
-          (cuts between cameras), or a <b>Red</b> / <b>Blue station cam</b>. Then <b>Automatic set-up</b> on the stream's card finds the field box and
-          calibrates the camera (or draw the field box yourself). Until that's done, schedules and results still work, but robots aren't tracked.</div>
-        <div class="vsl">${st.evs.map((e, i) => { const S = srcs[i];
-          return `<div class="vsr"><div><b>${esc(e.name || e.key)}</b><div class="muted small">${esc(e.key)}</div></div>
-            <div class="vsm"><span>${S == null ? "Video sources: not available yet" : S.length ? `${S.length} source${S.length === 1 ? "" : "s"}: ${S.map(x => esc(x.label || x.kind || x.id)).join(", ")}` : "No video sources yet"}</span>
-              <span>${!e.needs_setup ? `<span class="ok">${CS.icon("check", "ico")} set up</span>` : S && S.some(x => x.has_layout) ? `<span class="ok">${CS.icon("check", "ico")} field box drawn</span> · camera not calibrated` : "Field box not set up yet"}</span></div>
-            <a class="vsgo" href="#/${esc(e.key)}/sources">Set up video${CS.icon("chevR")}</a></div>`; }).join("") || `<div class="muted small" style="padding:12px 0">Follow an event first.</div>`}</div>
-        <div class="controls"><button class="primary" id="cont">${st.done.video ? "Continue" : "Continue, set up video later"}</button> <span class="muted small">You can come back to this any time from the competition's <b>Video</b> page.</span></div></div>`;
-      $app.querySelector("#cont").onclick = () => { lsWiz(true); next(); };
-      ($app.querySelector(".vsgo") || $app.querySelector("#cont")).focus();
     } else {
-      const ev = st.evs[0];
       if (!st.s.setup_complete) await CS.app("PATCH", "settings", { setup_complete: true });
       CS.session = await CS.refreshSession();
       if (CS.comps) CS.comps(true).then(() => renderTopNav(hashParts()));
-      $app.innerHTML = head + `<div class="card" style="max-width:720px"><h2>All set</h2>
-        <div class="note" style="margin:0 0 12px">Team ${esc(st.s.team_number || "?")}${st.s.team_name ? " " + esc(st.s.team_name) : ""} · goal: ${esc(st.s.season_goal || "not set")} ·
-          following ${st.evs.map(e => esc(e.name || e.key)).join(", ") || "no events"}.</div>
-        <ol style="line-height:1.9;margin:0;padding-left:20px">
-          ${st.evs.map(e => `<li><a href="#/${esc(e.key)}/sources"><b>Set up the video for ${esc(e.name || e.key)}</b></a>: the event's stream, what each video is, and its field box (Automatic set-up on the stream's card does most of it).</li>`).join("")}
-          <li><a href="#/admin/users">Add teammates</a>: give each one their own login and a role.</li>
-          ${ev ? `<li><a href="#/${esc(ev.key)}">Open ${esc(ev.name || ev.key)}</a>: matches show up as they're played and processed.</li>` : ""}
-        </ol></div>`;
+      const ev = st.evs[0];
+      $app.innerHTML = head + `<div class="stp-done">
+        <section><h2>What works, and what's left</h2><p class="sub">Checked live, so this page updates by itself. You can leave now and finish the rest later: it's all in Admin too.</p>
+          <div class="stack"><div data-health></div>${st.evs.map(e => `<div>${st.evs.length > 1 ? `<h3>${esc(e.name || e.key)}</h3>` : ""}<div data-ready="${esc(e.key)}"></div></div>`).join("")}</div></section>
+        <section class="card"><h2>Next</h2><ul class="stp-next">
+          <li>${CS.icon("teams")}<div><b>Invite your teammates</b><span>Each gets a link or QR code that signs them in on their own phone.</span></div><a class="cmp-btn primary" href="#/admin/users">Invite</a></li>
+          <li>${CS.icon("key")}<div><b>Put it on your phone</b><span>Scan a code, no password to type.</span></div><button type="button" class="cmp-btn" id="stpdev">Show code</button></li>
+          ${CS.navItems.some(i => i.key === "machines") || CS.globalRoutes.machines ? `<li>${CS.icon("machines")}<div><b>Add a computer that helps</b><span>Optional: a laptop with a good graphics card tracks matches faster.</span></div><a class="cmp-btn" href="#/machines">Add a machine</a></li>` : ""}
+        </ul>${ev ? `<div class="controls"><a class="cmp-btn primary" href="#/${esc(ev.key)}">Open ${esc(ev.name || ev.key)}</a></div>` : ""}</section></div>`;
+      if (CS.readyStrip) for (const el of $app.querySelectorAll("[data-ready]")) CS.readyStrip(el, el.dataset.ready, { full: true });
+      if (CS.healthList) CS.healthList($app.querySelector("[data-health]"));
+      $app.querySelector("#stpdev").onclick = () => CS.addDevice();
     }
   });
 
   async function stepAccount() {
-    const needCode = CS.session.setup_code_required;
+    const needCode = CS.session.setup_code_required, code = SETUPCODE;
     $app.innerHTML = `<div class="card authcard" style="max-width:560px"><h1>Welcome to Cyber-Scout</h1>
       <div class="sub" style="margin-bottom:var(--sp-3)">First-time setup. Create the admin account: it manages teammates' logins, the TBA key, events and video.</div>
       <ol class="steps" aria-label="Setup steps" style="list-style:none;padding:0">${STEPS.map(([k, t], i) => `<li style="display:contents"><span class="${i ? "" : "cur"}"${i ? "" : ' aria-current="step"'}>${t}</span></li>`).join("")}</ol>
       <form class="csform">
-        ${needCode ? `<label>Setup code<input name="setup_code" required autocomplete="off" spellcheck="false" placeholder="xxxx-xxxx-xxxx">
-          <span class="hint">Printed by the installer, or on the server: <span class="code">cat data/setup-code.txt</span> in the install folder.</span></label>` : ""}
+        ${needCode ? `<label>Setup code<input name="setup_code" required autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="xxxx-xxxx-xxxx" value="${esc(code)}">
+          <span class="hint">${code ? "Filled in from the installer's link." : `Printed by the installer, or on the server: <span class="code">cat data/setup-code.txt</span> in the install folder.`}</span></label>` : ""}
         <label>Username <span class="hint">2–32 letters, digits, “.”, “_” or “-”</span><input name="username" required minlength="2" maxlength="32" pattern="${USER_PATTERN}" title="2 to 32 letters, digits, '.', '_' or '-', starting with a letter or digit" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
         <label>Your name <span class="hint">optional, shown to teammates</span><input name="display_name" maxlength="64" autocomplete="name"></label>
         <label>Password <span class="hint">10+ characters; a few words work well</span><input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
@@ -557,9 +648,10 @@
         <button type="submit" class="primary">Create admin account</button><div class="cserr" aria-live="polite"></div></form></div>`;
     form($app, async d => {
       if (d.password !== d.again) throw fieldErr("again", "the passwords don't match");
-      CS.session = await CS.app("POST", "setup", { setup_code: d.setup_code || null, username: d.username.trim(), display_name: d.display_name || "", password: d.password });
-      CS.user = CS.session.user;
+      takeSession(await CS.app("POST", "setup", { setup_code: d.setup_code || null, username: d.username.trim(), display_name: d.display_name || "", password: d.password }));
+      SETUPCODE = ""; if (CS.sync) CS.sync.signedIn(CS.user);
       location.hash = "#/setup/tba";
     });
+    if (code) $app.querySelector("input[name=username]").focus();
   }
 })();

@@ -4,6 +4,27 @@
  * Colour has jobs, not moods:  red / blue = the alliances (content only, never chrome);
  * --accent = us / you are here / selected / focus;  --caution (amber) = replay, read with care;  --good = healthy / live.
  * ============================================================================================= */
+/* ---------------------------------------------------------------------------------------------
+ * SHARED PIECES: use these before inventing one (rules under "shared pieces" further down; demo markup is all there is to it).
+ *
+ *  Question chips: one row, the question or view you are in is .on; scrolls inside itself on a phone, never the page
+ *    <nav class="qchips" aria-label="Questions"><a class="chip on" aria-current="true" href="…">Who scores most?</a><button class="chip">…</button></nav>
+ *  Two-line row: a list people scan with a thumb. The whole row is the link; .lr-v (one number) and .lr-a (mark, rank) are optional
+ *    <div class="lrows"><a class="lrow" href="…"><span class="lr-a">1</span><span class="lr-m"><b>2910 Jack in the Bot</b><small>62 ± 8 · video 6/11</small></span>
+ *      <span class="lr-v">62<small>per match</small></span></a></div>
+ *  Action row: what you can do with this page or card, the main one first (.primary); 44 px on touch, wraps
+ *    <div class="actrow"><button class="primary">…</button><a class="cmp-btn" href="…">…</a></div>
+ *  Folded section: the short answer stays readable while it is closed
+ *    <details class="fold card"><summary><b>Shot map</b><span class="fold-s">mostly from the left bump</span></summary>…</details>
+ *  Tray: something you are collecting (teams to compare), stuck to the bottom above the phone's tab bar; one per page
+ *    <div class="tray" role="region" aria-label="Compare"><span class="tray-t"><b>2910</b> <b>4911</b></span><a class="cmp-btn primary" href="…">Compare</a></div>
+ *  Small helpers: .phone-only / .wide-only (760 px), .no-print / .print-only, .vh (for screen readers only)
+ *  From app.js: CS.term(key) (a name with its "?"), CS.dataChip(ev, el) (how fresh, how much video), CS.help(html, label),
+ *    CS.sheet / CS.ask (dialogs), .empty (nothing here, and what to do), .loading (skeleton)
+ *  Phones: body.listpage (a page the navigation lists) hides its first h1 and subtitle: the toolbar already shows the title,
+ *    so the first row starts under 250 px. Say anything that matters somewhere else than in .sub.
+ *  Print: Ctrl+P drops the shell and prints light; CS.print(el, title) (pull.js) prints one element on one page (body.printing).
+ * --------------------------------------------------------------------------------------------- */
 /* Archivo (fonts.css, inlined) is the fallback face; themes.css sets each theme's own. */
 :root {
   --font: "Archivo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -41,6 +62,7 @@ input[type=checkbox], input[type=radio], input[type=range], progress { accent-co
 a { color: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; text-decoration-thickness: 1px; transition: text-decoration-color .15s var(--ease), color .15s var(--ease); }
 a:hover { text-decoration-color: currentColor; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-tag); }
+#app:focus { outline: none; }      /* focused by code after a jump (jump.js), not a control */
 .vh { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .skip { position: absolute; left: -999px; top: 8px; z-index: 100; background: var(--accent-fill); color: var(--on-accent); padding: 8px 12px; border-radius: var(--r-s); font-weight: 600; }
 .skip:focus { left: 8px; }
@@ -71,6 +93,20 @@ body.bare .shell { grid-template-columns: minmax(0, 1fr); }  /* sidebar is displ
 .sb-item[aria-current="page"] { background: var(--plate-2); color: var(--plate-ink); font-weight: 600; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--plate-ink) 10%, transparent); }
 .sb-item[aria-current="page"] svg { color: var(--plate-accent); }
 .sb-item .rp { margin-left: auto; font-size: 11px; font-weight: 700; color: var(--caution); }
+/* Manage: plain items in the sidebar and the Command rail; one button with a list under it in the Top bar (app.js wireManage) */
+.sb-mbtn { display: none; font-family: inherit; background: none; border: 0; cursor: pointer; } .sb-mitems { display: contents; }
+@media (min-width: 761px) and (max-height: 900px) { html[data-style]:not([data-layout="topbar"]) .sidebar { gap: var(--sp-3); } html[data-style]:not([data-layout="topbar"]):not([data-layout="command"]) .sb-item { min-height: 31px; padding-top: 4px; padding-bottom: 4px; }
+  html[data-style]:not([data-layout="topbar"]):not([data-layout="command"]) .sb-h { padding-top: 5px; } }
+@media (min-width: 761px) {
+  html[data-style][data-layout="topbar"] .sidebar #topnav { -webkit-mask-image: none; mask-image: none; }
+  html[data-style][data-layout="topbar"] .sb-mbtn { display: flex; }
+  html[data-style][data-layout="topbar"] .sb-mitems { display: none; }
+  html[data-style][data-layout="topbar"] .sb-mitems.open { display: grid; gap: 2px; position: fixed; z-index: 40; min-width: 210px; padding: var(--sp-2); border-radius: var(--r-m); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-pop); }
+  html[data-style][data-layout="topbar"] .sb-mitems .sb-item { flex-direction: row; justify-content: flex-start; min-height: 38px; padding: 6px 10px; gap: 10px; font-size: var(--fs-body); color: var(--ink-2); }
+  html[data-style][data-layout="topbar"] .sb-mitems .sb-item:hover { background: var(--hover); color: var(--ink); }
+  html[data-style][data-layout="topbar"] .sb-mitems .sb-item[aria-current="page"] { background: var(--sel); color: var(--ink); box-shadow: none; } html[data-style][data-layout="topbar"] .sb-mitems .sb-item[aria-current="page"] svg { color: var(--accent); }
+}
+@media (min-width: 761px) and (pointer: coarse) { html[data-style][data-layout="topbar"] .sb-mitems .sb-item { min-height: 44px; } }
 /* the More sheet reuses the nav items on a normal surface */
 .moresheet .sb-h { color: var(--ink-3); }
 .moresheet .sb-item { color: var(--ink-2); }
@@ -96,9 +132,18 @@ body.bare .shell { grid-template-columns: minmax(0, 1fr); }  /* sidebar is displ
 
 /* time control: the one place that says what time the numbers are from */
 .timectl { display: flex; align-items: center; height: 36px; border: 1px solid var(--line); border-radius: var(--r-p); background: var(--surface); flex: none; font-size: var(--fs-foot); }
+/* the data chip (CS.dataChip): how fresh the numbers are, how much of the event is on video; the whole chip opens the long text */
+.fresh { display: inline-flex; align-items: center; gap: 7px; height: 34px; min-height: 0; padding: 0 var(--sp-3); border: 0; border-radius: var(--r-p); background: none; color: var(--ink-2); font: inherit; font-size: var(--fs-foot);
+  white-space: nowrap; cursor: pointer; font-variant-numeric: tabular-nums; }
+.fresh:hover, .fresh[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+.fresh i { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); flex: none; }
+.fresh b { font-weight: 600; color: var(--ink); }
+.fresh.live i { background: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 22%, transparent); }
+.fresh.stopped i { background: var(--caution); border-radius: 2px; }
+.tc-steps { display: flex; align-items: center; border-left: 1px solid var(--line); height: 22px; }
+.tc-pop { display: none; } .tc-pop select { width: 100%; margin-top: 6px; }
 .timectl .tc-tag { display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-1) 0 var(--sp-3); font-weight: 600; white-space: nowrap; }
 .timectl .tc-tag i { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-2); flex: none; }
-.timectl.live .tc-tag i { background: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 22%, transparent); }
 .timectl select { appearance: none; -webkit-appearance: none; background: transparent; border: 0; color: var(--ink); font: inherit; font-weight: 500; font-variant-numeric: tabular-nums;
   padding: 0 22px 0 4px; height: 34px; cursor: pointer; max-width: 200px; min-height: 0;
   background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%), linear-gradient(135deg, var(--ink-2) 50%, transparent 50%);
@@ -113,8 +158,6 @@ body.bare .shell { grid-template-columns: minmax(0, 1fr); }  /* sidebar is displ
 .timectl.replay { background: var(--caution-tint); border-color: var(--caution-line); }
 .timectl.replay .tc-tag { color: var(--caution); } .timectl.replay .tc-tag i { background: var(--caution); border-radius: 2px; }
 .timectl.replay select { color: var(--ink); }
-.timectl.static { color: var(--ink-2); padding-right: var(--sp-3); cursor: help; }
-.timectl.static .tc-tag { font-weight: 500; }
 
 main { width: 100%; max-width: 1320px; padding: var(--sp-5) var(--gut) var(--sp-7); flex: 1; }
 /* the page area holds a screen's height while it loads, so the footer doesn't flash into view and jump away (MATCH-31) */
@@ -127,7 +170,11 @@ main#app { min-height: calc(100vh - var(--tb-h)); min-height: calc(100dvh - var(
 .moresheet::backdrop { background: rgba(6, 20, 22, .45); }
 .moresheet .ms-head { display: flex; align-items: center; justify-content: space-between; padding: var(--sp-4) var(--sp-4) var(--sp-2); font-weight: 600; font-size: var(--fs-t3); }
 .moresheet .ms-body { padding: 0 var(--sp-2) var(--sp-5); overflow-y: auto; overscroll-behavior: contain; }
-.moresheet .sb-item { min-height: 44px; font-size: 16px; }
+.moresheet .sb-item { min-height: 46px; font-size: 16px; } .moresheet button.sb-item { border: 0; background: none; font-family: inherit; text-align: left; justify-content: flex-start; cursor: pointer; }
+/* two columns: every section on one screen, without scrolling */
+.moresheet .sb-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--sp-1); } .moresheet .sb-h, .moresheet .ms-wide { grid-column: 1 / -1; }
+.moresheet .sb-item > span:not(.nav-badge) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-style] .moresheet .sb-item[aria-current="page"], html[data-style] .moresheet .sb-item[aria-current="page"] svg { color: var(--accent); }
 @media (max-width: 760px) {
   :root { --gut: 16px; --fs-body: 15px; --fs-disp: 48px; --tb-h: 52px; }
   .shell, body.sb-off .shell { grid-template-columns: minmax(0, 1fr); }
@@ -746,11 +793,6 @@ td.wrapc { white-space: normal; }
 .cmp-btn.primary:hover { background: color-mix(in srgb, var(--accent-fill) 88%, var(--ink)); }
 .cmp-btn svg { width: 16px; height: 16px; }
 /* dashboard banner while a competition has no camera calibration */
-.cmp-setup { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; margin-bottom: var(--sp-4); padding: var(--sp-3) var(--sp-4);
-  border: 1px solid var(--caution-line); background: var(--caution-tint); border-radius: var(--r-m); font-size: var(--fs-foot); color: var(--ink-2); }
-.cmp-setup > svg { width: 20px; height: 20px; flex: none; color: var(--caution); }
-.cmp-setup > div { flex: 1; min-width: 220px; }
-.cmp-setup b { display: block; color: var(--ink); font-size: var(--fs-body); }
 @media (max-width: 760px) {
   .compsheet, .compsheet.wide { margin: auto 0 0; width: 100%; max-width: 100%; max-height: 86vh; border: 0; border-radius: 16px 16px 0 0; }
   .compsheet::backdrop { background: rgba(6, 20, 22, .45); }
@@ -837,12 +879,18 @@ body.bare .sb-foot { display: none; }
   #userbox .tb-lock > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   #tbconn .conn-t { display: none; } #tbconn .conn-s { display: inline; }
   .timectl select { max-width: 150px; }
+  /* no room for the steps next to the chip: they are in its popover (a past time gets a row of its own, below) */
+  .timectl:not(.replay) .tc-steps { display: none; } .timectl .tc-pop { display: block; } .timectl .tc-pop select { max-width: none; }
 }
 @container tb (max-width: 700px) {
-  #timebar:has(> .timectl:not(.static)) { order: 8; flex: 1 0 100%; padding-bottom: var(--sp-2); }
-  #timebar > .timectl:not(.static) { width: 100%; }
-  #timebar > .timectl:not(.static) select { flex: 1; max-width: none; min-width: 0; text-overflow: ellipsis; }
+  #timebar:has(> .timectl.replay) { order: 8; flex: 1 0 100%; min-width: 0; max-width: 100%; padding-bottom: var(--sp-2); }
+  #timebar > .timectl.replay { width: 100%; min-width: 0; }
+  #timebar > .timectl.replay select { flex: 1; max-width: none; min-width: 0; text-overflow: ellipsis; }
   #timebar > .timectl .tc-live { display: block; margin-left: auto; }
+  /* the chip in two short lines, so the page title keeps its room */
+  .timectl:not(.replay) { border: 0; background: none; }
+  .timectl .fresh { display: grid; grid-template-columns: auto 1fr; align-content: center; column-gap: 5px; row-gap: 0; padding: 0 6px; line-height: 1.2; text-align: left; font-size: 12px; }
+  .timectl .fresh i { width: 7px; height: 7px; align-self: center; } .timectl .fresh span { grid-column: 1 / -1; font-size: 11px; }
 }
 @media (max-width: 760px) {
   /* phones: the title row keeps only the page title (the tab bar and the competition chip below it do the navigating) */
@@ -854,7 +902,10 @@ body.bare .sb-foot { display: none; }
   #tbconn[data-st="online"] { width: 44px; min-height: 44px; color: var(--good); }
   #tbconn[data-st="online"] .conn-ico svg { width: 20px; height: 20px; }
   #tbconn[data-st="offline"] .conn-ico { color: var(--caution); } #tbconn[data-st="down"] .conn-ico { color: var(--bad); }
-  #timebar > .timectl:not(.static) { position: relative; z-index: 1; }
+  #timebar > .timectl.replay { position: relative; z-index: 1; }
+  /* what the bar shows on a phone: title, data chip, connection, search. "Updated …" is in the chip; full screen is for pit TVs */
+  #tbsub > #updated, #tbfs { display: none; }
+  #tbsub:not(:has(> :not([hidden]):not(#updated):not(:empty))) { display: none !important; }
 }
 
 /* ============================================================== touch screens: 44 px targets (MATCH-29, SETUP-27)
@@ -862,11 +913,11 @@ body.bare .sb-foot { display: none; }
  * Controls repeated in every table row (star, grip, the fold arrow) get a 40 px box so rows stay scannable. The "?" help
  * buttons keep their small look with a larger hit area (::after, see .hlp-b). Mouse layouts are unchanged. */
 @media (pointer: coarse) {
-  button:not(.hlp-b):not(.star):not(.grip):not(.fx-x):not(.tc-step):not(.tc-live):not(#tbcomp):not(.linkish), select,
+  button:not(.hlp-b):not(.star):not(.grip):not(.fx-x):not(.tc-step):not(.tc-live):not(.fresh):not(#tbcomp):not(.linkish), select,
   input:is([type=text], [type=search], [type=password], [type=number], [type=url], [type=email], [type=date], [type=time], :not([type])) { min-height: 44px; }
   .chip { display: inline-flex; align-items: center; min-height: 40px; padding: 4px 14px; }
   .tb-btn { width: 44px; height: 44px; }
-  .timectl { height: 44px; } .timectl .tc-step { width: 44px; height: 42px; } .timectl select { height: 42px; background-position: calc(100% - 11px) 19px, calc(100% - 7px) 19px; } .timectl .tc-live { height: 42px; }
+  .timectl { height: 44px; } .fresh { height: 42px; min-width: 44px; } .timectl .tc-step { width: 44px; height: 42px; } .timectl select { height: 42px; background-position: calc(100% - 11px) 19px, calc(100% - 7px) 19px; } .timectl .tc-live { height: 42px; }
   button.star, .plt button.grip { width: 40px; height: 40px; }
   .fx-x { width: 40px; height: 40px; min-height: 40px; }
   #userbox a { display: inline-flex; align-items: center; min-height: 44px; }
@@ -1017,7 +1068,7 @@ html.cx-isgone body { overflow: hidden; }
 }
 @media (pointer: coarse) { .cx-kgo button, .cx-acts button { min-height: 44px; } }
 /* not connected: the time control's "Live" dot stops claiming live data */
-html[data-net="off"] .timectl.live .tc-tag i { background: var(--ink-3); box-shadow: none; }
+html[data-net="off"] .fresh.live i { background: var(--ink-3); box-shadow: none; }
 .cx-v .code { white-space: normal; overflow-wrap: anywhere; }
 
 /* ---- Video page: per-match video plan (web/sources.js "Videos" tab; live/videoplan.py) ---- */
@@ -1265,3 +1316,105 @@ table.vp-grid tr.vp-sec th { position: static; text-align: left; padding: var(--
 .hp-row.thin { border-left-style: dashed; } .hp-row.thin .hp-h b, .hp-row.thin .hp-d { color: var(--ink-3); }
 @media (min-width: 700px) { .chipbar.sep > .chips + .chips { padding-left: 14px; border-left: 1px solid var(--line); } }
 .hp-h3 { margin-top: 0; }
+
+/* ============================================================== shared pieces (what they are for: top of this file) */
+.phone-only, .print-only { display: none !important; }
+@media (max-width: 760px) { .phone-only { display: flex !important; } .wide-only { display: none !important; }
+  body.listpage #app h1, body.listpage #app .dtop .sub, body.listpage #app .tm-sub { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; margin: 0; }
+  body.listpage #app .dtop:not(:has(> div:not(:first-child))) { margin: 0; min-height: 0; padding: 0; }
+  body.listpage main { padding-top: var(--sp-3); }
+  /* list pages on a phone: each kind of control is one row (it scrolls inside itself), so the list starts under 250 px */
+  body.listpage #app :is(.chips:not(.hb-pick), .sc .filters) { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; } body.listpage #app :is(.chips, .sc .filters) > * { flex: none; }
+  body.listpage .tm-top { margin-bottom: var(--sp-2); } body.listpage .tm-ctl { flex-wrap: nowrap; margin: var(--sp-2) 0; }
+  body.listpage .tm-ctl .tm-q { flex: 1 1 0; min-width: 0; } body.listpage .tm-ctl .tm-sort > span, body.listpage .tm-ctl .tm-n { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  body.listpage .dash.sc { gap: var(--sp-2); } body.listpage .dash.sc > .sc-banner, body.listpage .dash.sc > .sc-qh { margin: 0; padding: 0; }
+  body.listpage .dx { gap: 8px; } body.listpage .dx .dx-ans { padding-top: 10px; } body.listpage .dx .dx-ev { font-size: var(--fs-foot); line-height: 1.4; }
+  /* picklist: the order chips, the list, then the rest of the order card */
+  .plwrap { display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-2); } .plwrap > .plw.card { display: contents; } .plwrap > .plw > h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .plwrap > .plw > .chips { margin: 0; } .plwrap > .plt.card { order: 1; display: flex; flex-direction: column; padding-top: var(--sp-2); } .plwrap > .plw > :is(.controls, .pl-copy, details) { order: 2; margin: 0; }
+  .plt > #plalert:has(> .pl-ro:only-child) { order: 2; }
+}
+/* an icon in a button is text-sized unless something says otherwise (:where = any other rule wins) */
+:where(button, a.cmp-btn, .chip) > :where(svg) { width: 16px; height: 16px; flex: none; }
+:where(button:not([hidden]), a.cmp-btn):where(:has(> svg)) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.qchips { display: flex; gap: var(--sp-2); margin: 0 0 var(--sp-3); overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; padding: 2px; }
+.qchips::-webkit-scrollbar { display: none; }
+.qchips > .chip { flex: none; display: inline-flex; align-items: center; gap: 6px; text-decoration: none; white-space: nowrap; }
+.lrows { display: grid; }
+.lrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px var(--sp-3); min-height: 52px; padding: 7px var(--sp-1); border: 0; border-bottom: 1px solid var(--line); background: none;
+  color: var(--ink); font: inherit; text-align: left; text-decoration: none; cursor: pointer; width: 100%; border-radius: 0; }
+.lrow:has(> .lr-a) { grid-template-columns: minmax(26px, auto) minmax(0, 1fr) auto; }
+.lrows > :last-child { border-bottom: 0; }
+.lrow:hover, .lrow.on { background: var(--hover); }
+.lr-a { color: var(--ink-2); font-weight: 600; font-variant-numeric: tabular-nums; } .lr-a svg { width: 18px; height: 18px; display: block; }
+.lr-m { min-width: 0; display: grid; gap: 1px; } .lr-m b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lr-m small, .lr-v small { color: var(--ink-2); font-size: var(--fs-cap); font-weight: 400; } .lr-m small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lr-v { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; } .lr-v small { display: block; }
+.actrow { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.actrow > :is(button, a) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; white-space: nowrap; } .actrow .ico, .actrow svg { width: 16px; height: 16px; flex: none; }
+.fold > summary { display: flex; align-items: center; gap: var(--sp-2) var(--sp-3); min-height: 40px; cursor: pointer; list-style: none; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::after { content: ""; flex: none; width: 7px; height: 7px; margin-left: auto; margin-right: 4px; border-right: 1.8px solid var(--ink-2); border-bottom: 1.8px solid var(--ink-2); transform: rotate(45deg) translateY(-2px); }
+.fold[open] > summary::after { transform: rotate(-135deg) translateY(-2px); }
+.fold[open] > summary { margin-bottom: var(--sp-3); }
+.fold > summary > b { font-weight: 600; flex: none; max-width: 70%; } .fold-s { min-width: 0; color: var(--ink-2); font-size: var(--fs-foot); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fold.card { padding-top: var(--sp-2); padding-bottom: var(--sp-2); }
+.tray { position: sticky; bottom: var(--sp-3); z-index: 15; display: flex; align-items: center; gap: var(--sp-2) var(--sp-3); flex-wrap: wrap; width: fit-content; max-width: 100%; margin: var(--sp-4) auto 0; padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line-strong); border-radius: var(--r-m); background: var(--surface); box-shadow: var(--shadow-pop); }
+.tray-t { flex: 1 1 auto; display: flex; align-items: center; gap: var(--sp-2); min-width: 0; flex-wrap: wrap; }
+@media (max-width: 760px) { .tray { bottom: calc(64px + env(safe-area-inset-bottom)); width: auto; } }
+@media (pointer: coarse) { .actrow > :is(button, a), .fold > summary { min-height: 44px; } .tray :is(button, a) { min-height: 44px; } }
+.term { white-space: nowrap; }
+.words { max-width: 760px; } .words dl { margin: var(--sp-4) 0 0; display: grid; gap: var(--sp-4); } .words dt { font-weight: 600; font-size: var(--fs-callout); } .words dd { margin: 2px 0 0; line-height: 1.55; color: var(--ink-2); text-wrap: pretty; }
+#readytop { max-width: calc(1320px - 2 * var(--gut)); margin: var(--sp-3) var(--gut) 0; } #readytop:empty { display: none; }
+
+/* ---- find a team, match or page (jump.js): the button in the toolbar, the sheet from the top */
+.jp-btn { display: inline-flex; align-items: center; gap: var(--sp-2); height: 36px; min-height: 0; padding: 0 8px 0 10px; border: 1px solid var(--line); border-radius: var(--r-p); background: var(--surface); color: var(--ink-2);
+  font: inherit; font-size: var(--fs-foot); cursor: pointer; flex: none; }
+@media (hover: hover) { .jp-btn:hover { border-color: var(--line-strong); color: var(--ink); } } .jp-btn svg { width: 17px; height: 17px; flex: none; }
+.jp-btn kbd, .jp-k kbd { font: inherit; font-size: 11px; font-weight: 600; min-width: 18px; padding: 1px 5px; border: 1px solid var(--line-strong); border-radius: var(--r-tag); color: var(--ink-2); text-align: center; }
+.toolbar:has(.timectl) #tbsub > #updated { display: none; }      /* the data chip says it */
+.toolbar:has(.timectl) #tbsub:not(:has(> :not([hidden]):not(#updated):not(:empty))) { display: none; }
+@container tb (max-width: 960px) { .jp-btn { width: 36px; padding: 0; justify-content: center; border-color: transparent; background: none; } .jp-btn > :is(span, kbd) { display: none; } }
+@media (pointer: coarse) { .jp-btn { height: 44px; min-width: 44px; } .jp-btn svg { width: 20px; height: 20px; } }
+.jumpbox { width: min(620px, calc(100vw - 24px)); max-width: none; max-height: min(80vh, 640px); margin: 10vh auto auto; padding: 0; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-pop); overflow: hidden; }
+.jumpbox[open] { display: flex; flex-direction: column; } .jumpbox::backdrop { background: rgba(10, 14, 20, .42); }
+.jp-in { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--line); flex: none; }
+.jp-in > svg { width: 19px; height: 19px; flex: none; color: var(--ink-2); }
+.jp-in input { flex: 1; min-width: 0; height: 44px; border: 0; background: none; color: var(--ink); font: inherit; font-size: 17px; outline: none; -webkit-appearance: none; appearance: none; }
+.jp-in input::placeholder { color: var(--ink-3); } .jp-in input::-webkit-search-cancel-button { display: none; }
+.jp-list { overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-2); }
+.jp-h { padding: var(--sp-2) var(--sp-2) 4px; font-size: var(--fs-cap); font-weight: 600; color: var(--ink-2); }
+.jp-r { padding: 2px; border-radius: var(--r-s); } .jp-r.on { background: var(--sel); }
+.jp-r > .lrow { border-bottom: 0; padding: 6px var(--sp-2); min-height: 48px; border-radius: var(--r-s); } .jp-r > .lrow:hover { background: none; } .jp-r:not(.on):hover { background: var(--hover); }
+.jp-r .actrow { padding: 0 var(--sp-2) var(--sp-2) calc(26px + var(--sp-3) + var(--sp-2)); } .jp-r .actrow > a, .jp-r .actrow > button { min-height: 32px; padding: 4px 11px; font-size: var(--fs-foot); }
+.jp-next { margin: 2px var(--sp-2) var(--sp-2); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface-2); display: grid; gap: var(--sp-2); }
+.jp-next { grid-template-columns: minmax(0, 1fr) auto; align-items: center; } .jp-six { grid-column: 1 / -1; } .jp-next > a { color: var(--ink); text-decoration: none; font-weight: 600; min-height: 28px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; } .jp-next > .jp-br { font-size: var(--fs-foot); text-decoration: underline; text-underline-offset: 3px; } .jp-next > a small { color: var(--ink-2); font-weight: 400; }
+.jp-six { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.jp-six button { min-height: 38px; padding: 4px 6px; font: inherit; font-weight: 700; font-variant-numeric: tabular-nums; border: 1px solid; border-radius: var(--r-s); cursor: pointer; }
+.jp-six .r { color: var(--red); background: var(--red-tint); border-color: color-mix(in srgb, var(--red) 35%, transparent); } .jp-six .b { color: var(--blue); background: var(--blue-tint); border-color: color-mix(in srgb, var(--blue) 35%, transparent); }
+.jp-six .us { box-shadow: inset 0 0 0 2px var(--accent); }
+.jp-list .t.r { color: var(--red); } .jp-list .t.b { color: var(--blue); } .lr-m small.jp-text { white-space: normal; line-height: 1.45; } .jp-r .pill { vertical-align: 1px; }
+body.bare .jp-btn { display: none; }
+@media (max-width: 760px) { #timebar { order: 1; } #tbconn { order: 2; } .jp-btn { order: 3; } }
+.jp-none { padding: var(--sp-4) var(--sp-3); color: var(--ink-2); } .jp-none b { display: block; color: var(--ink); }
+.jp-k { flex: none; display: flex; flex-wrap: wrap; gap: 4px var(--sp-3); padding: 6px var(--sp-4); border-top: 1px solid var(--line); font-size: var(--fs-cap); color: var(--ink-2); }
+@media (max-width: 760px) {
+  .jumpbox { width: 100vw; max-height: 100dvh; margin: 0; border: 0; border-radius: 0 0 var(--r-m) var(--r-m); padding-top: env(safe-area-inset-top); } .jp-k { display: none; }
+  .jp-r .actrow { padding-left: var(--sp-2); }
+}
+@media (pointer: coarse) { .jp-next > a { min-height: 44px; } .jp-next { padding-top: 4px; } .jp-r .actrow > a, .jp-r .actrow > button { min-height: 44px; } .jp-six button { min-height: 44px; } }
+
+/* ============================================================== paper: the page without the app around it, light (app.js beforeprint), alliance colours as on screen */
+@media print {
+  @page { margin: 10mm; }
+  html, body { background: #fff !important; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .print-only { display: block !important; } .no-print, .sidebar, .toolbar, .tabbar, .foot, .skip, .toasts, .tray, #gnotice, #readytop, .hlp, .fx-t, .qchips, .actrow, .chips, .filters, .controls, .grip, .plw, .pl-ro, .tm-q, .tm-sort, .c-chev, dialog, main :is(input[type=search], select) { display: none !important; }
+  .shell { display: block !important; } main, main#app { padding: 0 !important; margin: 0 !important; max-width: none !important; min-height: 0 !important; }
+  body.listpage #app h1 { position: static !important; width: auto; height: auto; clip: auto; }
+  /* a list of ~30 teams on one page: a bit smaller, tighter rows (the brief has its own size) */
+  body:not(:has(.br-page)) main#app { zoom: .82; } main td, main th { padding-top: 3px !important; padding-bottom: 3px !important; height: auto !important; } main tr { height: auto !important; min-height: 0 !important; } main .tm-row { min-height: 0; padding-top: 3px; padding-bottom: 3px; } main .tm-list { gap: 2px; }
+  .card { box-shadow: none !important; } tr, li, .lrow, figure, canvas { break-inside: avoid; } thead { display: table-header-group; } h1, h2, h3 { break-after: avoid; }
+  .tablewrap { overflow: visible !important; } a { text-decoration: none; }
+}
