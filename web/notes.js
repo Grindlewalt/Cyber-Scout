@@ -131,12 +131,13 @@
     const c = lsGet(nkey(ev), null), ok = c && c.uid === uid() && Array.isArray(c.list);
     return NS[ev] = { uid: uid(), list: ok ? c.list : null, got: ok ? c.at : 0, saved: ok ? c.at : null, at: 0, asked: 0, done: 0, p: null, err: null, sig: "" };
   }
-  /** the server's list with this device's waiting changes on top; a note whose delete waits has pending: "delete" */
+  /** the server's list with this device's waiting changes on top; a note whose delete waits has pending: "delete". q: a new one can still be
+   *  changed here (amend) */
   function rows(ev) {
     const ed = new Map();
     for (const it of pend(x => /^notes\/\d+$/.test(x.path || "") && (x.method === "PATCH" || x.method === "DELETE"))) ed.set(+it.path.split("/")[1], it);
-    const mine = pend(isNew(ev)).map(it => ({ id: null, event: ev, team: it.body.team || null, match: it.body.match || null, text: String(it.body.text || ""),
-      author: CS.user ? { id: CS.user.id, display_name: CS.user.display_name } : null, created_at: it.at / 1000, updated_at: it.at / 1000, queued: true })).reverse();
+    const mine = pend(isNew(ev)).map(it => ({ id: null, event: ev, team: it.body.team || null, match: it.body.match || null, text: String((it.then && it.then.text) || it.body.text || ""),
+      author: CS.user ? { id: CS.user.id, display_name: CS.user.display_name } : null, created_at: it.at / 1000, updated_at: it.at / 1000, queued: true, q: it.key || null, ...(it.then && it.then.text == null ? { pending: "delete" } : null) })).reverse();
     return [...mine, ...(slot(ev).list || []).map(n => { const it = ed.get(n.id); return !it ? n : it.method === "DELETE" ? { ...n, pending: "delete" } : { ...n, text: (it.body && it.body.text) || n.text, pending: "edit" }; })];
   }
   function pub(ev) {
@@ -162,6 +163,15 @@
       throw e;
     }).finally(() => { if (s.p === p) s.p = null; tell(ev); });
     return s.p = p;
+  }
+  const nid = n => n.id != null ? String(n.id) : n.q ? "q" + n.q : "";
+  /** a note that waits here gets another text, or null = it goes. It may have been sent a moment ago: then it's one of the server's notes */
+  async function amend(ev, n, text) {
+    if (await CS.sync.amend(n.q, text)) { tell(ev); return { queued: true }; }
+    await CS.notesAll(ev, { fresh: true });
+    const s = (slot(ev).list || []).find(x => x.text === n.text && x.author && x.author.id === me() && (x.team || null) === n.team && (x.match || null) === n.match);
+    if (!s) throw Object.assign(new Error("It was sent just now: look for it in the list."), { status: 409 });
+    return text == null ? CS.app("DELETE", `notes/${s.id}`, undefined, QUIET) : CS.app("PATCH", `notes/${s.id}`, { text }, QUIET);
   }
   const nobody = { list: [], byTeam: {}, byMatch: {}, saved_at: null };
   CS.notesAll = async (ev, o = {}) => {
@@ -320,9 +330,9 @@
     // ---- reading
     function msg(kind, text, undo) {
       const m = $(".nt-msg"); if (!m) return;
-      m.className = "nt-msg " + kind; m.innerHTML = text ? `<span>${H(text)}</span>${undo ? `<button type="button" data-undo="${undo}">Undo</button>` : ""}` : "";
+      m.className = "nt-msg " + kind; m.innerHTML = text ? `<span>${H(text)}</span>${undo ? `<button type="button" data-undo>Undo</button>` : ""}` : "";
       const b = m.querySelector("[data-undo]");
-      if (b) b.onclick = () => act("restore", +b.dataset.undo, "Restored.");
+      if (b) b.onclick = typeof undo === "function" ? undo : () => act("restore", undo, "Restored.");
     }
     /** what's listed: this page's notes, or with "show hidden and deleted" the server's list of those too; then the search */
     function listed() {
@@ -333,25 +343,26 @@
         return words.every(w => hw.some(x => x.startsWith(w)) || (w.length > 3 && hay.includes(w))); });
     }
     function item(n) {
-      const mine = n.author && n.author.id === me(), rm = n.removed, chips = [], acts = [];
-      if (n.queued || n.pending) chips.push(`<span class="nt-tag warn" title="${H(QMSG())}">${n.queued ? "" : n.pending + " "}waiting to send</span>`);
+      const mine = n.queued || (n.author && n.author.id === me()), rm = n.removed, chips = [], acts = [];
+      if (n.queued || n.pending) chips.push(`<span class="nt-tag warn" title="${H(QMSG())}">${n.pending ? n.pending + " " : ""}waiting to send</span>`);
       if (n.match && !match) chips.push(`<a class="nt-chip" href="#/${H(ev)}/match/${H(n.match)}">${H(short(n.match))}</a>`);
       if (n.team && !team) chips.unshift(`<a class="nt-chip team" href="#/${H(ev)}/t/${H(n.team)}">${H(num(n.team))}</a>${all && nick(n.team) ? `<span>${H(nick(n.team))}</span>` : ""}`);
       if (n.updated_at && n.updated_at - n.created_at > 5 && !rm) chips.push(`<span class="nt-tag" title="edited ${H(full(n.updated_at))}">edited${n.edited_by ? " by " + H(name(n.edited_by)) : ""}</span>`);
       if (rm) chips.push(`<span class="nt-tag warn" title="${H(full(n.removed_at))}">${rm === "hidden" ? `hidden by ${H(name(n.removed_by))}` : rm === "deleted" ? "deleted by its author" : "removed (undone)"}</span>`);
-      if (n.id != null && S.editing === n.id) {
-        return `<li class="nt-i" data-id="${n.id}"><div class="nt-m"><b>${H(name(n.author))}</b><span>editing</span></div>
-          <form class="nt-form" data-edit="${n.id}"><label class="vh" for="nted${n.id}">Edit note</label>
-          <textarea class="nt-ta" id="nted${n.id}" maxlength="${NOTE_MAX}" required>${H(n.text)}</textarea>
+      const id = H(nid(n));
+      if (id && S.editing === nid(n)) {
+        return `<li class="nt-i" data-id="${id}"><div class="nt-m"><b>${H(name(n.author))}</b><span>editing</span></div>
+          <form class="nt-form" data-edit="${id}"><label class="vh" for="nted${id}">Edit note</label>
+          <textarea class="nt-ta" id="nted${id}" maxlength="${NOTE_MAX}" required>${H(n.text)}</textarea>
           <div class="nt-row"><span class="nt-grow"></span><button type="button" data-cancel>Cancel</button><button type="submit" class="primary">Save</button></div></form></li>`;
       }
-      if (!rm && !locked() && !n.queued && !n.pending) {
+      if (!rm && !locked() && id && n.pending !== "delete") {
         if (mine) acts.push(`<button type="button" data-act="edit">Edit</button>`, `<button type="button" data-act="delete" class="danger">Delete</button>`);
         else if (CS.can("strategist")) acts.push(`<button type="button" data-act="hide">Hide</button>`);
       }
       if (rm && !locked() && CS.can("strategist")) acts.push(`<button type="button" data-act="restore">Restore</button>`);
       const p = parseTags(n.text), who = `<span><b>${H(name(n.author))}</b> <time datetime="${H(new Date(n.created_at * 1000).toISOString())}" title="${H(full(n.created_at))}">${H(when(n.created_at))}</time></span>`;
-      return `<li class="nt-i${rm || n.pending === "delete" ? " nt-rm" : ""}${n.queued || n.pending ? " nt-q" : ""}"${n.id != null ? ` data-id="${n.id}"` : ""}><div class="nt-m">${all ? chips.join("") + who : who + chips.join("")}</div>
+      return `<li class="nt-i${rm || n.pending === "delete" ? " nt-rm" : ""}${n.queued || n.pending ? " nt-q" : ""}"${id ? ` data-id="${id}"` : ""}><div class="nt-m">${all ? chips.join("") + who : who + chips.join("")}</div>
         <div class="nt-t">${p.tags.map(t => `<span class="nt-qt ${TAG_CLS[t] || ""}">${t}</span>`).join("")}${H(p.text)}</div>${acts.length ? `<div class="nt-a">${acts.join("")}</div>` : ""}</li>`;
     }
     function drawList() {
@@ -365,18 +376,18 @@
           : err ? "" : !have ? `<div class="muted small">Loading…</div>` : `<div class="muted small nt-none">${S.q ? "No note matches that." : S.mine ? "You haven't written one here yet." : s.saved ? "No notes in the saved copy." : all ? "No notes yet. The first one shows here for the whole team." : "No notes yet."}</div>`}`;
       const more = $("[data-more]"); if (more) more.onclick = () => { S.n += 60; drawList(); };
       el.querySelectorAll(".nt-i [data-act]").forEach(b => b.onclick = async () => {
-        const id = +b.closest(".nt-i").dataset.id, a = b.dataset.act;
-        if (a === "edit") { S.editing = null; drawList(); S.editing = id; const li = $(`.nt-i[data-id="${id}"]`), n = listed().find(x => x.id === id); if (!li || !n) return; li.outerHTML = item(n); wireEdit(id); return; }
+        const id = b.closest(".nt-i").dataset.id, a = b.dataset.act;
+        if (a === "edit") { S.editing = null; drawList(); S.editing = id; const li = $(`.nt-i[data-id="${id}"]`), n = listed().find(x => nid(x) === id); if (!li || !n) return; li.outerHTML = item(n); wireEdit(id, n); return; }
         act(a, id);
       });
     }
-    function wireEdit(id) {
+    function wireEdit(id, n) {
       const fe = $(`form[data-edit="${id}"]`), t = fe.querySelector("textarea"), stop = () => { S.editing = null; drawList(); };
       t.focus(); t.setSelectionRange(t.value.length, t.value.length);
       fe.querySelector("[data-cancel]").onclick = stop;
       fe.onsubmit = async e => {
-        e.preventDefault();
-        try { const r = await CS.app("PATCH", `notes/${id}`, { text: t.value }, QUIET); S.editing = null; await reload();
+        e.preventDefault(); const text = t.value.trim(); if (!text) return t.focus();
+        try { const r = n.queued ? await amend(ev, n, text) : await CS.app("PATCH", `notes/${id}`, { text }, QUIET); S.editing = null; if (!n.queued) await reload(); else drawList();
           msg("ok", r && r.queued ? "Edit " + QMSG().charAt(0).toLowerCase() + QMSG().slice(1) : "Saved."); }
         catch (x) { msg("err", errMsg(x)); }
       };
@@ -387,7 +398,15 @@
       await Promise.all(jobs); drawList();
     }
     async function act(a, id, okText) {
+      const n = listed().find(x => nid(x) === id);
       try {
+        if (n && n.queued) {
+          const r = await amend(ev, n, null); drawList();
+          return msg("ok", "Note deleted.", r && r.queued && (async () => {
+            const body = { text: n.text }; if (n.team) body.team = n.team; if (n.match) body.match = n.match;
+            try { if (!await CS.sync.amend(n.q, n.text)) await CS.notesAdd(ev, body); tell(ev); drawList(); msg("ok", "Restored."); } catch (x) { msg("err", errMsg(x)); }
+          }));
+        }
         const r = a === "restore" ? await CS.app("POST", `notes/${id}/restore`, undefined, QUIET) : await CS.app("DELETE", `notes/${id}`, undefined, QUIET);
         if (r && r.queued) { tell(ev); drawList(); return msg("ok", QMSG()); }
         await reload();
@@ -422,6 +441,14 @@
   });
 
   // ================================================================ identity fixes (match page)
+  /** a match's fixes {red: {idx: team}, blue}: what `mine` changed since `base`, done on `cur`. The last word per robot wins, a team is on
+   *  one robot (server/routers/scouting.py merge_fixes: two people's fixes both stay) */
+  function fixMerge(base, mine, cur) {
+    return Object.fromEntries(["red", "blue"].map(a => {
+      const b = (base && base[a]) || {}, m = (mine && mine[a]) || {}, add = Object.entries(m).filter(([i, t]) => b[i] !== t), teams = add.map(x => x[1]);
+      return [a, Object.fromEntries([...Object.entries((cur && cur[a]) || {}).filter(([i, t]) => !teams.includes(t) && (i in m || b[i] !== t)), ...add])];
+    }));
+  }
   /** CS.idFix.mount(el, ev, match, tracks, teams)  tracks: [{idx, alliance, team, label, color, tc}] as drawn on the page;
    *  teams: {red: [teamkey x3], blue: [...]} (TBA). Renders a "Wrong team?" form; returns {open()} or null. */
   function mountFix(el, ev, match, tracks, teams) {
@@ -429,12 +456,13 @@
     style();
     const base = `events/${encodeURIComponent(ev)}`;
     const S = { open: false, ov: null, sel: {}, msg: null, busy: false };
-    tracks.forEach(t => { S.sel[t.idx] = t.team || ""; });
-    const orig = Object.fromEntries(tracks.map(t => [t.idx, t.team || ""]));
+    let orig = {};
     // a fix names robots by track idx; show them the way the page labels them ("robot shown as 9442 → 1318")
     const shown = Object.fromEntries(tracks.map(t => [String(t.idx), t.label]));
     const sideTxt = d => ["red", "blue"].filter(a => d && d[a] && Object.keys(d[a]).length)
-      .map(a => `${a}: ` + Object.entries(d[a]).map(([i, t]) => `${shown[i] != null ? `robot shown as ${H(shown[i])}` : `robot #${H(i)}`} → ${H(num(t))}`).join(", ")).join("; ") || "no fixes";
+      .map(a => `${a}: ` + Object.entries(d[a]).map(([i, t]) => `${shown[i] != null ? `robot shown as ${H(shown[i])}` : `robot #${H(i)}`} → ${H(num(t))}`).join(", ")).join("; ");
+    /** what a fix that waits changes; naming no robot, it takes back the ones there are */
+    const askTxt = (base, d) => sideTxt(fixMerge(base, d, {})) || sideTxt(d) || "clear this match's fixes";
     async function load() {
       try { S.ov = await CS.app("GET", `${base}/overrides`); S.loadErr = null; }
       catch (e) { S.ov = null; S.loadErr = e.status === 404 ? null : !e.status || e.status >= 502 || (e.data && e.data.offline)
@@ -457,16 +485,32 @@
     document.addEventListener("cs:outbox", onQ); addEventListener("cs:processing", onQ);
     const direct = () => CS.can("strategist") || (S.ov && S.ov.mode === "direct");
     const changed = () => tracks.filter(t => S.sel[t.idx] && S.sel[t.idx] !== orig[t.idx]);
+    /** this match's fixes as this person knows them: applied, then their own that wait for a strategist or for the connection */
+    function known() {
+      let e = (S.ov && S.ov.overrides && S.ov.overrides[match]) || {};
+      if (!direct()) for (const p of (S.ov && S.ov.pending) || []) if (p.match === match && p.by && p.by.id === me()) e = fixMerge(p.base, p.data, e);
+      for (const it of queuedFix()) e = it.method === "DELETE" ? {} : fixMerge(it.body.base, it.body, e);
+      return e;
+    }
+    /** robot t is team k: the robot that had k takes its old team, as the server does it */
+    const put = (L, t, k) => { const o = tracks.find(x => x.alliance === t.alliance && x !== t && L[x.idx] === k); if (o) L[o.idx] = L[t.idx]; L[t.idx] = k; };
+    /** the lists start at the teams the robots have with those fixes; what was picked here and isn't sent stays picked */
+    function start() {
+      const picked = changed().map(t => [t, S.sel[t.idx]]), e = known();
+      orig = Object.fromEntries(tracks.map(t => [t.idx, t.team || ""]));
+      for (const t of tracks) { const k = (e[t.alliance] || {})[t.idx]; if (k && (teams[t.alliance] || [k]).includes(k)) put(orig, t, k); }
+      S.sel = { ...orig }; for (const [t, k] of picked) put(S.sel, t, k);
+    }
     function draw() {
       if (!S.open) { el.innerHTML = ""; el.hidden = true; return; }
-      el.hidden = false;
+      el.hidden = false; start();
       const cur = (S.ov && S.ov.overrides && S.ov.overrides[match]) || null;
       const pend = ((S.ov && S.ov.pending) || []).filter(p => p.match === match);
       const lk = locked();
       const row = t => {
         const opts = (teams[t.alliance] && teams[t.alliance].length ? teams[t.alliance] : tracks.filter(x => x.alliance === t.alliance).map(x => x.team).filter(Boolean));
         return `<label class="idfx-r${S.sel[t.idx] !== orig[t.idx] ? " chg" : ""}"><span><span class="sw" style="background:${H(t.color)}"></span>Robot shown as <b>${H(t.label)}</b>${t.tc != null ? ` <span class="muted">${Math.round(t.tc * 100)}%</span>` : ""}</span>
-          <select data-idx="${H(t.idx)}" aria-label="Robot shown as ${H(t.label)} is really"${lk ? " disabled" : ""}>${t.team ? "" : `<option value="">unknown</option>`}${opts.map(k => `<option value="${H(k)}"${S.sel[t.idx] === k ? " selected" : ""}>${H(num(k))}</option>`).join("")}</select></label>`;
+          <select data-idx="${H(t.idx)}" aria-label="Robot shown as ${H(t.label)} is really"${lk ? " disabled" : ""}>${t.team && S.sel[t.idx] ? "" : `<option value="">unknown</option>`}${opts.map(k => `<option value="${H(k)}"${S.sel[t.idx] === k ? " selected" : ""}>${H(num(k))}</option>`).join("")}</select></label>`;
       };
       const n = changed().length, qf = queuedFix();
       // an applied fix the page doesn't show yet: the worker hasn't re-labelled the match (MATCH-13)
@@ -476,10 +520,10 @@
         ${lk ? `<div class="nt-ro">Read-only right now: an admin turned on lockdown.</div>` : ""}
         <div class="idfx-g">${["red", "blue"].map(a => `<fieldset class="${a}"><legend>${a === "red" ? "Red" : "Blue"}</legend>${tracks.filter(t => t.alliance === a).map(row).join("")}</fieldset>`).join("")}</div>
         ${cur || pend.length || qf.length ? `<div class="idfx-p">
-          ${qf.map(it => `<div><span><b>Waiting to send:</b> ${it.method === "DELETE" ? "clear this match's fixes" : sideTxt(it.body)} <span class="nt-tag warn" title="${H(QMSG())}">saved here</span></span></div>`).join("")}
-          ${cur ? `<div><span><b>Applied for this match:</b> ${sideTxt(cur)}${lag.length ? ` <span class="nt-tag warn" title="${H(relabel())}">not on the page yet</span>` : ""}</span>${lk ? "" : `<button type="button" data-clear>${direct() ? "Clear fixes" : "Ask to clear"}</button>`}</div>
+          ${qf.map(it => `<div><span><b>Waiting to send:</b> ${askTxt(it.body && it.body.base, it.body)} <span class="nt-tag warn" title="${H(QMSG())}">saved here</span></span></div>`).join("")}
+          ${cur ? `<div><span><b>Applied for this match:</b> ${sideTxt(cur) || "no fixes"}${lag.length ? ` <span class="nt-tag warn" title="${H(relabel())}">not on the page yet</span>` : ""}</span>${lk ? "" : `<button type="button" data-clear>${direct() ? "Clear fixes" : "Ask to clear"}</button>`}</div>
             ${lag.length ? `<div class="muted">This page still shows the old labels (${lag.map(x => `${H(x.t.label)} will show as ${H(num(x.k))}`).join(", ")}). ${H(relabel())}</div>` : ""}` : ""}
-          ${pend.map(p => `<div data-rid="${H(p.id)}"><span><b>Waiting for review:</b> ${sideTxt(p.data)} · ${H(name(p.by))}, <span title="${H(full(p.at))}">${H(when(p.at))}</span>${p.stale ? ' <span class="nt-tag warn" title="the applied fixes changed since this was requested">changed since</span>' : ""}</span>
+          ${pend.map(p => `<div data-rid="${H(p.id)}"><span><b>Waiting for review:</b> ${askTxt(p.base, p.data)} · ${H(name(p.by))}, <span title="${H(full(p.at))}">${H(when(p.at))}</span>${p.stale ? ' <span class="nt-tag warn" title="the applied fixes changed since this was requested">changed since</span>' : ""}</span>
             ${lk ? "" : CS.can("strategist") ? `<button type="button" class="primary" data-dec="approve">Approve</button><button type="button" data-dec="reject">Reject</button>`
               : p.by && p.by.id === me() ? `<button type="button" data-dec="reject">Withdraw</button>` : ""}</div>`).join("")}</div>` : ""}
         <div class="acts"><button type="button" class="primary" data-send${n && !lk && !S.busy ? "" : " disabled"}>${S.busy ? "Sending…" : direct() ? "Apply fix" : "Send for review"}${n && !S.busy ? ` (${n})` : ""}</button>
@@ -490,11 +534,7 @@
     }
     function wire() {
       el.querySelectorAll("select[data-idx]").forEach(s => s.onchange = () => {
-        const idx = s.dataset.idx, t = tracks.find(x => String(x.idx) === idx), was = S.sel[idx], nv = s.value;
-        // keep each team on one robot: the robot that had the chosen team takes this one's old team
-        const other = tracks.find(x => x.alliance === t.alliance && String(x.idx) !== idx && S.sel[x.idx] === nv);
-        if (other) S.sel[other.idx] = was;
-        S.sel[idx] = nv; S.msg = null; draw();
+        const idx = s.dataset.idx; put(S.sel, tracks.find(x => String(x.idx) === idx), s.value); S.msg = null; draw();
         const f = el.querySelector(`select[data-idx="${CSS.escape(idx)}"]`); if (f) f.focus();
       });
       const send = el.querySelector("[data-send]"); if (send) send.onclick = () => submit();
@@ -514,22 +554,17 @@
       if (clear && !await CS.ask({ title: direct() ? "Remove every fix for this match?" : "Ask a strategist to remove every fix for this match?", html: "", ok: direct() ? "Remove" : "Ask" })) return;
       S.busy = true; draw();          // (no second tap while it's being sent, MATCH-25)
       try {
-        let r;
-        if (clear) r = await CS.app("DELETE", `${base}/overrides/${encodeURIComponent(match)}`, undefined, QUIET);
-        else {
-          const cur = (S.ov && S.ov.overrides && S.ov.overrides[match]) || {}, entry = { red: { ...(cur.red || {}) }, blue: { ...(cur.blue || {}) } };
-          changed().forEach(t => { entry[t.alliance][String(t.idx)] = S.sel[t.idx]; });
-          r = await CS.app("PUT", `${base}/overrides/${encodeURIComponent(match)}`, entry, QUIET);
-        }
+        // with what it was made from, so the server changes only these robots: somebody else's fix of another one stays
+        const from = fixMerge({}, known(), {}), entry = clear ? { red: {}, blue: {} } : { red: { ...from.red }, blue: { ...from.blue } };
+        if (!clear) changed().forEach(t => { entry[t.alliance][String(t.idx)] = S.sel[t.idx]; });
+        const r = await CS.app("PUT", `${base}/overrides/${encodeURIComponent(match)}`, { ...entry, base: from }, QUIET);
         const queued = r && (r.status === "pending" || r.queued);
         S.msg = r && r.queued ? ["ok", `${H(QMSG())} Until then this match keeps its current labels.`, "queued"]
           : queued ? ["ok", `Sent for review: a strategist or admin says yes on the Check robots page. Until then this match keeps its current labels.`]
           : ["ok", clear ? `Fixes cleared. ${H(relabel())}` : `Fix applied. ${H(relabel())} Reload this page after that to see the new labels.`];
-        // applied: the new teams are the baseline. Sent for review / waiting to send: back to the labels the page shows
-        // (the request is listed above), so the button is off until something changes and a second tap can't file it
-        // twice (MATCH-25, CLIENT-13)
-        if (!queued) tracks.forEach(t => { orig[t.idx] = S.sel[t.idx]; });
-        else tracks.forEach(t => { S.sel[t.idx] = orig[t.idx]; });
+        // it is listed above now and part of where the lists start, so the button is off until something changes and a second tap
+        // can't file it twice (MATCH-25, CLIENT-13)
+        S.sel = { ...orig };
       } catch (x) { S.msg = ["err", H(errMsg(x))]; }
       S.busy = false;
       await load();
@@ -541,5 +576,5 @@
   }
 
   CS.notes = { mount };
-  CS.idFix = { mount: mountFix };
+  CS.idFix = { mount: mountFix, merge: fixMerge };
 })();

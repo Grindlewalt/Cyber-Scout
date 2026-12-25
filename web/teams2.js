@@ -151,7 +151,7 @@
           epa: d.epa || (rt.epa != null ? { total: rt.epa } : null), blend: d.blend || (rt.blend != null ? { total: rt.blend, auto: rt.auto, teleop: rt.teleop, endgame: rt.endgame, sd: rt.sd } : null), weights: d.weights || null, sc, q: t.q || null, opr: t.opr ?? null,
           coverage: d.coverage || (sc && sc.coverage) || null, proj: d.projection || r.projection || null };
       });
-      return { ev, e, sd, rows, by: Object.fromEntries(rows.map(r => [r.key, r])), team: e.team || (db && db.team) || null, best: Math.max(1, ...rows.map(r => (r.blend && r.blend.total) || 0)) };
+      return { ev, e, sd, rows, est: Object.fromEntries(((db && db.plans) || []).map(p => [p.key, p.start_est])), by: Object.fromEntries(rows.map(r => [r.key, r])), team: e.team || (db && db.team) || null, best: Math.max(1, ...rows.map(r => (r.blend && r.blend.total) || 0)) };
     })().catch(x => { delete DATA[ev]; throw x; }) }).p;
   }
 
@@ -173,12 +173,21 @@
     acc: { h: "Accuracy", dir: -1, v: fv("acc"), hero: fh("acc"), how: () => CS.terms.accuracy.how }, cycle: { h: "Cycle time", dir: 1, v: fv("cycle"), hero: fh("cycle"), how: () => CS.terms.cycle.how },
   };
   const ST = {}, state = ev => ST[ev] || (ST[ev] = { sort: "rating", dir: -1, q: "", open: null });
-  function sorted(D, st = state(D.ev)) {
+  /** before the match schedule is posted no team has a rating: then only what somebody has a number for is offered, and the list goes by team number, without places */
+  const rated = D => D.rows.some(R => ORDERS.rating.v(R) != null);
+  const offered = (D, k) => { const o = ORDERS[k]; return o.on ? o.on(D) : k === "number" || rated(D) || D.rows.some(R => k === "video" ? R.coverage && R.coverage.n : o.v(R) != null); };
+  function settle(D) {
+    const st = state(D.ev); if (st.wait && rated(D)) Object.assign(st, { sort: "rating", dir: -1, wait: false });
+    if (!offered(D, st.sort)) { const k = rated(D) ? "rating" : "number"; Object.assign(st, { wait: k === "number", sort: k, dir: ORDERS[k].dir }); }
+    return st;
+  }
+  const places = D => rated(D) || state(D.ev).sort !== "number";
+  function sorted(D, st = settle(D)) {
     const v = ORDERS[st.sort].v, o = R => ORDERS.rating.v(R) ?? -1e9;          // level teams: the better one first
     return D.rows.slice().sort((a, b) => { const x = v(a), y = v(b); return x == null && y == null ? o(b) - o(a) || teamNoOrder(a.number, b.number) : x == null ? 1 : y == null ? -1 : (st.sort === "number" ? teamNoOrder(x, y) : x - y) * st.dir || o(b) - o(a) || teamNoOrder(a.number, b.number); });
   }
   /** the teams in the order the list has now, or in the order called `by` */
-  const order = (D, by) => { const st = by ? { sort: by, dir: ORDERS[by].dir } : state(D.ev), O = ORDERS[st.sort]; return { rows: sorted(D, st), label: (O.q || O.h).replace(/^[A-Z](?=[a-z])/, c => c.toLowerCase()) + (st.dir === O.dir ? "" : ", last first") }; };
+  const order = (D, by) => { const st = by ? { sort: by, dir: ORDERS[by].dir } : settle(D), O = ORDERS[st.sort]; return { rows: sorted(D, st), places: !!by || places(D), label: (O.q || O.h).replace(/^[A-Z](?=[a-z])/, c => c.toLowerCase()) + (st.dir === O.dir ? "" : ", last first") }; };
   CS.teams = { data: teamsData, order, numbers, sheet, fields: FIELDS };
 
   /** the numbers that matter most in a small space (under a robot on the match field) */
@@ -211,7 +220,7 @@
   const videoChip = R => covPill(R.coverage, { short: true }).replace(/>(\d+(\/\d+)?)<\/span>$/, ">video $1</span>");
   function narrowRow(D, R, i, st) {
     const open = st.open === R.key, ev = D.ev, s = st.sort;
-    return `<article class="tm-item${R.key === D.team ? " us" : ""}${open ? " open" : ""}" data-t="${H(R.key)}"><div class="tm-row"><span class="tm-pos">${i + 1}</span><span class="tm-who"><a class="tm-go tm-num" href="#/${ev}/t/${H(R.key)}">${R.number}</a><span class="tm-nick">${H(R.nickname)}</span>${marks(D, R)}</span><span class="tm-hero">${ORDERS[s].hero(R)}</span>
+    return `<article class="tm-item${R.key === D.team ? " us" : ""}${open ? " open" : ""}" data-t="${H(R.key)}"><div class="tm-row"><span class="tm-pos">${i == null ? "" : i + 1}</span><span class="tm-who"><a class="tm-go tm-num" href="#/${ev}/t/${H(R.key)}">${R.number}</a><span class="tm-nick">${H(R.nickname)}</span>${marks(D, R)}</span><span class="tm-hero">${ORDERS[s].hero(R)}</span>
       <span class="tm-line">${s === "rating" ? "" : `<span>Rating <b>${part(R, "total")}</b>${R.blend && has(R.blend.sd) ? ` ± ${fmtV(R.blend.sd, "0")}` : ""}</span>`}${s === "auto" ? "" : `<span>Auto <b>${part(R, "auto")}</b></span>`}${s === "teleop" ? "" : `<span>Teleop <b>${part(R, "teleop")}</b></span>`}${s === "video" ? "" : videoChip(R)}${tagOf(D, R, s)}</span>
       <button type="button" class="tm-more" aria-expanded="${open}" aria-label="Star, compare and more for ${R.number}">${CS.icon("down")}</button>${s === "rating" ? bar(D, R) : ""}</div></article>`;
   }
@@ -219,10 +228,10 @@
   const COLS = [["rating", "Our rating", 890], ["auto", "Auto", 700], ["teleop", "Teleop", 690], ["made", "FUEL", 680], ["acc", "Accuracy", 300], ["cycle", "Cycle", 250], ["epa", "EPA", 200], ["def_played", "Defends", 500], ["stops", "Stopped", 600], ["video", "Video", 650]];
   function tableHtml(D, rows, st, o = {}) {
     const cell = (k, R) => { if (k === "video") return covPill(R.coverage, { short: true }); if (k === "auto" || k === "teleop") return part(R, k);
-      if (k === "rating") return `<span class="tm-rt"><b>${part(R, "total")}</b><small>± ${fmtV((R.blend || {}).sd, "0")}</small></span>${bar(D, R)}`;
+      if (k === "rating") return `<span class="tm-rt"><b>${part(R, "total")}</b>${has((R.blend || {}).sd) ? `<small>± ${fmtV(R.blend.sd, "0")}</small>` : ""}</span>${bar(D, R)}`;
       const m = FBY[k].get(R), t = valTxt(FBY[k], m); return t === "–" ? `<span class="muted">–</span>` : `<span class="${k === "stops" && m.v ? "bad" : thin(m) || m.lower_bound || (m.text && !m.v) ? "grey" : ""}">${t}</span>${m.n != null && !m.text ? `<small class="n">${inN(m.n)}</small>` : ""}`; };
     const th = ([k, t, pri]) => `<th class="${k === "rating" ? "" : "num"}${st.sort === k ? " on" : ""}" data-k="${k}" data-pri="${pri}">${t}${st.sort === k ? (st.dir > 0 ? " ▲" : " ▼") : ""}</th>`;
-    return `<div class="tablewrap"><table class="tm-tb"><thead><tr><th class="num" data-pri="1000"><span class="vh">Place</span></th><th data-k="number" data-pri="950">Team${st.sort === "number" ? (st.dir > 0 ? " ▲" : " ▼") : ""}</th>${COLS.map(th).join("")}${o.paper ? "" : `<th data-pri="880"><span class="vh">Star, do not pick, compare</span></th>`}</tr></thead><tbody>${rows.map((R, i) => `<tr data-t="${H(R.key)}" class="${R.key === D.team ? "us" : ""}${st.open === R.key && !o.paper ? " at" : ""}"><td class="num tm-pos">${i + 1}</td>
+    return `<div class="tablewrap"><table class="tm-tb"><thead><tr><th class="num" data-pri="1000"><span class="vh">Place</span></th><th data-k="number" data-pri="950">Team${st.sort === "number" ? (st.dir > 0 ? " ▲" : " ▼") : ""}</th>${COLS.map(th).join("")}${o.paper ? "" : `<th data-pri="880"><span class="vh">Star, do not pick, compare</span></th>`}</tr></thead><tbody>${rows.map((R, i) => `<tr data-t="${H(R.key)}" class="${R.key === D.team ? "us" : ""}${st.open === R.key && !o.paper ? " at" : ""}"><td class="num tm-pos">${o.places === false ? "" : i + 1}</td>
       <td class="c-team" data-label="${R.number}"><a class="tm-go" href="#/${D.ev}/t/${H(R.key)}"><b class="tm-num">${R.number}</b></a> ${marks(D, R)}<small>${R.rank != null ? `${ord(R.rank)}${R.record ? ", " + H(R.record) : ""} · ` : ""}${H(R.nickname)}</small></td>${COLS.map(([k]) => `<td class="${k === "rating" ? "" : "num"}${st.sort === k ? " on" : ""}">${cell(k, R)}</td>`).join("")}${o.paper ? "" : `<td class="c-act"></td>`}</tr>`).join("")}</tbody></table></div>`;
   }
   /** every team and every number as rows for a spreadsheet; a number we don't trust or don't have stays empty */
@@ -243,10 +252,10 @@
     crumbs([[D.e.name || ev, `#/${ev}`], ["Teams"]]); $updated.textContent = "";
     const st = state(ev), hit = (R, q) => !q || String(R.number).toLowerCase().includes(q) || R.nickname.toLowerCase().includes(q), Q = () => st.q.trim().toLowerCase().replace(/^frc/, "");
     if (openKey && TEAM_RE.test(openKey) && D.by[openKey]) { st.open = openKey; if (!hit(D.by[openKey], Q())) st.q = ""; } else st.open = null;           // a search from before never hides the team in the address
-    if (ORDERS[st.sort].on && !ORDERS[st.sort].on(D)) { st.sort = "rating"; st.dir = -1; }
+    settle(D); const some = Object.entries(ORDERS).filter(([k, o]) => o.q && offered(D, k));
     $app.innerHTML = `<div class="tm"><h1 class="vh">Teams</h1>${dataBanner()}
       <div class="tm-ctl"><label class="tm-q"><span class="vh">Find a team</span><input class="csin" type="search" id="tmq" placeholder="Team number or name" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" value="${H(st.q)}"></label></div>
-      <div class="qchips" role="group" aria-label="Which teams first">${Object.entries(ORDERS).filter(([, o]) => o.q && (!o.on || o.on(D))).map(([k, o]) => `<button type="button" class="chip" data-o="${k}">${o.q}</button>`).join("")}</div>
+      <div class="qchips" role="group" aria-label="Which teams first"${some.length > 1 ? "" : " hidden"}>${some.map(([k, o]) => `<button type="button" class="chip" data-o="${k}">${o.q}</button>`).join("")}</div>
       <div class="tm-lh"><span id="tmn" role="status"></span><span id="tmh"></span></div><p class="tn-n" id="tmw" hidden>≥ means at least: the video missed some of that team's FUEL, so it may belong higher up.</p><div id="tmrows"></div>
       <div class="actrow" id="tmacts"><button type="button" data-a="csv"><span>Spreadsheet</span></button><button type="button" data-a="copy">${CS.icon("copy")}<span>Copy for Sheets</span></button><button type="button" data-a="print">${CS.icon("print")}<span>Print</span></button></div></div>`;
     const root = $app.querySelector(".tm"), rowsEl = document.getElementById("tmrows"), q = document.getElementById("tmq"), acts = document.getElementById("tmacts"), btns = new Map();
@@ -258,15 +267,15 @@
       p.prepend(picks(R.key, false)); item.append(p);
     }
     const draw = () => {
-      const all = sorted(D), O = ORDERS[st.sort], at = new Map(all.map((R, i) => [R.key, i])); list = all.filter(R => hit(R, Q())); wide = root.clientWidth >= 640;
+      const all = sorted(D), O = ORDERS[st.sort], pl = places(D), at = new Map(all.map((R, i) => [R.key, i])); list = all.filter(R => hit(R, Q())); wide = root.clientWidth >= 640;
       root.querySelectorAll("[data-o]").forEach(b => { const on = b.dataset.o === st.sort; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
-      const us = D.by[D.team]; document.getElementById("tmn").innerHTML = list.length < all.length ? `${list.length} of ${all.length} teams <button type="button" id="tmall">Show all</button>` : `${all.length} teams${us && st.sort !== "number" ? `, we are ${ord(at.get(us.key) + 1)}` : ""}`;
-      document.getElementById("tmh").innerHTML = `${H(O.h)}${CS.help(H(O.how()) + ` <span class="hl"><a href="#/words">What all the words mean</a></span>`, `What “${O.h}” means`)}`;
+      const us = D.by[D.team]; document.getElementById("tmn").innerHTML = list.length < all.length ? `${list.length} of ${all.length} teams <button type="button" id="tmall">Show all</button>` : `${all.length} teams${us && st.sort !== "number" ? `, we are ${ord(at.get(us.key) + 1)}` : ""}${rated(D) ? "" : ". Ratings show up with the match schedule."}`;
+      document.getElementById("tmh").innerHTML = !pl ? "" : `${H(O.h)}${CS.help(H(O.how()) + ` <span class="hl"><a href="#/words">What all the words mean</a></span>`, `What “${O.h}” means`)}`;
       document.getElementById("tmw").hidden = !(st.sort === "made" && list.some(R => (FBY.made.get(R) || {}).lower_bound));
       if (!list.length) rowsEl.innerHTML = `<div class="empty"><b>No team here matches “${H(st.q)}”</b>Try the number or a part of the name.</div>`;
       else if (wide) { rowsEl.innerHTML = tableHtml(D, list, st); rowsEl.querySelectorAll("th[data-k]").forEach(h => { h.onclick = e => { if (!e.target.closest(".hlp")) sortBy(h.dataset.k); }; }); rowsEl.querySelectorAll(".c-act").forEach(c => c.append(picks(c.parentElement.dataset.t, true))); CS.fit(); }
-      else { rowsEl.innerHTML = `<div class="tm-list">${list.map(R => narrowRow(D, R, at.get(R.key), st)).join("")}</div>`; const o = rowsEl.querySelector(".tm-item.open"); if (o) panel(o); }
-      if (wide) rowsEl.querySelectorAll("tr[data-t]").forEach(tr => { tr.cells[0].textContent = at.get(tr.dataset.t) + 1; });
+      else { rowsEl.innerHTML = `<div class="tm-list">${list.map(R => narrowRow(D, R, pl ? at.get(R.key) : null, st)).join("")}</div>`; const o = rowsEl.querySelector(".tm-item.open"); if (o) panel(o); }
+      if (wide) rowsEl.querySelectorAll("tr[data-t]").forEach(tr => { tr.cells[0].textContent = pl ? at.get(tr.dataset.t) + 1 : ""; });
       const c = document.getElementById("tmall"); if (c) c.onclick = () => { st.q = q.value = ""; draw(); q.focus(); };
       (wide ? root.querySelector(".tm-ctl") : root).append(acts);
     };
@@ -283,7 +292,7 @@
     q.onkeydown = e => { if (e.key !== "Enter" || !Q()) return; e.preventDefault(); const R = list.find(r => String(r.number).toLowerCase() === Q()) || list[0]; if (R) location.hash = `#/${ev}/t/${R.key}`; };
     acts.onclick = e => { const b = e.target.closest("[data-a]"); if (!b) return;
       if (b.dataset.a === "csv") CS.csv(`${ev}-teams`, sheet(D, list)); else if (b.dataset.a === "copy") CS.copy(CS.tsv(sheet(D, list)), b);
-      else { const p = document.createElement("div"); p.className = "tm"; p.innerHTML = `<h1>${H(D.e.name || ev)}: ${list.length} teams, ${H(order(D).label)}</h1>${tableHtml(D, list, st, { paper: true })}`; CS.print(p, `${D.e.name || ev}, teams`); } };
+      else { const p = document.createElement("div"); p.className = "tm"; p.innerHTML = `<h1>${H(D.e.name || ev)}: ${list.length} teams, ${H(order(D).label)}</h1>${tableHtml(D, list, st, { paper: true, places: places(D) })}`; CS.print(p, `${D.e.name || ev}, teams`); } };
     draw();
     const at = `${ev}/${st.open || ""}`; if (st.open && shownAt !== at) { const el = rowsEl.querySelector(`[data-t="${st.open}"]`); if (el) requestAnimationFrame(() => here() && el.scrollIntoView({ block: "center" })); } shownAt = at;
     const ro = new ResizeObserver(() => { if ((root.clientWidth >= 640) !== wide) draw(); }); ro.observe(root);

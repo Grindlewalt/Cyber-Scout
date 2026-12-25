@@ -323,12 +323,12 @@ CS.dataChip = (ev, el, o = {}) => {
   const fill = e => {
     const c = CS.compInfo(ev), pr = CS.processing, ms = e.matches || [], down = workerDown(pr), stopped = !!(pr && pr.paused) || !!down;
     const played = ms.filter(m => m.winner || (m.red && m.red.score >= 0 && m.red.score != null)).length, tracked = ms.filter(m => m.state === "done").length;
-    const over = latestLabel(ev) !== "Latest data", live = isLive(ev, e), word = over ? "Final" : live ? "Live" : "Latest";
+    const over = latestLabel(ev) !== "Latest data", live = isLive(ev, e), off = !!(CS.sync && CS.sync.isOffline && CS.sync.isOffline()), word = over ? "Final" : off ? "Saved" : live ? "Live" : "Latest";
     const vid = played || tracked ? `video ${tracked}/${Math.max(played, tracked)}` : "no matches yet";
     b.className = `fresh ${live ? "live" : stopped && !over ? "stopped" : ""}`; b.hidden = false;
     b.innerHTML = `<i aria-hidden="true"></i><b>${word}</b><span>${vid}</span>`;
     b.setAttribute("aria-label", `${word} data, ${vid}. About this data`); b.title = "About this data";
-    p.innerHTML = `<b>${over ? "End-of-event data" : live ? "Live data" : "Latest data"}</b><span class="hl">${over ? "The competition is over: these are its final numbers." : live ? "New results show up here by themselves." : "Everything posted so far, not a replay time."}${e.updated ? ` Updated ${esc(CS.fmtWhen(e.updated, { day: true }))}.` : ""}</span>
+    p.innerHTML = `<b>${over ? "End-of-event data" : off ? "Saved copy" : live ? "Live data" : "Latest data"}</b><span class="hl">${over ? "The competition is over: these are its final numbers." : off ? "This device is offline: these are the numbers it kept." : live ? "New results show up here by themselves." : "Everything posted so far, not a replay time."}${e.updated ? ` Updated ${esc(CS.fmtWhen(e.updated, { day: true }))}.` : ""}</span>
       ${stopped && !over ? `<span class="hl"><b>Not updating:</b> ${down ? "this server's tracker isn't running" : "processing is paused on the server"}, so nothing new is added until that's fixed.</span>` : ""}
       <span class="hl">${played || tracked ? `Robot video: ${tracked} of ${Math.max(played, tracked)} played matches are tracked. Scores and ranks come from The Blue Alliance for every match.` : "No match has been played yet."}</span><span class="hl" data-ver hidden></span>${o.extra || ""}<span class="hl"><a href="#/words">What the words mean</a></span>`;
     if (o.onFill) o.onFill(p);
@@ -347,7 +347,7 @@ CS.dataChip = (ev, el, o = {}) => {
 };
 /** the competition is on, the server is working and the last build is under half an hour old */
 const isLive = (ev, e) => { const c = CS.compInfo(ev), pr = CS.processing;
-  return !!c && compStatus(c) === "live" && !(pr && pr.paused) && !workerDown(pr) && !!e.updated && Date.now() / 1000 - e.updated < 1800; };
+  return !!c && compStatus(c) === "live" && !(CS.sync && CS.sync.isOffline && CS.sync.isOffline()) && !(pr && pr.paused) && !workerDown(pr) && !!e.updated && Date.now() / 1000 - e.updated < 1800; };
 
 // ------------------------------------------------------------------ tables never scroll sideways
 // Every <table> with a <thead> inside .tablewrap is fitted to its width: columns that do not fit (lowest priority first) fold into a

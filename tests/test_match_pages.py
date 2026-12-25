@@ -123,6 +123,14 @@ def test_a_schedule_row_says_in_two_words_why_it_has_no_numbers():
     assert js("return CS.whyUntracked(I.row, {queue: {tracking: 3}}).mark;", row={"key": l[1]["key"], "state": "pending", "wait": "queued"})      # older files: a count
 
 
+@pytest.mark.parametrize("dt,says,not_", [(-600, "Next, in 10 min", "no result"), (120, "on the field about now", "running"), (900, "was due then, no result yet", "running"), (4 * 3600, "was due then, no result yet", "running")])
+def test_a_start_time_that_has_passed_is_no_delay(dt, says, not_):
+    x = m(3, 0); start = T0 + 900                                                         # planned at T0, estimated 15 min later
+    row = "return P.matchesAt(I.sc, I.ev, null, null).map(x => P.rowHtml(x, {ev: 'x', evj: I.ev, us: 'frc4911', focus: 'frc4911', ref: I.t, asof: null, next: x.key}).replace(/<[^>]*>/g, ' '))[0];"
+    said = js("CS.can = () => false; " + row, sc={"matches": [x]}, ev={"matches": [ev_row(x, "scheduled", pred=start)], "queue": {"tracking": []}}, t=start + dt)
+    assert says in said and not_ not in said and ("running 15 min late" in said) == (dt < 0)
+
+
 def test_tracking_now_only_when_it_is_true():
     l, line = [m(1, -900, WON), m(2, -300, WON)], "CS.processing = I.pr; CS.sync = {isOffline: () => !!I.off}; return P.statusLine(P.matchesAt(I.sc, I.ev, null, null), I.ev, I.asof);"
     ev = {"matches": [ev_row(l[0], red=120, blue=80), ev_row(l[1], "processing", 120, 80)], "queue": {"tracking": [l[1]["key"]]}}

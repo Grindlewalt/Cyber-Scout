@@ -109,6 +109,16 @@ def _machine(i, name, ev=None, **kw):
     return {"id": i, "kind": "client", "name": name, "state": "working" if ev else "idle", "line": "Tracking Q4" if ev else "Waits for a match", "now": now, "can": {}, "done_today": 0, **kw}
 
 
+@node
+def test_set_up_is_ticked_only_when_the_computer_said_so():
+    ready = lambda **kw: run(f"CS.machineReady({json.dumps(_machine('m1', 'Pit laptop', **kw))})", ("app.js", "machines.js"))  # noqa: E731
+    assert not ready(line="Ready: nothing to do right now")                                       # just joined: it hasn't said a word yet
+    assert not ready(state="working", mode="clip", line="Setting itself up (one time)")            # only records, still downloading its tools
+    assert not ready(state="working", mode="track", line="Measuring how fast it is") and not ready(state="paused", line="Waits")
+    assert ready(mode="clip") and ready(gpu="RTX 4060", per_match_min=4) and ready(ev="2026aaaa")
+    assert ready(state="working", mode="clip", line="Recording") and ready(state="working", mode="clip", line="Recording a livestream")
+
+
 ALL = {"now": 1000, "paused": {"on": False}, "queue": {"line": "Nothing waits", "groups": []}, "recent": [], "failures": []}
 
 

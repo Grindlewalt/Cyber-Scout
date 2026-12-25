@@ -138,12 +138,14 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     let { sd, rows } = await scoutRows(d, ev, ts), st = await plLoad(ev);          // st = the list as drawn; changes go through plEdit and come back with "cs:picklist"
     if (!here() || !el.isConnected) return;
     const edit = plCanEdit(), MK = "cyberscout:plmode:" + ev, WK = "cyberscout:plweights:" + ev, VK = "cs:plview:" + ev;
-    let by, flip = false, only = false, openK = null, chosen = false, dragging = false, fresh = 0, mix = lsGet(WK, null), derr = "", lens = "", climbOn, zs, maxB, R;
+    let by, flip = false, only = false, openK = null, chosen = false, dragging = false, fresh = 0, mix = lsGet(WK, null), derr = "", lens = "", climbOn, zs, maxB, R, rated = true;
     const ordered = () => st.order.length > 0 || Object.keys(st.tiers).length > 0;          // a 1st or 2nd mark is the start of our order
     by = ordered() ? "manual" : lsGet(MK, "blend"); if (!SORTS[by] || (by === "manual" && !ordered())) by = "blend";
     /** everything worked out from the event's data: again when new results arrive */
     function digest() {
-      climbOn = !!(sd && sd.event_stats && sd.event_stats.climb_matters); R = Object.fromEntries(rows.map(r => [r.k, r]));
+      climbOn = !!(sd && sd.event_stats && sd.event_stats.climb_matters); rated = rows.some(r => ok(RT(r).blend));
+      if (!rated) rows = [...rows].sort((a, b) => teamNoOrder(tn(a.k), tn(b.k)));       // before the match schedule nobody has a rating: by team number
+      R = Object.fromEntries(rows.map(r => [r.k, r]));
       [...rows].filter(r => ok(RT(r).blend)).sort((a, b) => RT(b).blend - RT(a).blend).forEach((r, i) => { r.place = i + 1; r.gap = r.t.rank ? r.t.rank - r.place : null; });
       maxB = Math.max(1, ...rows.map(r => (RT(r).blend || 0) + (RT(r).sd || 0))); zs = {};
       for (const [k, , g, sg] of MIX) { const v = rows.map(g).filter(ok), m = v.reduce((a, b) => a + b, 0) / Math.max(1, v.length), s = Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / Math.max(1, v.length - 1)) || 1; zs[k] = r => { const x = g(r); return ok(x) ? sg * (x - m) / s : 0; }; }      // missing = the event's average
@@ -180,8 +182,11 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       l.sort((a, b) => (ix.get(a.k) ?? 1e6) - (ix.get(b.k) ?? 1e6) || rate(b) - rate(a));
       const tier = r => st.tiers[r.k] || 0, any = l.some(tier), t0 = l.filter(r => !tier(r)), placed = t0.filter(r => st.order.includes(r.k)), rest = t0.filter(r => !st.order.includes(r.k));
       return [any && { t: 1, title: TIER[1][1], rows: l.filter(r => tier(r) === 1) }, any && { t: 2, title: TIER[2][1], rows: l.filter(r => tier(r) === 2) },
-        { t: 0, title: any && placed.length ? "Also on our list" : "", rows: placed }, { t: 0, rest: true, title: st.order.length || any ? "Not placed yet, by our rating" : "", rows: rest }].filter(g => g && g.rows.length);
+        { t: 0, title: any && placed.length ? "Also on our list" : "", rows: placed }, { t: 0, rest: true, title: st.order.length || any ? `Not placed yet, by ${rated ? "our rating" : "team number"}` : "", rows: rest }].filter(g => g && g.rows.length);
     }
+    const NOT_RATED = "No ratings yet: they show up with the match schedule. Until then this is by team number.";
+    /** does a row of group g have a place? Not in a list by team number, only where somebody placed the team */
+    const placed = g => rated || (by === "manual" && !g.rest);
     const flat = m => arrange(m).flatMap(g => g.rows).filter(r => r.k !== us).map(r => r.k);
     const set = (k, t, on) => plEdit(ev, [{ k, t, on }]);
     // put team k just before (after = false) or after team t. Between first and second picks a robot takes the group it lands in.
@@ -292,7 +297,7 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       const k = r.k, n = tn(k), star = st.stars.includes(k), t = st.tiers[k] || 0, me = k === us, isOpen = openK === k, w = warnOf(r), notes = notesOf(ev, k, +ts || 0).length, c = cov(r);
       const grip = edit && !me && !ts && (by === "manual" || !ordered()) && !only, tier2 = [1, 2].map(v => `<button type="button" class="pkl-ib tier${v === 2 ? " two" : ""}${t === v ? " on" : ""}" data-do="tier" data-k="${k}" data-v="${v}" aria-pressed="${t === v}" title="${TIER[v][0]}" aria-label="${n}: ${TIER[v][0]}">${v === 1 ? "1st" : "2nd"}</button>`).join("");
       const sub = [SORTS[by].show && !["manual", "blend"].includes(by) ? `<b>${H(SORTS[by].show(val(r)))}</b>` : "", r.t.rank ? `rank ${r.t.rank}` : "", caps[k] ? `captain ${caps[k]}` : "", c.n ? `video ${c.n}${c.of ? "/" + c.of : ""}` : "no video", w || by === "stops" ? (s => s ? `<span class="${s.kIdle ? "warn" : ""}">stopped ${s.k} of ${s.n}</span>` : "")(stopFact(r)) : "", trendOf(r) ? (trendOf(r).diff > 0 ? "getting better" : "getting worse") : "", ...dataFlags(r.s).slice(-1).map(f => `<span class="warn">${H(f.short)}</span>`), notes ? plural(notes, "note") : ""].filter(Boolean).map(x => `<span class="nb">${x}</span>`).join(" · ");
-      return `<tr class="pr${t ? " t" + t : ""}${me ? " us" : ""}${isOpen ? " open" : ""}" data-k="${k}"><td class="c-n">${grip ? `<button type="button" class="grip" data-g="${k}" title="Drag to move" aria-label="Move ${n}: drag, or arrow keys">${CS.icon("grip")}</button>` : ""}${me ? "us" : i}</td>
+      return `<tr class="pr${t ? " t" + t : ""}${me ? " us" : ""}${isOpen ? " open" : ""}" data-k="${k}"><td class="c-n">${grip ? `<button type="button" class="grip" data-g="${k}" title="Drag to move" aria-label="Move ${n}: drag, or arrow keys">${CS.icon("grip")}</button>` : ""}${me ? "us" : i || ""}</td>
         <td class="c-t"><div class="pkl-tm"><a href="#/${ev}/t/${k}">${n}</a><span class="nk">${H(r.t.nickname || "")}</span>${t && by !== "manual" ? chip(TIER[t][0], "t" + t) : ""}</div>${caps[k] ? `<small class="pkl-cap"${tipA(`Captain of alliance ${caps[k]} if selection started now.`)}>captain ${caps[k]}</small>` : ""}</td>
         <td class="c-r">${bar(r)}</td>${showCol() ? `<td class="nr h1"><b>${H(SORTS[by].show(val(r)))}</b></td>` : ""}${COLS.map(x => `<td class="nr ${x[3]}">${x[2](r)}</td>`).join("")}
         <td class="c-f h1"><div class="pkl-fl">${flags(r)}</div>${noteLink(r)}</td>
@@ -320,14 +325,14 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     function listHtml() {
       const gs = arrange(), bd = board(), off = gone(), caps = Object.fromEntries(bd.alliances.map(a => [a.captain || a.likely, a.n])), why = reasons(); let i = 0;
       const th = (k, label, cls = "") => `<th class="${cls}"${by === k ? ` aria-sort="${(SORTS[k].dir === -1) !== flip ? "ascending" : "descending"}"` : ""}><button type="button" data-do="sort" data-k="${k}" title="Sort by ${H(SORTS[k].name.toLowerCase())}">${label}${by === k && k !== "manual" ? ((SORTS[k].dir === -1) !== flip ? " ▲" : " ▼") : ""}</button></th>`;
-      const say = by !== "manual" ? `${H(SORTS[by].say)}${ordered() ? ` ${st.order.length ? "Nothing changes for the team." : "The 1st and 2nd marks are the start of our order."} <button type="button" data-do="sort" data-k="manual">Go to our order</button>` : edit && !ts ? " There is no team order yet: mark a 1st or 2nd pick or move a row to start one." : ""}`
+      const say = by !== "manual" ? `${rated ? H(SORTS[by].say) : NOT_RATED}${ordered() ? ` ${st.order.length ? "Nothing changes for the team." : "The 1st and 2nd marks are the start of our order."} <button type="button" data-do="sort" data-k="manual">Go to our order</button>` : edit && !ts ? " There is no team order yet: mark a 1st or 2nd pick or move a row to start one." : ""}`
         : ordered() ? "" : `There is no team order yet, so this is by our rating.${edit && !ts ? " Move a row to start one." : ""}`;
       const nStar = st.stars.filter(k => R[k] && !off.has(k)).length, out = k => R[k] ? `<a href="#/${ev}/t/${k}">${tn(k)}</a> ${H(R[k].t.nickname || "")}` : `<b>${tn(k)}</b>`;
       const chips = CHIPS.filter(k => k === "manual" ? ordered() : k !== "gap" || rows.some(r => r.gap >= 5)).map(k => `<button type="button" class="chip${by === k ? " on" : ""}" aria-pressed="${by === k}" data-do="sort" data-k="${k}">${H(SORTS[k].name)}</button>`);
       if (nStar || only) chips.splice(2, 0, `<button type="button" class="chip${only ? " on" : ""}" aria-pressed="${only}" data-do="only">${CS.icon("starOn")}Starred <span class="chipn">${nStar}</span></button>`);
       return `<nav class="qchips" aria-label="Sort the list">${chips.join("")}</nav>${say ? `<p class="pkl-say">${say}</p>` : ""}${by === "custom" ? mixHtml() : ""}
         <section class="card pkl-card"><h2 class="vh">Team picklist</h2><table class="pkl-t${edit && !ts ? " ed" : ""}"><thead><tr><th class="c-n">#</th><th>Team</th>${th("blend", "Our rating")}${showCol() ? th(by, H(SORTS[by].name), "nr h1") : ""}${COLS.map(c => th(c[0], c[1], "nr " + c[3])).join("")}<th class="h1">Flags and notes</th><th class="c-m"><span class="vh">Marks</span></th></tr></thead><tbody>
-          ${gs.map(g => `${g.title ? `<tr class="pkl-g${g.t ? " t" + g.t : ""}"><th colspan="20"><i></i>${g.title}<small>${g.rows.length}</small></th></tr>` : ""}${g.rows.map(r => rowHtml(r, r.k === us ? 0 : ++i, g, caps)).join("")}`).join("") || `<tr class="pr"><td colspan="20" class="muted">${only ? "No starred team is left." : "No team is left."}</td></tr>`}</tbody></table></section>
+          ${gs.map(g => `${g.title ? `<tr class="pkl-g${g.t ? " t" + g.t : ""}"><th colspan="20"><i></i>${g.title}<small>${g.rows.length}</small></th></tr>` : ""}${g.rows.map(r => rowHtml(r, r.k === us || !placed(g) ? 0 : ++i, g, caps)).join("")}`).join("") || `<tr class="pr"><td colspan="20" class="muted">${only ? "No starred team is left." : "No team is left."}</td></tr>`}</tbody></table></section>
         ${only ? "" : `${st.dnp.length ? `<section class="card pkl-out"><h2>${CS.icon("ban")}Do not pick <span class="muted small">${st.dnp.length}</span></h2><ul>${st.dnp.map(k => `<li><span>${out(k)}${off.has(k) ? ` (${off.get(k)})` : ""}${why[k] ? `: ${H(why[k])}` : edit ? ` <button type="button" data-do="why" data-k="${k}">Say why</button>` : ""}</span>${edit && !ts ? `<button type="button" data-do="undnp" data-k="${k}">Take off</button>` : ""}</li>`).join("")}</ul></section>` : ""}
         ${off.size ? `<details class="fold card pkl-out"><summary><b>Gone (${off.size})</b><span class="fold-s">${[...off.keys()].map(tn).join(", ")}</span></summary><ul>${[...off].map(([k, w]) => `<li><span>${out(k)}, ${w}</span>${edit && !ts && st.taken.includes(k) ? `<button type="button" data-do="untaken" data-k="${k}">Not taken</button>` : ""}</li>`).join("")}</ul>${edit && !ts ? `<div class="actrow"><button type="button" data-do="cleartaken">Clear all taken marks</button></div>` : ""}</details>` : ""}`}`;
     }
@@ -398,17 +403,17 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     const allianceText = () => { const al = realAlliances() || board().alliances; return [`Alliances · ${d.short_name || d.name || ev}`, ...al.map(a => `A${a.n}: ${[a.captain || (a.likely ? `${tn(a.likely)}?` : "–"), ...a.picks].map(tn).join(", ")}`)].join("\n"); };
 
     // ---- paper and chat
-    const orderText = () => `${SORTS[by].name}${only ? ", starred only" : ""}`, ourInfo = () => { const m = plMeta[ev] || {}; return by === "manual" && ordered() && m.by ? { by: m.by.display_name, at: m.at } : { by: "", at: Date.now() / 1000 }; };
+    const orderText = () => `${rated || by === "manual" ? SORTS[by].name : "By team number, no ratings yet"}${only ? ", starred only" : ""}`, ourInfo = () => { const m = plMeta[ev] || {}; return by === "manual" && ordered() && m.by ? { by: m.by.display_name, at: m.at } : { by: "", at: Date.now() / 1000 }; };
     const dataText = () => ts ? `Replay: only what was known ${CS.fmtWhen(+ts, { day: true })}` : sd ? `Data: ${sd.quals_played ?? "?"} quals played, ${(sd.verified_matches || []).length} matches tracked on video` : "";
-    const chatText = url => CS.picksText({ title: `${tn(us)} picklist`, event: d.short_name || d.name || ev, us, picks: CS.picksNow(ev), url, order: orderText(), ...ourInfo(), data: dataText(),
+    const chatText = url => CS.picksText({ title: `${tn(us)} picklist`, event: d.short_name || d.name || ev, us, picks: (p => p && { ...p, taken: new Set(gone().keys()) })(CS.picksNow(ev)), url, order: orderText(), plain: !rated && by !== "manual", ...ourInfo(), data: dataText(),
       list: arrange().flatMap(g => g.rows).map(r => ({ key: r.k, rest: by === "manual" && ordered() && !st.order.includes(r.k) && !st.tiers[r.k], name: r.t.nickname, rating: RT(r).blend, sd: RT(r).sd, n: cov(r).n, of: cov(r).of })) });
     /** one page for the drive coach: marks in words, so it works in black and white */
     function sheet() {
       const p = document.createElement("div"), o = ourInfo(), why = reasons(); let i = 0; p.className = "ps";
       p.innerHTML = `<h2 class="ps-h">${tn(us)} picklist · ${H(d.name || ev)}</h2><p>${H([orderText(), o.by && `set by ${o.by}`, CS.fmtWhen(o.at, { day: true })].filter(Boolean).join(" · "))}. ${H(dataText())}.</p>
         <table><thead><tr><th>#</th><th>Team</th><th>Marks</th><th>Our rating</th><th>Auto</th><th>Rank</th><th>Denied*</th><th>Stopped</th><th>Video</th><th>Careful, newest note</th></tr></thead><tbody>${arrange().map(g => `${g.title ? `<tr class="g"><td colspan="10">${g.title}</td></tr>` : ""}${g.rows.filter(r => r.k !== us).map(r => { const s = stopFact(r), q = denied(r), l = notesOf(ev, r.k, +ts || 0);
-        return `<tr><td>${++i}</td><td class="no"><b>${tn(r.k)}</b> ${H(clip(r.t.nickname, 22))}</td><td>${H([st.stars.includes(r.k) ? "★ star" : "", st.tiers[r.k] ? TIER[st.tiers[r.k]][0] : ""].filter(Boolean).join(", "))}</td><td><b>${n0(RT(r).blend)}</b> ±${n0(RT(r).sd)}</td><td>${n0(RT(r).auto)}</td><td>${r.t.rank ?? "–"}</td><td>${q ? q.v.toFixed(1) : "–"}</td><td>${s ? `${s.k} of ${s.n}` : "–"}</td><td>${cov(r).n || 0}${cov(r).of ? "/" + cov(r).of : ""}</td><td>${[dataFlags(r.s).map(f => H(f.short)).join(", "), l.length ? H(clip(l[0].text, 60)) : ""].filter(Boolean).join(". ")}</td></tr>`; }).join("")}`).join("")}</tbody></table>
-        <h2>Do not pick</h2><p>${st.dnp.length ? st.dnp.map(k => `<b>${tn(k)}</b>${why[k] ? ` (${H(why[k])})` : ""}`).join(", ") : "Nobody marked."}</p>${st.taken.length ? `<h2>Taken</h2><p>${st.taken.map(tn).join(", ")}</p>` : ""}
+        return `<tr><td>${placed(g) ? ++i : ""}</td><td class="no"><b>${tn(r.k)}</b> ${H(clip(r.t.nickname, 22))}</td><td>${H([st.stars.includes(r.k) ? "★ star" : "", st.tiers[r.k] ? TIER[st.tiers[r.k]][0] : ""].filter(Boolean).join(", "))}</td><td><b>${n0(RT(r).blend)}</b>${ok(RT(r).blend) ? ` ±${n0(RT(r).sd)}` : ""}</td><td>${n0(RT(r).auto)}</td><td>${r.t.rank ?? "–"}</td><td>${q ? q.v.toFixed(1) : "–"}</td><td>${s ? `${s.k} of ${s.n}` : "–"}</td><td>${cov(r).n || 0}${cov(r).of ? "/" + cov(r).of : ""}</td><td>${[dataFlags(r.s).map(f => H(f.short)).join(", "), l.length ? H(clip(l[0].text, 60)) : ""].filter(Boolean).join(". ")}</td></tr>`; }).join("")}`).join("")}</tbody></table>
+        <h2>Do not pick</h2><p>${st.dnp.length ? st.dnp.map(k => `<b>${tn(k)}</b>${why[k] ? ` (${H(why[k])})` : ""}`).join(", ") : "Nobody marked."}</p>${gone().size ? `<h2>Gone</h2><p>${[...gone()].map(([k, w]) => `${tn(k)} (${w})`).join(", ")}</p>` : ""}
         <p>Our rating = points a match we expect from the robot, ± how unsure. *Denied = points a match kept from others while defending, an assumption. Stopped = stood still for 15 s or more in tracked matches. Video = matches we tracked / played.</p>`;
       return p;
     }
@@ -544,7 +549,7 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
         el.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { CS.compare.remove(ev, b.dataset.rm); build(); });
       };
       let chat = () => "";
-      if (l.length < 2) { el.innerHTML = `${top}<div class="empty"><b>${l.length ? `${tn(l[0])} is in. Add at least one more team` : "Put two to four teams side by side"}</b>Type their numbers here, or tap ${CS.icon("compare")} on any team in Teams, on the Picklist or on its own page.</div>`; wireTop(); return; }
+      if (l.length < 2) { el.innerHTML = `${top}<div class="empty"><b>${l.length ? `${tn(l[0])} is in. Add at least one more team` : "Put two to four teams side by side"}</b>Type their numbers here, or tap ${CS.icon("compare", "ico")} on any team in Teams, on the Picklist or on its own page.</div>`; wireTop(); return; }
       const [files, sd] = await Promise.all([Promise.all(l.map(k => getTeam(ev, k).catch(() => null))), scoutData(ev)]); if (!here() || !el.isConnected || String(sel()) !== String(l)) return;
       const rs = l.map((k, i) => ({ k, t: T[k], f: files[i] || {}, s: (sd && sd.by[k]) || null })), climbOn = !!(sd && sd.event_stats && sd.event_stats.climb_matters);
       const per = (r, g) => { const ks = new Set(cov(r).keys || []); return ((r.f.matches) || []).filter(m => ks.has(m.match)).map(m => g((m.analytics && m.analytics.scoring) || {})); };

@@ -20,6 +20,7 @@ globalThis.cleanup = []; globalThis.esc = s => String(s ?? '').replace(/[&<>"']/
 globalThis.pct = v => Math.round(v * 100) + '%'; globalThis.fx = v => v == null ? '–' : (+v).toFixed(1); globalThis.fmtDay = t => 'day ' + t; globalThis.tipA = () => ''; globalThis.covPill = c => c ? c.n + '/' + c.of : '';
 globalThis.shortKey = k => String(k).split('_').pop().replace('qm', 'Q').toUpperCase();
 globalThis.api = async p => { asked.push(p); if (!(p in IN.files)) throw new Error(p + ': 404'); return JSON.parse(JSON.stringify(IN.files[p])); };
+const real = Date.now, off = IN.now * 1000 - real(); Date.now = () => real() + off;       // the test's own moment
 globalThis.scoutData = ev => api(ev + '/scout.json').catch(() => null); globalThis.getTeam = (ev, t) => api(`${ev}/t/${t}.json`);
 for (const f of process.argv.slice(1)) vm.runInThisContext(fs.readFileSync(f, 'utf8'));
 (async () => { let out; try { out = await vm.runInThisContext('(async IN => { ' + IN.js + ' })')(IN); } catch (e) { out = { error: String(e.stack) }; }
@@ -28,7 +29,7 @@ for (const f of process.argv.slice(1)) vm.runInThisContext(fs.readFileSync(f, 'u
 
 
 def run(js, files, web=("quant.js", "brief.js"), **kw):
-    r = subprocess.run([NODE, "-e", STUB, *(str(WEB / f) for f in web)], input=json.dumps({"js": js, "files": files, "notes": kw.pop("notes", None) or {"list": [], "byTeam": {}, "byMatch": {}}, **kw}),
+    r = subprocess.run([NODE, "-e", STUB, *(str(WEB / f) for f in web)], input=json.dumps({"js": js, "files": files, "now": kw.pop("now", T0), "notes": kw.pop("notes", None) or {"list": [], "byTeam": {}, "byMatch": {}}, **kw}),
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     x = json.loads(r.stdout)
@@ -83,23 +84,87 @@ def test_defend_is_an_order_only_when_it_is_worth_one(q, start):
 def test_new_plan_fields_win_over_the_old_sentence():
     p = plan()
     p.update(start_est=p["time"] + 900, watch=[{"team": "frc5", "fuel": 90, "share": .6, "periods": ["s1", "endgame"], "where": "midfield"}],
-             robots={"frc2": {"start": {"text": "left side", "n": 3, "of": 4}}})
+             robots={"frc2": {"start": {"text": "left side", "n": 3, "of": 4, "at": "station 2"}}})
     stops = {"frc5": [{"m": "Q2", "s": 19, "shots": 0}, {"m": "Q6", "s": 15, "shots": 32}], "frc6": [{"m": "Q6", "s": 15, "shots": 32}]}
     x = run(TEXT, {f"{EV}/dashboard.json": dash(p), f"{EV}/scout.json": {"teams": [{"team": t, "video": {"stops_of": 5, "stops": s}} for t, s in stops.items()]}})["out"]
-    assert "running 15 min late" in x["text"] and "WATCH: 5: about 90 of their 150 FUEL (60%), mostly shift 1 and endgame, from midfield." in x["text"] and "STARTS: 2 left side (3 of 4)" in x["text"]
+    assert "running 15 min late" in x["text"] and "WATCH: 5: about 90 of their 150 FUEL (60%), mostly shift 1 and endgame, from midfield." in x["text"] and "STARTS: 2 left half (3 of 4 from this station)" in x["text"]
     tags = {r["number"]: [t["t"] for t in r["tags"]] for r in x["b"]["robots"]}
     assert "Stopped in 2 of 5" in tags["5"] and not any("Stopped" in t for t in tags["6"])          # parked to shoot is no warning
+
+
+def starts(left, centre, right, station=None):
+    return {"text": "x", "n": max(left, centre, right), "of": left + centre + right, "left": left, "centre": centre, "right": right, "station": station}
+
+
+@pytest.mark.parametrize("one,two,says", [
+    (starts(0, 8, 0), starts(1, 5, 1), "1 and 2 both mostly start in the middle"), (starts(2, 2, 0), starts(4, 0, 0), None),            # half of them is no habit
+    (starts(0, 0, 3), starts(3, 0, 0), None), ({"text": "left side", "n": 2, "of": 2, "at": "any station"}, {"text": "left side", "n": 3, "of": 3}, None)])       # an older file only knows the half of the field
+def test_agree_on_spots_only_when_both_really_start_there(one, two, says):
+    p = plan(); p["robots"] = {"frc1": {"start": one}, "frc2": {"start": two}}
+    x = run(TEXT, {f"{EV}/dashboard.json": dash(p)})["out"]
+    assert (says in x["text"] and says in x["html"]) if says else "agree on spots" not in x["text"] + x["html"]
+    assert "side" not in next(l for l in x["text"].split("\n") if l.startswith("STARTS: "))
+
+
+@pytest.mark.parametrize("need,tag,why", [
+    (("assumed", "assumed"), "[assumes 100 and 360 FUEL]", ["We assume that ENERGIZED takes 100 and SUPERCHARGED takes 360 FUEL: no result here has settled it yet."]),
+    (("results", "assumed"), "[assumes SUPERCHARGED takes 360 FUEL]", ["ENERGIZED takes 100 FUEL, by this event's results.", "We assume that SUPERCHARGED takes 360 FUEL: no result here has settled it yet."]),
+    (("results", "results"), "", ["ENERGIZED takes 100 and SUPERCHARGED takes 360 FUEL, by this event's results."])])
+def test_bonus_odds_say_what_they_assume(need, tag, why):
+    rp = {"shown": ["energized", "supercharged"], "us": {"energized": .7, "supercharged": .1}, "them": {"energized": .9, "supercharged": .1}, "need": {b: {"need": n, "need_basis": k} for b, n, k in zip(("energized", "supercharged"), (100, 360), need)}}
+    x = run(TEXT, {f"{EV}/dashboard.json": dash(plan(rp=rp))})["out"]
+    line, said = next(l for l in x["b"]["lines"] if l["k"] == "rp"), next(l for l in x["text"].split("\n") if l.startswith("RP: "))
+    assert said.endswith("them 10%." + (" " + tag if tag else "")) and line["why"][:len(why)] == why
+    assert (tag.strip("[]") in x["html"]) if tag else line["basis"]["t"] == "simulation"
+    # TRAVERSAL is counted in tower points
+    rp.update(shown=["traversal"], need={"traversal": {"need": 50, "need_basis": "assumed"}})
+    assert "[assumes 50 tower points]" in run(TEXT, {f"{EV}/dashboard.json": dash(plan(rp=rp))})["out"]["text"]
+
+
+@pytest.mark.parametrize("effect,measured", [(None, False), ({"retained": .85, "n": 82}, True), ({"retained": .75, "measured": False}, False), ({"retained": .85, "measured": True}, True)])
+def test_a_rule_of_thumb_is_never_said_as_a_measurement(effect, measured):
+    p = plan(); p["plan"]["defend"][0]["rate_retained"] = .75; p["queue"]["defenders"]["effect"] = effect
+    why = " ".join(next(l for l in run(TEXT, {f"{EV}/dashboard.json": dash(p)})["out"]["b"]["lines"] if l["k"] == "defend")["why"])
+    assert ("defense has not been shown to slow scorers at this event (a defended robot kept about 75% of its shot rate)" in why) == measured
+    assert ("rule of thumb (a defended robot keeps about 75% of its shot rate)" in why) == (not measured)
+
+
+@pytest.mark.parametrize("after,cd,note", [(-600, "in 10 min", "running 15 min late"), (120, "about now", ""), (720, "", "was due then, no result yet")])
+def test_a_start_time_that_has_passed_is_no_delay(after, cd, note):
+    p = plan(); p["start_est"] = p["time"] + 900
+    js = """const cd = { dataset: { t: IN.t } }, late = {}, mk = document.createElement; document.createElement = () => ({ ...mk(), querySelectorAll: s => s === '.br-cd' ? [cd] : s === '.br-late' ? [late] : [] });
+      globalThis.setInterval = () => 0; const b = await CS.matchBrief('%s', '%s_qm9'); CS.matchBriefEl(b, { size: 'card' }); return { cd: cd.textContent, late, text: CS.matchBriefText(b).split('\\n')[0] };""" % (EV, EV)
+    x = run(js, {f"{EV}/dashboard.json": dash(p)}, now=p["start_est"] + after, t=p["start_est"])["out"]
+    assert x["cd"] == cd and x["late"]["textContent"].startswith(note) and x["late"]["hidden"] == (not note)
+    assert (f"({note})" in x["text"]) if note else "(" not in x["text"]
+
+
+def test_a_teams_next_match_has_the_time_the_other_pages_have():
+    due = {**SCHED["matches"][0], "played": False, "result": None}
+    theirs = {**SCHED["matches"][1], "played": False, "result": None}
+    p = plan(); p["start_est"] = p["time"] + 420
+    files = {f"{EV}/dashboard.json": dash(p), f"{EV}/schedule.json": {**SCHED, "matches": [due, theirs]}, f"{EV}/event.json": {"matches": [{"key": due["key"], "pred": due["time"] + 60}, {"key": theirs["key"], "pred": theirs["time"] + 300}]}}
+    js = "const at = t => CS.say.clock(t, %d); return { us: (await CS.teamBrief('%s', 'frc1')).next.when, them: (await CS.teamBrief('%s', 'frc7')).next.when, want: [at(%d), at(%d)] };" % (T0, EV, EV, due["time"] + 420, theirs["time"] + 300)
+    x = run(js, {**files, f"{EV}/t/frc7.json": {"key": "frc7"}})["out"]
+    assert [x["us"], x["them"]] == x["want"]
+    files[f"{EV}/event.json"]["matches"][1]["pred"] = theirs["time"] + 5 * 3600                    # an old estimate is none
+    assert run(js.replace("%d" % (theirs["time"] + 300), str(theirs["time"])), {**files, f"{EV}/t/frc7.json": {"key": "frc7"}})["out"]["them"] == run("return CS.say.clock(%d, %d);" % (theirs["time"], T0), {})["out"]
+    # between two playoff matches ours is known to come, only not against whom
+    d = {**dash(), "next_playoff": {"set": 9, "label": "Playoff 9", "time": None}}
+    b = run("const b = await CS.teamBrief('%s', 'frc1'); return [CS.teamBriefText(b), CS.teamBriefEl(b, {}).innerHTML, CS.teamBriefText(await CS.teamBrief('%s', 'frc2'))];" % (EV, EV), {f"{EV}/dashboard.json": d, f"{EV}/schedule.json": SCHED})["out"]
+    assert "Next: Playoff 9, opponent not set yet" in b[0] and "Playoff 9, opponent not set yet" in b[1] and "Next:" not in b[2]
 
 
 def test_the_first_screen_has_the_six_teams_and_the_text_every_partners_start():
     p = plan()
     p["queue"]["defend"]["when_alt"] = ["shift1", "shift3"]
-    p["robots"] = {"frc1": {"start": {"text": "left side", "n": 2, "of": 2}}, "frc2": {"start": {"text": "left side", "n": 1, "of": 1}}, "frc3": {"start": {"text": "either side", "n": 2, "of": 4}}}
+    p["robots"] = {"frc1": {"start": starts(3, 1, 0)}, "frc2": {"start": starts(1, 0, 0)}, "frc3": {"start": starts(2, 2, 2, {"left": 0, "centre": 0, "right": 2, "of": 2, "no": 3})}}
     x = run(TEXT.replace("return {", "const el = CS.matchBriefEl(b, { size: 'card' }).innerHTML; return { el,"), {f"{EV}/dashboard.json": dash(p)})["out"]
     s = re.search(r'class="br-six.*?</div></div>', x["el"], re.S).group(0)
     assert re.findall(r'href="#/2026xx/t/frc(\d+)"', s) == ["2", "3", "4", "5", "6"] and "With" in s and "Against" in s and x["el"].index("br-six") < x["el"].index("we win")
     line = next(l for l in x["text"].split("\n") if l.startswith("STARTS: "))
-    assert "1 left side" in line and "2 left side" in line and "3 either side" in line and "1 and 2 both start left: agree on spots." in line
+    assert line == "STARTS: 1 left 3, centre 1 of 4; 2 left 1 of 1; 3 left 2, centre 2, right 2 of 6. 1 and 2 both mostly start left: agree on spots."
+    assert any("3 left 2, centre 2, right 2 of 6 (from station 3: right 2 of 2)." in w for w in next(l for l in x["b"]["lines"] if l["k"] == "auto")["why"])
     assert "3 defends 4 in shifts 2+4 (1+3 if we win auto)" in x["text"]                                   # the order still fits if auto goes the other way
 
 

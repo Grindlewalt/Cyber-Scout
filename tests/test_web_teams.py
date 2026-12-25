@@ -99,18 +99,49 @@ def test_the_spreadsheet_leaves_unknown_cells_empty():
 def test_a_teams_matches_as_rows_say_what_the_page_says():
     an = lambda **k: {"scoring": {"made": 30, "attempts": 40, "accuracy": .75}, "auto": {"made": 5}, "defense": {"time_s": 0}, "reliability": {}, **k}
     ms = [{"key": f"{EV}_qm{i}", "short": f"Q{i}", "red": ["frc1"], "blue": ["frc2"], "played": True, "result": {"red": 9, "blue": 3, "winner": "red"}} for i in range(1, 7)]
-    out = run("""const C = { tk: 'frc1', R: { number: 1 }, list: IN_MS, all: [1, 2, 3, 4, 5].map(i => ({ match: 'E_qm' + i, analytics: AN[i] })), keys: new Set(['E_qm1', 'E_qm2', 'E_qm3', 'E_qm4']),
+    ms.append({"key": f"{EV}_qm7", "short": "Q7", "red": ["frc1"], "blue": ["frc2"], "played": False, "result": None, "time": 1000})
+    out = run("""const C = { tk: 'frc1', D: { e: { matches: [{ key: 'E_qm7', pred: 1300 }] } }, R: { number: 1 }, list: IN_MS, all: [1, 2, 3, 4, 5].map(i => ({ match: 'E_qm' + i, analytics: AN[i] })), keys: new Set(['E_qm1', 'E_qm2', 'E_qm3', 'E_qm4']),
         missed: k => ({ E_qm2: 'half', E_qm3: 'all' })[k] || '', sc: SC };
-      const rows = teamMatchCsv(C), old = teamMatchCsv({ ...C, sc: { video: { dead: { v: 0, n: 5 } } } }); return [rows, old.map(r => r[rows[0].indexOf('Stopped s')])];"""
+      const rows = teamMatchCsv(C), old = teamMatchCsv({ ...C, sc: { video: { dead: { v: 0, n: 5 } } } }); CS.fmtWhen = t => 't' + t; return [rows, old.map(r => r[rows[0].indexOf('Stopped s')]), teamMatchesHtml(C)];"""
               .replace("IN_MS", json.dumps(ms).replace(EV, "E")).replace("AN[i]", f"({json.dumps({4: an(reliability={'low_coverage': True})})})[i] || {json.dumps(an())}")
-              .replace("SC }", json.dumps({"video": {"stops_of": 4, "stops": [stop("Q1", 40)]}}) + " }"))
-    (head, *rows), old = out
+              .replace("SC }", json.dumps({"video": {"stops_of": 4, "stops": [stop("Q1", 40), stop("Q2", 15, 30)]}}) + " }"), web=("quant.js", "teams2.js", "brief.js"))
+    (head, *rows), old, html = out
     r = [dict(zip(head, x)) for x in rows]
-    assert [x["On video"] for x in r] == ["yes", "yes", "yes", "yes", "robot not certain", "no"]
-    assert [x["FUEL made"] for x in r] == [30, 30, None, 30, None, None]                    # Q3: the video caught almost nothing
-    assert [x["FUEL is a minimum"] for x in r] == ["", "yes", "not seen", "", "", ""]
-    assert [x["Stopped s"] for x in r] == [40, 0, 0, None, None, None]                      # Q4: out of view, so a stop could be missed
-    assert old[1:] == [None] * 6                                                             # data from before stops were listed
+    assert [x["On video"] for x in r] == ["yes", "yes", "yes", "yes", "robot not certain", "no", "no"]
+    assert [x["FUEL made"] for x in r] == [30, 30, None, 30, None, None, None]              # Q3: the video caught almost nothing
+    assert [x["FUEL is a minimum"] for x in r] == ["", "yes", "not seen", "", "", "", ""]
+    assert [x["Stopped s"] for x in r] == [40, 15, 0, None, None, None, None]               # Q4: out of view, so a stop could be missed
+    assert "<b>40 s</b></td>" in html and "<b>15 s</b> <small>while shooting</small>" in html            # the page's top says "Q2 15 s while shooting"
+    assert "<small>t1300</small>" in html                                                    # not played yet: the running estimate, like the Schedule
+    assert old[1:] == [None] * 7                                                             # data from before stops were listed
+
+
+def test_left_and_right_are_said_with_whose_drivers():
+    """a place on "the driver's right" is on our left when we face that robot: the match plan says our side only"""
+    s = "Returns to its zone mostly through the bump on the driver's right (13 of 39 times): a place to meet it."
+    them, us, page = run(f"return ['them', 'us', ''].map(x => adviceText({json.dumps(s)}, x));")
+    assert "bump on our left (13" in them and "bump on our right (13" in us and "bump on its drivers' right, our left when we face it (13" in page
+
+
+def test_starts_are_counted_like_in_the_match_plan():
+    """seen within 3 s and inside its own end; the path's first points are filled in backwards until the robot is seen"""
+    at = lambda x, y, seen, n=30: {"short": f"Q{seen}", "xy": [[x, y]] * n, "obs": [int(i >= seen) for i in range(n)]}  # noqa: E731
+    autos = [at(1310, 60, 0), at(1310, 405, 17), at(1310, 60, 18), at(1100, 60, 1), {**at(1310, 600, 5), "obs": None}]
+    js = "const C = { tk: %s, D: { team: 'frc1' }, R: { blend: null }, autos: %s, starts: %s, routines: [] }; const el = { querySelector: () => ({}), innerHTML: '' }; globalThis.PALETTE = ['#000']; globalThis.liveCanvas = () => ({}); C.cov = { n: 5 }; let html = ''; document.createElement = () => ({ dataset: {}, querySelector: () => ({}), set innerHTML(v) { html = html || v; } }); teamBlocks({ append() {} }, C, ['autos']); return html.replace(/<[^>]*>/g, '');"
+    said = lambda tk, starts: run(js % (json.dumps(tk), json.dumps(autos), json.dumps(starts)))  # noqa: E731
+    old = said("frc2", None)
+    assert "Starts: its drivers' left 1 of 3 (Q0); centre 1 of 3 (Q17); its drivers' right 1 of 3 (Q5)." in old and "In 2 more the start wasn't in view." in old
+    new = said("frc1", [{"match": "a", "short": "Q1", "spot": "left"}, {"match": "b", "short": "Q2", "spot": "left"}])            # the server's own count, when it is there
+    assert "Starts: our left 2 of 2 (Q1, Q2)." in new
+
+
+def test_before_the_schedule_is_posted_teams_go_by_number_without_places():
+    f = site({30: None, 2: None, 111: None, 1: None})
+    f[f"{EV}/scout.json"]["teams"] = []
+    js = "const D = await CS.teams.data('%s'), O = CS.teams.order(D); return [O.rows.map(r => r.number), O.places, O.label];" % EV
+    assert run(js, f) == [[1, 2, 30, 111], False, "team number"]
+    out = run(js.replace("return [", "const later = { ...D, rows: D.rows.map(r => ({ ...r, blend: { total: r.number } })) }, P = CS.teams.order(later); return [P.rows.map(r => r.number), P.places, ").replace("O.rows.map(r => r.number), O.places, O.label", "P.label"), f)
+    assert out == [[111, 30, 2, 1], True, "best overall"]                                     # and back to our rating when there is one
 
 
 def test_every_section_name_is_an_address():
@@ -136,8 +167,8 @@ def test_a_robot_is_credited_only_with_the_shots_we_are_sure_of():
 
 
 def test_old_advice_is_said_in_todays_words():
-    out = run("""return ["Returns to its zone mostly via the trench on the driver's right (26/72 own-side crossings) - a place to meet it.", "Starts most volleys from a stop (17% moving, n=57)."].map(adviceText);""")
-    assert out == ["Returns to its zone mostly through the trench on the driver's right (26 of 72 times): a place to meet it.", "Starts most volleys from a stop (17% of 57 were on the move)."]
+    out = run("""return ["Returns to its zone mostly via the trench on the driver's right (26/72 own-side crossings) - a place to meet it.", "Starts most volleys from a stop (17% moving, n=57)."].map(t => adviceText(t));""")
+    assert out == ["Returns to its zone mostly through the trench on its drivers' right, our left when we face it (26 of 72 times): a place to meet it.", "Starts most volleys from a stop (17% of 57 were on the move)."]
     assert run("return " + json.dumps(out) + ".map(adviceText);") == out
 
 
@@ -246,6 +277,19 @@ def test_once_selection_runs_captains_and_picks_are_not_offered():
     assert "captain of alliance 4" in out[4] and "picked by alliance 1" in out[4] and sorted(out[5]) == [1, 2, 3, 4, 10, 11, 12]
 
 
+def test_before_the_schedule_the_picklist_goes_by_number_without_places():
+    f = event({n: {} for n in (30, 2, 1, 111)}); f[f"{EV}/scout.json"]["teams"] = []; f[f"{EV}/dashboard.json"] = {"team": "frc1", "ratings": []}
+    places = "[...%s.matchAll(/<td class=\"c-n\">(?:<button.*?<\\/button>)?(\\w*)/g)].map(m => m[1])"
+    out = picks(f"""const el = await picklist(), a = el.html; el.tap('tier', 'frc111', 1); el.tap('sort', 'manual'); return [rowsOf(a), {places % 'a'}, text(a).includes('No ratings yet: they show up with the match schedule.'), rowsOf(el.html), {places % 'el.html'}, text(el.html).includes('by our rating')];""", f)
+    assert out[:3] == [["1", "2", "30", "111"], ["us", "", "", ""], True]
+    assert out[3:] == [["111", "2", "30"], ["1", "", ""], False]                              # a team somebody placed has a place
+
+
+def test_text_from_a_file_never_becomes_markup_in_a_label():
+    out = run("""return perMatchBars({ ok: [{ match: 'x_qm1', short: '"><img src=x onerror=alert(1)>', analytics: {} }], missed: () => '' }, () => 3, '0', 'FUEL', false);""")
+    assert "<img" not in out and re.match(r'<div class="pm" role="img" aria-label="[^"<>]*"><span>', out)
+
+
 def test_a_refresh_never_closes_an_open_sheet():
     # a redraw of the page closes what is being typed in a dialog (a do-not-pick reason, a note): every timer has to look first
     for f in WEB.glob("*.js"):
@@ -255,11 +299,13 @@ def test_a_refresh_never_closes_an_open_sheet():
 
 
 def test_how_much_a_robot_keeps_is_said_only_from_three_defended_moments():
-    def says(n, tested):
-        sp = {"defense": {"received": {"n": n, "tested": tested, "ratio": .4 if tested else None, "ci": [.1, .9]}}}
+    def says(n, tested, ci=(.2, .6)):
+        sp = {"defense": {"received": {"n": n, "tested": tested, "ratio": .4 if tested else None, "ci": ci}}}
         return run(f"""let d; document.createElement = () => ({{ dataset: {{}} }}); teamBlocks({{ append: x => {{ d = x; }} }}, {{ SP: {json.dumps(sp)}, D: {{ team: 'frc1' }}, tk: 'frc2', R: {{ number: 2 }}, cov: {{ n: 5 }}, ev: '{EV}' }}, ['defend']);
             return d.innerHTML.replace(/<[^>]*>/g, '');""", web=("quant.js",))
-    assert "kept 40% of its usual scoring (3 times" in says(4, 3)
+    assert says(4, 3).strip().startswith("Nothing on video yet") and "While defended it kept 40% of its usual scoring (3 times" in says(4, 3) and "Can't tell" not in says(4, 3)
+    wide = says(4, 3, (.1, 2.4))                                                          # a range from a tenth to over double says nothing yet
+    assert "Can't tell yet whether defense slows it. While defended it kept 40% of its usual scoring (3 times, could be 10% to 240%)" in wide
     for n, t, more in ((5, 2, ", twice with points at stake"), (4, 1, ", once with points at stake"), (2, 2, ""), (3, 0, "")):
         s = says(n, t)
         assert "%" not in s and f"Seen defended {n} times{more}: too little to say how much it helps." in s

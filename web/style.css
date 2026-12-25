@@ -270,6 +270,7 @@ select { background: var(--surface); color: var(--ink); border: 1px solid var(--
 .empty b { display: block; color: var(--ink); font-size: var(--fs-callout); font-weight: 600; margin-bottom: var(--sp-1); }
 .empty.err { border-style: solid; border-color: var(--caution-line); background: var(--caution-tint); color: var(--ink-2); }
 .empty.err b { color: var(--ink); }
+.empty svg { width: 16px; height: 16px; vertical-align: -3px; }
 .empty .acts { display: flex; gap: var(--sp-2); justify-content: center; margin-top: var(--sp-4); }
 td.empty, td .empty, .card .empty { border: 0; padding: var(--sp-5) var(--sp-3); background: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 var(--sp-2); }

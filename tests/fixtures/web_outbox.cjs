@@ -66,7 +66,7 @@ function api(uid, m, p, b) {
     saveList(data, uid); return [200, out()];
   }
   if (p === `events/${EV}/notes`) { if (m === "GET") return [200, json(S.notes)]; const n = { id: S.notes.length + 1, text: b.text, author: uid, was: [] }; S.notes.push(n); return [201, json(n)]; }
-  const n = /^notes\/(\d+)$/.exec(p); if (n) { const x = S.notes[n[1] - 1]; x.was.push(x.text); x.text = b.text; x.by = uid; return [200, json(x)]; }
+  const n = /^notes\/(\d+)$/.exec(p); if (n) { const x = S.notes[n[1] - 1]; if (m === "DELETE") { x.gone = true; return [204, null]; } x.was.push(x.text); x.text = b.text; x.by = uid; return [200, json(x)]; }
   return [404, { detail: "?" }];
 }
 async function serve(r) {
@@ -169,7 +169,7 @@ let syncs = 0;
 
 // ---- a random day
 async function day(steps, full) {
-  const did = [], notes = [], errors = []; let team = 100, note = 0, uid = 1;
+  const did = [], notes = [], tiers = [], errors = []; let team = 100, note = 0, uid = 1, amends = 0;
   phone.limits = 0.04;
   let weather = 0; link = () => { const w = weather, slow = chance([0.1, 0.5, 0.7][w]); const f = { up: slow ? between(200, 6000) : between(5, 60), down: slow ? between(200, 6000) : between(5, 60) };
     if (w === 2 || chance([0.02, 0.12, 0][w])) f[pick(["lostUp", "lostDown", "lostDown", "refuse", "gateway"])] = true; f.twice = chance(0.05); return f; };
@@ -177,10 +177,16 @@ async function day(steps, full) {
   const mate = () => { const t = "frc" + ++team, l = json(S.list || { stars: [], dnp: [], order: [] }); (l.stars = l.stars || []).push(t); saveList(l, 9); did.push({ k: "stars", t, uid: 9, on: true, tab: "mate" }); };
   const act = async (tab, i) => {
     const me = tab.CS.user && tab.CS.user.id; if (!me) return;
-    const r = rnd();
-    if (r < 0.3) { const text = `note ${++note} by ${me}`; notes.push({ text, uid: me }); const x = tab.CS.app("POST", `events/${EV}/notes`, { team: "frc1", text }, { quiet: true }).then(async n => {
-        if (n && n.id && !n.queued && chance(0.5) && !tab.who.dead && tab.CS.user && tab.CS.user.id === me) for (const v of ["b", "c"]) { const y = notes.find(z => z.text === text || z.was === text); y.was = text; y.text = text + v; tab.CS.app("PATCH", `notes/${n.id}`, { text: text + v }).catch(e => errors.push("patch " + e.message)); } });
+    const r = rnd(), w = r < 0.08 && pick(tab.CS.sync.pending(x => x.method === "POST" && /notes$/.test(x.path) && !(x.then && x.then.text == null)));
+    if (w) { const n = notes.find(z => z.text === (w.then || w.body).text), to = chance(0.5) ? n.text.replace(/d*$/, "d") + (n.text.endsWith("d") ? "d" : "") : null; amends++;      // corrected or taken back while it waits
+      tab.CS.sync.amend(w.key, to).then(ok => { if (!ok) return; if (to) n.text = to; else n.gone = true; }, e => phone.full || errors.push("amend " + e.message)); }
+    else if (r < 0.3) { const text = `note ${++note} by ${me}`; notes.push({ text, uid: me }); const x = tab.CS.app("POST", `events/${EV}/notes`, { team: "frc1", text }, { quiet: true }).then(async n => {
+        if (n && n.id && !n.queued && chance(0.5) && !tab.who.dead && tab.CS.user && tab.CS.user.id === me) for (const v of ["b", "c"]) { const y = notes.find(z => z.text === text || z.was === text); if (!y || y.gone) break; y.was = text; y.text = text + v; tab.CS.app("PATCH", `notes/${n.id}`, { text: text + v }).catch(e => errors.push("patch " + e.message)); } });
       x.catch(e => errors.push(`${text}: ${e.message}`)); }
+    else if (r < 0.45) {      // first or second pick, changed or taken back later
+      const old = pick(tiers.filter(x => x.tab === tab && x.uid === me && x.told)), again = old && chance(0.6) && tab.CS.picksNow(EV) && (tab.CS.picksNow(EV).tiers[old.t] || 0) === old.v;
+      const a = again ? old : { t: "frc" + ++team, uid: me, tab }; if (!again) tiers.push(a); a.v = again ? pick([0, 1, 2].filter(v => v !== old.v)) : pick([1, 2]); a.told = false;
+      tab.CS.setPick(EV, a.t, "tier", a.v).then(ok => { a.told = ok; }, e => errors.push("tier " + e.message)); }
     else if (r < 0.75) { const k = pick(["star", "star", "taken", "dnp"]), t = "frc" + ++team, a = { k: { star: "stars", taken: "taken", dnp: "dnp" }[k], t, uid: me, on: true, tab, kind: k };
       did.push(a); tab.CS.setPick(EV, t, k, true).then(ok => { a.told = ok; }, e => errors.push("mark " + e.message)); }
     else { const a = pick(did.filter(x => x.tab === tab && x.uid === me && x.on && x.told)); if (a && tab.CS.picksNow(EV) && tab.CS.picksNow(EV)[a.k].has(a.t)) { a.on = false; tab.CS.setPick(EV, a.t, a.kind, false).then(ok => { a.told = ok; }, e => errors.push("unmark " + e.message)); } }
@@ -191,7 +197,7 @@ async function day(steps, full) {
     else if (r < 0.80) weather = pick([0, 0, 1, 1, 2]);
     else if (r < 0.84) { phone.online = !phone.online; const k = phone.online ? "online" : "offline"; phone.tabs.forEach(t => t.win.say(k)); }
     else if (r < 0.88) mate();
-    else if (r < 0.92 && !full) { const ss = tab.who.ss; tab.close(); await sleep(between(0, 3000)); openTab(chance(0.5) ? ss : {}); }
+    else if (r < 0.92 && !full) { const ss = tab.who.ss; await sleep(50); tab.close(); await sleep(between(0, 3000)); openTab(chance(0.5) ? ss : {}); }
     else if (r < 0.95 && phone.online) { uid = 3 - uid; await tab.signOut(); await sleep(between(0, 2500)); for (let j = 0; j < 40 && !(tab.CS.user && tab.CS.user.id === uid) && !tab.who.dead; j++) { try { await tab.signIn(uid); } catch (e) { await sleep(3000); weather = 0; } } }
     else if (full) phone.full = !phone.full;
     await sleep(chance(0.4) ? between(0, 900) : between(500, 9000));
@@ -206,11 +212,11 @@ async function day(steps, full) {
     for (const x of phone.tabs) x.win.say("focus"); await sleep(400000);
   }
   const L = S.list || {}, has = a => (L[a.k] || []).includes(a.t), said = did.filter(a => a.told);
-  const adds = a => S.log.filter(x => x.k === a.k && x.t === a.t && x.on), text = n => S.notes.filter(x => x.text === n.text);
-  return { seed: +MODE, marks: said.length, notes: notes.length, versions: S.version, syncs,
-    lost: [...said.filter(a => a.on && !has(a)).map(a => `${a.k} ${a.t} by ${a.uid}`), ...said.filter(a => !a.on && has(a)).map(a => `undo ${a.k} ${a.t} by ${a.uid}`), ...notes.filter(n => !text(n).length).map(n => n.text)],
+  const adds = a => S.log.filter(x => x.k === a.k && x.t === a.t && x.on), text = n => S.notes.filter(x => x.text === n.text && !x.gone);
+  return { seed: +MODE, marks: said.length, tiers: tiers.length, notes: notes.length, amends, versions: S.version, syncs,
+    lost: [...tiers.filter(x => x.told && ((L.tiers || {})[x.t] || 0) !== x.v).map(x => `tier ${x.v} ${x.t} by ${x.uid}`), ...said.filter(a => a.on && !has(a)).map(a => `${a.k} ${a.t} by ${a.uid}`), ...said.filter(a => !a.on && has(a)).map(a => `undo ${a.k} ${a.t} by ${a.uid}`), ...notes.filter(n => !n.gone && !text(n).length).map(n => n.text), ...notes.filter(n => n.gone && text(n).length).map(n => "deleted " + n.text)],
     doubled: [...notes.filter(n => text(n).length > 1).map(n => n.text), ...said.filter(a => adds(a).length > 1).map(a => `${a.k} ${a.t}`)],
-    wrong: [...S.log.filter(x => x.uid !== (did.find(a => a.t === x.t) || {}).uid), ...S.notes.filter(n => !n.text.replace(/[bc]$/, "").endsWith(`by ${n.author}`) || (n.by && n.by !== n.author))].map(x => JSON.stringify(x)),
+    wrong: [...S.log.filter(x => x.uid !== (did.find(a => a.t === x.t) || {}).uid), ...S.notes.filter(n => !n.text.replace(/([bc]|d+)$/, "").endsWith(`by ${n.author}`) || (n.by && n.by !== n.author))].map(x => JSON.stringify(x)),
     left: [...disk(), ...phone.tabs.flatMap(t => t.CS.sync.pending())].map(x => [x.uid, x.state, x.tries, x.error, x.path, x.status]), errors,
     shown: phone.tabs.map(t => { const p = t.CS.picksNow(EV); return p ? { st: t.run(`(plSt["${EV}"] || {}).k`) || "", ok: p.stars.size === (L.stars || []).length } : null; }) };
 }

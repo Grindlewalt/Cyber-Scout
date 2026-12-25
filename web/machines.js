@@ -70,6 +70,9 @@
   const dur = s => { s = Math.max(0, s); return s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 129600 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`; };
   const minTxt = m => m < 10 ? String(Math.round(m * 2) / 2) : String(Math.round(m));
   /** "about 6 min per match (measured)": measured on real matches, or a guess from its graphics card */
+  /** is that computer really set up? A computer that just joined hasn't said a word about itself yet and reads "Ready" all the same; one that only
+   *  records is "working" while it still downloads its tools */
+  CS.machineReady = m => m.now.some(x => x.match) || (m.state === "idle" ? !!(m.gpu || m.per_match_min || m.mode === "clip") : m.state === "working" && m.mode === "clip" && /^Recording/.test(m.line || ""));
   const speedTxt = m => m.per_match_min > 0 && m.mode !== "clip" ? `about ${minTxt(m.per_match_min)} min per match (${m.per_match_from === "measured" ? "measured" : "estimate"})` : "";
   const cap = t => t ? t[0].toUpperCase() + t.slice(1) : t;
   /** when the ready matches are done, if every machine that can take them keeps its pace; null when nobody knows */
@@ -348,7 +351,7 @@
     }
     return { url, server, gone, lines: dl ? CS.installLines(dl, key, { server, process: true }) : null };
   }
-  const noFiles = () => `<p class="ad-warn">${CS.icon("warn")}<span>This server doesn't have the program for laptops yet. On the server, in a terminal: ${CS.cmd("cyber-scout clients")} It fetches the program, or says what to do if there is none for this version. Then try again.</span></p>${CS.noCmd("p", "ad-foot")}`;
+  const noFiles = () => `<p class="ad-warn">${CS.icon("warn")}<span>This server doesn't have the program for laptops yet. On the server, in a terminal: ${CS.cmd("cyber-scout clients")} It fetches the program, or says what to do if there is none for this version. Then try again. Until then a laptop can still use the app in its browser, like a phone; it just can't help tracking.</span></p>${CS.noCmd("p", "ad-foot")}`;
   /** can this server hand the program to a laptop? Asked anew: somebody may have just fetched it (the kept answer is corrected in place) */
   async function hasFiles() {
     const a = await CS.addresses(); if (!a || a.downloads && a.downloads.url) return true;                  // (nobody knows: go on, the line says it)
@@ -391,11 +394,11 @@
       const box = b.querySelector("[data-steps]"), t0 = m0 && m0.last_seen || 0;
       const paint = () => {
         const m = D && D.machines.find(x => x.id === id), inn = m && !m.waiting_key && (!rejoin || (m.last_seen || 0) > t0 + 1 && m.state !== "offline"), run = inn && m.state !== "attention" && m.state !== "offline";
-        const ready = inn && (m.now.some(x => x.match) || m.state === "idle" || m.mode === "clip" && m.state === "working"), bad = inn && m.state === "attention";
+        const ready = inn && CS.machineReady(m), bad = inn && m.state === "attention";
         const li = (cls, t, sub) => `<li class="${cls}"><i>${cls === "ok" ? CS.icon("check") : ""}</i><span><b>${t}</b>${sub}</span></li>`;
         if (inn && b.querySelector("[data-how]")) { b.querySelectorAll("[data-how]").forEach(x => x.remove()); b.insertAdjacentHTML("beforeend", `<div class="sh-acts"><button type="button" class="primary" data-x>Done</button></div>`); }      // the line is used up
         put(box, li(inn ? "ok" : "now", inn ? "Connected" : "Waiting for it to connect", inn ? esc([m.gpu ? `Graphics card: ${m.gpu}` : "", m.platform || ""].filter(Boolean).join(" · ")) || "It is on the list now." : "This updates by itself once the line has run.")
-          + li(ready ? "ok" : bad ? "warn" : run ? "now" : "", ready ? "Set up" : "Sets itself up and measures how fast it is", ready ? esc(cap(speedTxt(m)) || (m.mode === "clip" ? "Recording only." : "Ready.")) : inn ? esc(m.line) : "Takes a few minutes, once.")
+          + li(ready ? "ok" : bad ? "warn" : run ? "now" : "", ready ? "Set up" : "Sets itself up and measures how fast it is", ready ? esc(cap(speedTxt(m)) || (m.mode === "clip" ? "Recording only." : "Ready.")) : bad ? esc(m.line) : inn ? `${esc(m.state === "idle" ? "It starts in a moment" : m.report_line || m.line)}`.replace(/[.…]*$/, ".") + " Keep it on, with the lid open, until this is ticked." : "Takes a few minutes, once.")
           + li(ready ? "ok" : "", ready ? m.now.length ? "At work" : "Takes the next match by itself" : "Then takes matches by itself", ready ? `${esc(m.line)}. You can close this.` : "Nobody has to sit next to it."));
         return true;
       };

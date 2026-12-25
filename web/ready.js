@@ -125,7 +125,10 @@
 
   // ---------------------------------------------------------------- drawing
   /** n: what the line above the list is about already, with its command or upload */
-  const rows = (cs, n) => cs.map(c => `<li>${node(c.state)}<div class="t"><b>${esc(c.label)}</b><span>${esc(c.detail)}</span>${n && n.detail === c.detail ? "" : todo(c)}</div>${
+  /** nothing is wrong, but nothing was done either: no tick */
+  const never = c => c.key === "backup" && c.state === "ok" && /^No backup/.test(c.detail || "");
+  const NEVER = `<span class="rdy-n waiting"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><path d="M7 12h10"/></svg><span class="vh">Not done yet:</span></span>`;
+  const rows = (cs, n) => cs.map(c => `<li>${never(c) ? NEVER : node(c.state)}<div class="t"><b>${esc(c.label)}</b><span>${esc(c.detail)}</span>${n && n.detail === c.detail ? "" : todo(c)}</div>${
     local(c.href) && st(c.state) !== "ok" && admin() ? `<a href="${esc(c.href)}" data-k="${esc(c.key)}" aria-label="Open: ${esc(c.label)}">Open</a>` : ""}</li>`).join("");
   const has = (r, s) => r.checks.filter(c => c.state === s), WELL = /^Everything is working\b/;       // (the server's sentence when nothing is wrong)
   /** the sign belongs to the sentence next to it: with nothing wrong and something still coming, the sentence is about that */
@@ -221,10 +224,10 @@
         : `<div class="rdy-a" role="status"></div><div class="rdy-all"><ol class="rdy-list"></ol></div><div class="rdy-z"></div>`; el.replaceChildren(box); }
       box.className = short ? "rdy" : `rdy ${kind(r)}${wk(r)}`;
       if (short) {
-        const own = r.checks.filter(c => !/:/.test(c.key)), good = own.filter(c => c.state === "ok"), said = Object.values(last).map(x => ((x.r || {}).next || {}).detail),
+        const own = r.checks.filter(c => !/:/.test(c.key)), good = own.filter(c => c.state === "ok"), k = good.filter(c => !never(c)).length, said = Object.values(last).map(x => ((x.r || {}).next || {}).detail),
           left = own.filter(c => c.state !== "ok" && !said.includes(c.detail)), [a, b] = box.querySelectorAll(".rdy-list");      // (what the event's line above says already isn't said twice)
         a.hidden = !left.length; put(a, rows(left)); put(b, rows(good));
-        put(box.querySelector("summary"), `${node("ok")}${good.length} ${left.length ? "other " : ""}thing${good.length === 1 ? " works" : "s work"} on the server${CS.icon("down")}`);
+        put(box.querySelector("summary"), `${node("ok")}${k} ${left.length ? "other " : ""}thing${k === 1 ? " works" : "s work"} on the server${CS.icon("down")}`);
       } else { put(box.querySelector(".rdy-a"), top(r)); put(box.querySelector(".rdy-list"), rows(r.checks, r.next)); }
       put(box.querySelector(".rdy-z"), off ? `<p class="rdy-off">${esc(off)}</p>` : "");
       return 5000;                                         // things are starting: rows turn green while you watch

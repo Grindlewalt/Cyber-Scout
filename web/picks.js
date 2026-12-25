@@ -110,8 +110,9 @@ function plBody(cur, d) {
   if (d.taken.length || was.taken) data.taken = d.taken;                 // sent once somebody uses them
   if (Object.keys(d.tiers).length || was.tiers) data.tiers = d.tiers;
   const b = { data, base_version: cur.version ?? 0 };                    // 0 = there was no list: never replaces one made meanwhile
-  // the per-team marks this one started from, so the server can tell what changed here
-  if (cur.version != null && (data.taken || data.tiers)) b.base_marks = { taken: was.taken || [], tiers: was.tiers || {} };
+  // the per-team marks this one started from, so the server can tell what changed here (also when this page knew of no list: they may come
+  // from this browser's copy, and somebody took them back meanwhile)
+  if (data.taken || data.tiers) b.base_marks = { taken: was.taken || [], tiers: was.tiers || {} };
   return b;
 }
 /** ... with these steps done on that list; null = they don't fit on it any more */
@@ -165,9 +166,10 @@ function plTell(ev, s, on) {
 const plKeep = ev => { const d = plData[ev]; if ((plMeta[ev] || {}).version != null || !plSame(d, {})) lsSet(plKey(ev), plWhose ? { ...d, u: plWhose } : d); };      // (an empty list nobody saved leaves no trace)
 /** the team's list from the server, null = there is none yet. A device that never saw one asks the list of lists: the answer to
  *  "none" is then an empty list, not an error in the console on every page */
-async function plAsk(ev) {
-  if ((plMeta[ev] || {}).version == null && plOld(ev) == null) return ((await CS.app("GET", `events/${ev}/picklists`)) || []).find(x => x.name === PL_NAME) || null;
-  try { return await CS.app("GET", plPath(ev)); } catch (e) { if (e.status === 404) return null; throw e; }
+const plAskAt = ev => (plMeta[ev] || {}).version == null && plOld(ev) == null ? `events/${ev}/picklists` : plPath(ev);
+async function plAsk(ev, at = plAskAt(ev)) {
+  if (at !== plPath(ev)) return ((await CS.app("GET", at)) || []).find(x => x.name === PL_NAME) || null;
+  try { return await CS.app("GET", at); } catch (e) { if (e.status === 404) return null; throw e; }
 }
 /** list `cur` of the server with what waits in the outbox on top */
 function plWith(ev, cur) {
@@ -186,7 +188,7 @@ const plTab = () => (CS.sync && CS.sync.tab) || "";
 const plOwn = o => { const x = { ...o, i: o.i || Math.random().toString(36).slice(2), tab: plTab(), at: Date.now() }; plIds.add(x.i); return x; };
 /** the draft of one person: the steps that would be lost if every page closed now */
 function plWrite(ev, who, ops, why) {
-  const dr = plDraft(ev, who), m = who === plWhose ? { data: plData[ev], base: (plMeta[ev] || {}).version ?? null } : dr;
+  const dr = plDraft(ev, who), m = who === plWhose && plData[ev] ? { data: plData[ev], base: (plMeta[ev] || {}).version ?? null } : dr || { data: {}, base: null };      // (signed in again: the page has no list yet)
   if (ops.length) lsSet(plDraftKey(ev, who), { data: m.data, ops, base: m.base, at: Date.now(), why: why || (dr && dr.why) });
   else try { localStorage.removeItem(plDraftKey(ev, who)); } catch (e) { }
 }
@@ -211,8 +213,8 @@ function plFromDraft(dr, cur) {
 async function plLoad(ev) {
   const me = plMine(), mine = () => plNorm(plData[ev] = plNorm(plData[ev] || plOld(ev) || {}));
   if (!plShared()) { plData[ev] = null; plSt[ev] = { k: "saved" }; return mine(); }
-  let cur;
-  try { const r = await plAsk(ev); cur = r ? plCur(r) : { version: null, data: plOld(ev) || {} }; }       // none yet: the first change creates it from this browser's list
+  let cur, copy; const at = plAskAt(ev);
+  try { const r = await plAsk(ev, at); copy = CS.sync && CS.sync.readInfo && (CS.sync.readInfo(at) || {}).saved; cur = r ? plCur(r) : { version: null, data: plOld(ev) || {} }; }       // none yet: the first change creates it from this browser's list
   catch (e) {      // can't tell what the team's list is: show this device's copy, and send nothing until it loads
     if (!plMeta[ev]) plMeta[ev] = { version: null, data: null };
     if (plMeta[ev].version == null && !plBusy(ev)) plTell(ev, { k: "loaderr", why: CS.writeErr ? CS.writeErr(e) : e.message });
@@ -230,7 +232,8 @@ async function plLoad(ev) {
     plOps[ev] = [...own, ...(dr ? plFromDraft(dr, cur) : []).filter(o => !own.some(x => x.i === o.i)).map(plOwn)];
     if (!plRebase(ev, cur)) { plMeta[ev] = m || cur; plData[ev] = plNorm(dr ? dr.data : plData[ev]); plSt[ev] = { k: "conflict", cur }; }
     else {
-      if (plSame(plWith(ev, cur), plData[ev])) { plOps[ev] = []; plStore(ev); }
+      // the server has them already. (Not told by a copy from before, or by this browser's own when the server has no list yet)
+      if (!copy && cur.version != null && plSame(plWith(ev, cur), plData[ev])) { plOps[ev] = []; plStore(ev); }
       plSt[ev] = plOps[ev].length ? { k: "error", why: (dr && dr.why) || "It wasn't sent before the page was closed." } : { k: plQueued(ev).length ? "queued" : "saved" };
     }
   }
@@ -617,12 +620,13 @@ CS.picklist = {
   CS.picksText = o => {
     const p = o.picks || { stars: new Set(), dnp: new Set(), taken: new Set(), tiers: {}, reasons: {} }, on = k => t => p[k] && p[k].has(t);
     const out = o.list.filter(x => x.key !== o.us && !on("dnp")(x.key) && !on("taken")(x.key)), team = t => num(t);
-    const row = (x, i) => `${i + 1}. ${team(x.key)}${x.name ? " " + x.name : ""}${on("stars")(x.key) ? " (star)" : ""}${p.tiers && p.tiers[x.key] ? ` (${p.tiers[x.key] === 1 ? "1st" : "2nd"} pick)` : ""}${
+    const rated = out.some(x => x.rating != null);                              // (none before the schedule; o.plain: listed by team number, so no places)
+    const row = (x, i) => `${o.plain || (!rated && x.rest) ? "" : `${i + 1}. `}${team(x.key)}${x.name ? " " + x.name : ""}${on("stars")(x.key) ? " (star)" : ""}${p.tiers && p.tiers[x.key] ? ` (${p.tiers[x.key] === 1 ? "1st" : "2nd"} pick)` : ""}${
       x.rating == null ? "" : ` · ${Math.round(x.rating)}${x.sd == null ? "" : ` ± ${Math.round(x.sd)}`}`}${x.of ? ` · video ${x.n || 0}/${x.of}` : ""}`;
     const dnp = [...p.dnp].map(t => team(t) + (p.reasons && p.reasons[t] ? ` (${p.reasons[t]})` : "")), taken = [...p.taken].map(team);
     return [`${o.title || "Picklist"}${o.event ? ` · ${o.event}` : ""}`, [o.order, o.by && `set by ${o.by}`, o.at && CS.fmtWhen(o.at, { day: true })].filter(Boolean).join(" · "), o.data, "",
-      ...out.flatMap((x, i) => x.rest && i && !out[i - 1].rest ? ["Not placed yet, by our rating:", row(x, i)] : [row(x, i)]), "", dnp.length ? `Do not pick: ${dnp.join(", ")}` : "Do not pick: nobody marked", taken.length ? `Taken: ${taken.join(", ")}` : null,
-      `Number = our rating: points a match we expect from the robot, ± how unsure. Video = matches we tracked / played.`, o.url]
+      ...out.flatMap((x, i) => x.rest && i && !out[i - 1].rest ? [rated ? "Not placed yet, by our rating:" : "Not placed yet:", row(x, i)] : [row(x, i)]), "", dnp.length ? `Do not pick: ${dnp.join(", ")}` : "Do not pick: nobody marked", taken.length ? `Taken: ${taken.join(", ")}` : null,
+      rated ? `Number = our rating: points a match we expect from the robot, ± how unsure. Video = matches we tracked / played.` : null, o.url]
       .filter(x => x != null).join("\n");
   };
 })();

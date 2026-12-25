@@ -39,7 +39,11 @@
   const PER = { auto: "auto", transition: "transition", s1: "shift 1", s2: "shift 2", s3: "shift 3", s4: "shift 4", endgame: "endgame" };
   const perKey = k => String(k || "").toLowerCase().replace("shift", "s");
   const BONUS = { energized: "ENERGIZED", supercharged: "SUPERCHARGED", traversal: "TRAVERSAL" };
-  CS.say = { wp5, ord, plural, listed, clock, shifts, bonus: k => BONUS[k] || k || "" };       // for the pages around a brief
+  /** the planned time, and the running estimate of it (the first there is; hours off = an old estimate): {time, est, late in min} */
+  const startAt = (time, ...said) => { const s = said.find(Boolean), est = s && time && Math.abs(s - time) < 4 * 3600 ? s : null; return { time: time || null, est: est || time || null, late: est ? Math.round((est - time) / 60) : 0 }; };
+  /** has it passed? Up to 6 min after the start it is being played: "now"; after that somebody is waiting for a result: "due" */
+  const passed = (est, now) => { const s = (now || Date.now() / 1000) - est; return !est || s <= 30 ? "" : s < 360 ? "now" : "due"; };
+  CS.say = { wp5, ord, plural, listed, clock, shifts, startAt, passed, bonus: k => BONUS[k] || k || "" };       // for the pages around a brief
   /** the teams worth picking, best first: the Picklist page's own order (CS.pickOrder, picks.js; group = our 1st and 2nd picks), else our
    *  rating; without us and do-not-pick.  P = CS.picks() */
   CS.bestPicks = (d, P, ev) => {
@@ -114,7 +118,7 @@
     if (a.caution) why.push(a.caution);
     if (a.if_won && a.if_lost && a.if_won.win_prob != null) why.push(`Our win chance is ${wp5(a.if_won.win_prob)} if we win auto and ${wp5(a.if_lost.win_prob)} if we lose it.`);
     if (h && h.us != null) why.push(`These robots' alliances made ${n0(h.us)} (ours) and ${n0(h.them)} (theirs) auto FUEL on average in their last matches.`);
-    if (starts.length) why.push(`Where our robots started before: ${startText(starts)}`);
+    if (starts.length) why.push(`Where our robots started before: ${startText(starts, true)}`);
     return { k: "auto", label: "Auto", text, basis: { t: "simulation", tier: "model" }, why, card: true };
   }
 
@@ -123,6 +127,9 @@
   /** " (1+3 if we win auto)": the defender's shifts when auto goes the other way */
   const swap = (pl, df) => { const a = (pl.queue && pl.queue.auto) || {}, w = a.if_won || {}, d = w.defend_in, off = w.our_active; if (!(df.when_alt && df.when_alt.length)) return "";
     const won = d ? shifts(d) === shifts(df.when) : off ? shifts(off) !== shifts(df.when) : a.p_win_auto >= .5; return ` (${shifts(df.when_alt).replace(/^shifts? /, "")} if we ${won ? "lose" : "win"} auto)`; };
+  /** how much of its shot rate a defended robot keeps, as the assumption behind the gain says it: from this event's video when there is any, else the server's rule of thumb */
+  CS.say.keeps = (pl, kept) => { const q = (pl && pl.queue) || {}, e = q.defense_effect || (q.defenders && q.defenders.effect) || {}, seen = e.measured != null ? !!e.measured : e.retained != null, k = kept ? `about ${pct(kept)} of its shot rate` : "";
+    return seen ? `defense has not been shown to slow scorers at this event${k ? ` (a defended robot kept ${k})` : ""}` : `no defense has been measured at this event yet${k ? `, so this is a rule of thumb (a defended robot keeps ${k})` : ""}`; };
   function defendLine(pl, op, R) {
     const df = pl.queue && pl.queue.defend; if (!df || !df.target) return null;
     const st = strengthOf(df, pl.prediction && pl.prediction.score && pl.prediction.score[op] && pl.prediction.score[op].mean);
@@ -134,7 +141,7 @@
     if (df.goal_note || df.skip_note) why.push(df.goal_note || df.skip_note);
     if (df.when_alt && df.when_alt.length) why.push("Those are the shifts their hub is on, which auto decides.");
     if (df.where && df.where.share) why.push(`${pct(df.where.share)} of the FUEL we saw ${on} make came from ${df.where.zone_ours || "one spot"} (${covOf(R[df.target] && R[df.target].coverage).t}).`); else if (!df.where) why.push(`No trusted shot locations for ${on} yet, so there is no spot to name.`);
-    why.push(df.basis === "measured" ? "The gain is measured from defended matches at this event." : `The gain is an assumption: defense has not been shown to slow scorers at this event${d1 && d1.rate_retained ? ` (defended robots kept about ${pct(d1.rate_retained)} of their shot rate)` : ""}.`);
+    why.push(df.basis === "measured" ? "The gain is measured from defended matches at this event." : `The gain is an assumption: ${CS.say.keeps(pl, d1 && d1.rate_retained)}.`);
     if (sug && sug.why && sug.team === df.defender) why.push(`Why ${by}: ${sug.why.replace(new RegExp(`^${by} `), "it ")}.`);
     if (df.alt && df.alt.text) why.push(df.alt.text);
     return { k: "defend", label: "Defend", text, strength: st, target: df.target, field: df.where && df.where.field, basis: df.basis === "measured" ? { t: "measured", tier: "fact" } : { t: "assumption", tier: "guess" }, why, card: true };
@@ -152,13 +159,18 @@
     return { k: "theird", label: "Their defense", text: dd.text, basis: !hi ? { t: "no video yet", tier: "none" } : { t: lo === hi ? `video ${lo} each` : `video ${lo} to ${hi} each`, tier: lo < 3 ? "grey" : "fact" }, why, card: !!(dd.likely && dd.likely.length) };
   }
 
+  /** what the shown bonuses take ("100 and 360 FUEL"); guess = those no result of this event has settled yet: the odds rest on them, so the line itself says so */
+  const takes = (l, rp, name) => { const unit = k => k === "traversal" ? "tower points" : "FUEL", say = k => `${n0(rp.need[k].need)}`, one = new Set(l.map(unit)).size === 1;
+    return listed(l.map(k => `${name ? `${BONUS[k] || k} takes ` : ""}${say(k)}${one ? "" : ` ${unit(k)}`}`)) + (one ? ` ${unit(l[0])}` : ""); };
   function rpLine(pl, goal) {
     const rp = pl.queue && pl.queue.rp; if (!rp || !rp.us || !(rp.shown || []).length) return null;
-    const why = [];
+    const why = [], known = rp.shown.filter(k => rp.need && rp.need[k] && rp.need[k].need != null), guess = known.filter(k => rp.need[k].need_basis === "assumed"), sure = known.filter(k => !guess.includes(k));
+    if (sure.length) why.push(`${takes(sure, rp, true)}, by this event's results.`);
+    if (guess.length) why.push(`We assume that ${takes(guess, rp, true)}: no result here has settled it yet.`);
     if (rp.us.rp_mean != null) why.push(`Expected ranking points: us ${fx(rp.us.rp_mean)}, them ${fx(rp.them && rp.them.rp_mean)}.`);
     if (rp.us.fuel) why.push(`Our counted FUEL: about ${n0(rp.us.fuel.mean)} (${n0(rp.us.fuel.lo)} to ${n0(rp.us.fuel.hi)} in 8 of 10 simulations).`);
     if (rp.hidden_why) why.push(`TRAVERSAL is left out: ${rp.hidden_why}.`);
-    return { k: "rp", label: "RP", text: rp.shown.map(x => `${BONUS[x] || x}: us ${wp5(rp.us[x])}, them ${wp5(rp.them && rp.them[x])}.`).join(" "), basis: { t: "simulation", tier: "model" }, why, card: !goal };
+    return { k: "rp", label: "RP", text: rp.shown.map(x => `${BONUS[x] || x}: us ${wp5(rp.us[x])}, them ${wp5(rp.them && rp.them[x])}.`).join(" "), basis: guess.length ? { t: `assumes ${takes(guess, rp, sure.length > 0)}`, tier: "guess" } : { t: "simulation", tier: "model" }, why, card: !goal };
   }
   function foulLine(pl, us) {
     const fl = pl.queue && pl.queue.fouls, f = fl && (fl.flag || []).includes(us) && (fl.teams || []).find(x => x.team === us); if (!f) return null;
@@ -179,19 +191,24 @@
     return out.length ? cap(out.join("; ")) + "." : "";
   }
 
-  /** "left side (2 of 2)", "either side (2 seen)"; the server counts starts from this driver station when there are any, else from all of them */
-  const startOf = s => !s || !s.of ? "" : `${s.text.replace(/^our /, "")} (${/either/.test(s.text) ? `${s.of} seen` : `${s.n} of ${s.of}`}${/any/.test(s.at || "") ? ", other stations" : ""})`;
+  /** "left 2, centre 2, right 2 of 6": every start the video saw, counted like on the team page, from our driver station. more = also what it
+   *  did from the station it has in this match. Older files only know the half of the field, often of one station: said as just that */
+  const SPOT = ["left", "centre", "right"], spots = s => `${SPOT.filter(k => s[k]).map(k => `${k} ${s[k]}`).join(", ")} of ${s.of}`;
+  const startOf = (s, more) => !s || !s.of ? "" : s.centre != null ? spots(s) + (more && s.station && s.station.of && s.station.of < s.of ? ` (from station ${s.station.no}: ${spots(s.station)})` : "")
+    : `${s.text.replace(/^our /, "").replace(/ side$/, " half")} (${/either/.test(s.text) ? `${s.of} seen` : `${s.n} of ${s.of}`}${/any/.test(s.at || "") ? ", other stations" : /\d/.test(s.at || "") ? " from this station" : ""})`;
   CS.say.start = startOf;
-  const sameSide = st => { for (const s of ["left", "right", "centre"]) { const l = st.filter(x => new RegExp(`\\b${s}\\b`).test(x.text)); if (l.length > 1) return `${listed(l.map(x => tn(x.team)))} ${l.length > 2 ? "all" : "both"} start ${s === "centre" ? "in the middle" : s}: agree on spots.`; } return ""; };
-  const startText = st => `${st.map(s => `${tn(s.team)} ${s.text}`).join(", ")}. ${sameSide(st)}`.trim();
+  /** where it started in most of its tracked matches, or null; a half of the field can't tell (a robot in the middle is in one too) */
+  const mostly = s => (s && s.centre != null && SPOT.find(k => s[k] * 2 > s.of)) || null;
+  const sameSide = st => { for (const s of SPOT) { const l = st.filter(x => x.most === s); if (l.length > 1) return `${listed(l.map(x => tn(x.team)))} ${l.length > 2 ? "all" : "both"} mostly start ${s === "centre" ? "in the middle" : s}: agree on spots.`; } return ""; };
+  const startText = (st, more) => `${st.map(s => `${tn(s.team)} ${more ? s.long : s.text}`).join("; ")}. ${sameSide(st)}`.trim();
   /** where our robots start, from the plan (robots[].start) or the field file, which knows everything up to the match (so never in replay) */
   function startsOf(pl, mp, teams, asof) {
     const out = [], M = mp && !(asof && !(mp.as_of <= asof)) ? mp : null;
     for (const t of teams) {
       const s = pl && pl.robots && pl.robots[t] && pl.robots[t].start, r = M && (M.robots || []).find(x => x.team === t), rs = r && r.start;
       const seen = rs && !rs.stand_in && /side in (\d+) of (\d+)/.exec(rs.basis || ""), side = rs && { L: "left", R: "right", C: "centre" }[rs.side];
-      if (s && s.text) { if (s.of) out.push({ team: t, text: startOf(s), n: s.of, xy: seen ? rs.xy : null }); }
-      else if (seen && side) out.push({ team: t, text: `${side} side (${seen[1]} of ${seen[2]})`, n: +seen[2], xy: rs.xy });
+      if (s && s.text) { if (s.of) out.push({ team: t, text: startOf(s), long: startOf(s, true), most: mostly(s), n: s.of, xy: seen ? rs.xy : null }); }
+      else if (seen && side) { const text = `${side} half (${seen[1]} of ${seen[2]})`; out.push({ team: t, text, long: text, most: null, n: +seen[2], xy: rs.xy }); }
     }
     return out;
   }
@@ -273,8 +290,8 @@
       b.plan = pl; b.lines = []; b.lessons = [];
 
       // ---- start time: The Blue Alliance's running estimate when there is one, and how late that is
-      const say = b.result ? null : (pl && pl.start_est) || (live && er && er.pred) || null, est = say && m0.time && Math.abs(say - m0.time) < 4 * 3600 ? say : null, late = est ? Math.round((est - m0.time) / 60) : 0;      // (hours off = an old estimate)
-      b.start = { time: m0.time || null, est: est || m0.time || null, late: Math.abs(late) >= 3 ? late : 0, text: m0.time ? clock(est || m0.time, ref) : "time not set" };
+      const at = startAt(m0.time, ...(b.result ? [] : [pl && pl.start_est, live && er && er.pred])), late = at.late;
+      b.start = { ...at, late: Math.abs(late) >= 3 ? late : 0, text: m0.time ? clock(at.est, ref) : "time not set" };
       b.start.note = b.start.late ? `running ${Math.abs(late)} min ${late > 0 ? "late" : "early"}` : "";
       b.as_of = (!b.result && pl && pl.as_of) || (d && d.event ? { ts: d.event.now, quals_played: d.event.quals_played } : null);
 
@@ -337,10 +354,13 @@
 
   /** a finished message for the drive team or an alliance partner: short lines, the honesty words kept. Partners read it too, so it
    *  leaves out what our scouts wrote about our own side, and the do-not-pick marks. */
+  /** what to say beside the start time, at the moment it is read (a page stays open): how late it runs, and once it has passed that no result came */
+  const startNote = b => { const p = b.result ? "" : passed(b.start.est, b.asof); return p === "due" ? "was due then, no result yet" : p === "now" ? "" : b.start.note; };
+  const lateText = b => { const n = startNote(b); return n + (n && b.start.late ? ` (scheduled ${clock(b.start.time, b.asof)})` : ""); };
   CS.matchBriefText = b => {
     if (b.missing) return `${b.short}: ${b.missing}`;
     const L = [], who = s => b.robots.filter(r => r.side === s).map(r => `${r.number}${r.rating != null ? ` (${n0(r.rating)})` : ""}`).join(", ");
-    const at = b.start.time ? `, ${b.start.text}${b.start.note ? ` (${b.start.note})` : ""}` : "";
+    const sn = startNote(b), at = b.start.time ? `, ${b.start.text}${sn ? ` (${sn})` : ""}` : "";
     L.push(b.ours ? `${b.short}${at}. We are ${b.alliance.toUpperCase()}${b.station ? `, station ${b.station}` : ""}.` : `${b.short}${at}`);
     if (b.result) L.push(`${headline(b)}.`, ...(b.lessons || []));
     if (b.ours) L.push(`Against ${who("them")}. With ${b.robots.filter(r => r.side === "us" && !r.us).map(r => `${r.number}${r.rating != null ? ` (${n0(r.rating)})` : ""}`).join(", ")}. (our rating)`);
@@ -350,7 +370,7 @@
       if (b.goal) L.push(`GOAL: ${goalText(b.goal)}. ${goalWhy(b.goal)}`);
       for (const x of b.lines) {
         if ((x.k === "rp" && b.goal) || (x.k === "theird" && !x.card)) continue;      // said by the goal line; nobody expected to defend
-        const honest = /^(assumption|no video|whole alliance)/.test(x.basis.t) || x.basis.tier === "grey" ? ` [${x.basis.t}]` : "";
+        const honest = /^(assum|no video|whole alliance)/.test(x.basis.t) || x.basis.tier === "grey" ? ` [${x.basis.t}]` : "";
         L.push(`${x.label.toUpperCase()}: ${x.text}${honest}`);
       }
       if ((b.starts || []).length) L.push(`STARTS: ${startText(b.starts)}`);
@@ -462,7 +482,7 @@
     const ref = b.asof, big = size !== "card", tab = b.ours ? [["them", `Against us, ${other(b.alliance).toUpperCase()}`, other(b.alliance)], ["us", `With us, ${b.alliance.toUpperCase()}`, b.alliance]] : [["red", "RED", "red"], ["blue", "BLUE", "blue"]];
     const row = r => {
       const bits = dnpHtml(r) + r.tags.slice(0, big ? 3 : 2).map(t => `<span class="br-tag ${t.c}"${t.tip && size !== "print" ? tipA(t.tip) : ""}>${H(t.t)}</span>`).join("")
-        + (!big && r.start ? `<span>Starts ${H(r.start)}. </span>` : "")
+        + (!big && r.start ? `<span>Started ${H(r.start)}. </span>` : "")
         + (big && r.side === "them" && offText(r.hub_off) && !/^defends/.test(r.hub_off.text) ? `<span>Hub off: ${H(offText(r.hub_off))}. </span>` : "")
         + (r.dnp && r.reason && size !== "print" && !(r.note && r.note.text.includes(r.reason)) ? `<span>${H(clip(r.reason, 80))}. </span>` : "") + (r.note ? noteHtml(r.note, ref, size === "full" ? 150 : 90) : "");
       const cov = size === "print" ? H(covOf(r.coverage).t.replace("video ", "")) : covPill(r.coverage, { short: true });
@@ -482,7 +502,7 @@
     return `<div class="br-fw"><svg class="br-f" viewBox="-6 -14 ${W + 12} ${L + 28}" role="img" aria-label="The field from our driver station"><rect class="bg" width="${W}" height="${L}" rx="4"/><rect class="z ${op}" width="${W}" height="${(.244 * L).toFixed(1)}"/><rect class="z ${al}" y="${Y(.244)}" width="${W}" height="${(.244 * L).toFixed(1)}"/><line class="mid" x2="${W}" y1="${L / 2}" y2="${L / 2}"/>
       <text x="${W / 2}" y="-5">Their wall</text><text x="${W / 2}" y="${L + 10}">Our wall</text>${df ? `<circle class="rg" cx="${X(df.field[0])}" cy="${Y(df.field[1])}" r="12"/><circle class="${op}" cx="${X(df.field[0])}" cy="${Y(df.field[1])}" r="9"/><text class="on" x="${X(df.field[0])}" y="${+Y(df.field[1]) + 2.5}">${tn(df.target)}</text>` : ""}
       ${st.map(s => `<circle class="${al}" cx="${X(s.u)}" cy="${Y(s.v)}" r="9"/><text class="on" x="${X(s.u)}" y="${+Y(s.v) + 2.5}">${H(s.t)}</text>`).join("")}</svg>
-      <div>${df ? `<p><b>${tn(df.target)}</b> shoots most from the ringed spot.</p>` : ""}${(b.starts || []).length ? `<p>Our usual starts: ${b.starts.map(s => `<b>${tn(s.team)}</b> ${H(s.text)}`).join(", ")}. ${H(sameSide(b.starts))}</p>` : ""}<p>Seen from our driver station.</p></div></div>`;
+      <div>${df ? `<p><b>${tn(df.target)}</b> shoots most from the ringed spot.</p>` : ""}${(b.starts || []).length ? `<p>Where ours started before: ${b.starts.map(s => `<b>${tn(s.team)}</b> ${H(s.text)}`).join("; ")}. ${H(sameSide(b.starts))}</p>` : ""}<p>Seen from our driver station.</p></div></div>`;
   }
 
   /** the six numbers first: who is with us and against us. Where the table is beside the plan (wide), it isn't needed */
@@ -490,7 +510,7 @@
   function headHtml(b, size) {
     const t = b.start, link = size === "card", m = `<${link ? `a href="#/${b.ev}/match/${H(b.key)}"` : "span"} class="br-m">${H(b.short)}</${link ? "a" : "span"}>`;
     return `<header class="br-h${b.ours ? "" : " plain"}">${m}${b.ours ? `<span>${b.result ? "We were" : "We are"} ${b.alliance.toUpperCase()}${b.station ? `, station ${b.station}` : ""}</span>` : ""}
-      <span class="br-t">${H(t.text)}${b.result || size === "print" ? "" : ` <small class="br-cd" data-t="${t.est || ""}"></small>`}</span>${t.note ? `<small class="br-late">${H(t.note)} (scheduled ${H(clock(t.time, b.asof))})</small>` : ""}</header>${size === "print" || b.result ? "" : sixHtml(b)}`;
+      <span class="br-t">${H(t.text)}${b.result || size === "print" ? "" : ` <small class="br-cd" data-t="${t.est || ""}"></small>`}</span>${b.result || !t.est ? "" : `<small class="br-late"${lateText(b) ? "" : " hidden"}>${H(lateText(b))}</small>`}</header>${size === "print" || b.result ? "" : sixHtml(b)}`;
   }
   function oddsHtml(b) {
     if (!b.odds) return b.ours && !b.result ? `<div class="br-sc">No win chance yet for this match.</div>` : "";
@@ -522,17 +542,22 @@
   const why = async (b, box) => {          // the defending advice describes the whole event, so it is fetched on demand and never in replay
     const x = b.lines.find(y => y.k === "defend"), ul = box.querySelector(".br-why"); if (!x || b.asof || ul.dataset.more) return;
     ul.dataset.more = "1"; const s = await file(`${b.ev}/spec/${x.target}.json`);
-    CS.say.meetIt(s).forEach(t => { const li = document.createElement("li"); li.textContent = t; ul.insertBefore(li, ul.lastElementChild); });
+    CS.say.meetIt(s, "them").forEach(t => { const li = document.createElement("li"); li.textContent = t; ul.insertBefore(li, ul.lastElementChild); });
   };
-  // the spec sheet's sentences that say where or when to meet it
-  CS.say.meetIt = s => ((s && s.defense && s.defense.advice) || []).filter(t => /^(Returns to|Starts most)/.test(t)).slice(0, 2).map(adviceText);
+  // the spec sheet's sentences that say where or when to meet it; seat: whose left and right (adviceText)
+  CS.say.meetIt = (s, seat) => ((s && s.defense && s.defense.advice) || []).filter(t => /^(Returns to|Starts most)/.test(t)).slice(0, 2).map(t => adviceText(t, seat));
 
   CS.matchBriefEl = (b, o = {}) => {
     css();
     const size = o.size || "card", el = document.createElement("section");
     el.className = `br br-${size} ${b.ours ? b.alliance : ""}`; el.setAttribute("aria-label", `Brief for ${b.label || b.short}`);
-    const tick = () => el.querySelectorAll(".br-cd").forEach(c => { const t = +c.dataset.t; if (!t) return;
-      const s = Math.round((t - (b.asof || Date.now() / 1000)) / 60); c.textContent = s > 2880 || s < -720 ? "" : s >= 90 ? `in ${Math.floor(s / 60)} h ${s % 60} min` : s === 0 ? "now" : s > 0 ? `in ${s} min` : `${-s} min past`; });
+    const tick = () => {
+      if (b.missing) return;
+      const p = b.result ? "" : passed(b.start.est, b.asof), note = lateText(b);
+      el.querySelectorAll(".br-cd").forEach(c => { const t = +c.dataset.t; if (!t) return;
+        const s = Math.round((t - (b.asof || Date.now() / 1000)) / 60); c.textContent = p === "now" || s === 0 ? "about now" : p || s > 2880 ? "" : s >= 90 ? `in ${Math.floor(s / 60)} h ${s % 60} min` : `in ${s} min`; });
+      el.querySelectorAll(".br-late").forEach(c => { c.hidden = !note; c.textContent = note; });
+    };
     const paint = () => { el.innerHTML = matchHtml(b, size); tick();
       el.querySelectorAll("details[data-id]").forEach(x => { x.ontoggle = () => { if (x.open) OPEN.add(x.dataset.id); else OPEN.delete(x.dataset.id); if (x.open && x.dataset.k === "defend") why(b, x); }; }); };
     paint(); alive(b, paint);
@@ -558,7 +583,7 @@
 
   CS.teamBrief = async (ev, team, o = {}) => {
     const asof = +o.asof || null;
-    const [d, sd, sc, tj, sp] = await Promise.all([file(asof ? `${ev}/dash/${asof}.json` : `${ev}/dashboard.json`), asof ? file(`${ev}/scout/${asof}.json`) : scoutData(ev), file(`${ev}/schedule.json`), asof ? null : getTeam(ev, team).catch(() => null), asof ? null : file(`${ev}/spec/${team}.json`)]);
+    const [d, sd, sc, tj, sp, ej] = await Promise.all([file(asof ? `${ev}/dash/${asof}.json` : `${ev}/dashboard.json`), asof ? file(`${ev}/scout/${asof}.json`) : scoutData(ev), file(`${ev}/schedule.json`), asof ? null : getTeam(ev, team).catch(() => null), asof ? null : file(`${ev}/spec/${team}.json`), asof ? null : file(`${ev}/event.json`)]);
     const teams = (sd && sd.teams) || [], s = teams.find(x => x.team === team) || {}, rs = (d && d.ratings) || [], r = rs.find(x => x.team === team) || {}, v = s.video || {}, rt = s.rating || {}, bl = r.blend || {};
     const us = (d && d.team) || (sc && sc.team) || null, ref = asof || Date.now() / 1000;
     if (!r.team && !s.team && !(tj && tj.key)) return { v: 1, ev, team, number: tn(team), asof, missing: "No data for this team at this event yet." };
@@ -574,7 +599,7 @@
     const st = standings(teams, s); b.strong = st.strong; b.weak = st.weak;
 
     // ---- facts: defends, stops, climbs only when it matters here, trend only when it isn't flat
-    b.watch = CS.say.meetIt(sp);
+    b.watch = CS.say.meetIt(sp, b.us ? "us" : "");
     const n = (s.coverage && s.coverage.n) || 0;
     b.defends = n && v.def_matches != null ? (v.def_matches ? `Played defense in ${v.def_matches} of ${n} tracked matches${v.def_secs ? `, ${n0(v.def_secs)} s in all` : ""}` : `Never seen defending in ${plural(n, "tracked match", "tracked matches")}`) : "";
     const sp1 = robotStops(s); b.stops = sp1 ? sp1.text : "";
@@ -587,8 +612,10 @@
     // ---- next and last match (replay: only quals are known ahead, results only well after the match)
     const ms = ((sc && sc.matches) || []).filter(m => [...(m.red || []), ...(m.blue || [])].includes(team)).sort((x, y) => x.time - y.time), done = m => m.played && m.result && !(asof && m.time + 600 > asof);
     const side = m => (m.red || []).includes(team) ? "red" : "blue", rel = m => b.us || !us ? "" : [...m[side(m)]].includes(us) ? "with us" : (m[other(side(m))] || []).includes(us) ? "against us" : "";
-    const one = m => m && { key: m.key, short: m.short, time: m.time, when: clock(m.time, ref), alliance: side(m), rel: rel(m), result: done(m) ? { ours: m.result[side(m)], theirs: m.result[other(side(m))], won: m.result.winner === side(m), tie: m.result.winner === "tie" || (!m.result.winner && m.result.red === m.result.blue) } : null };
+    const say = m => done(m) ? m.time : startAt(m.time, (plansOf(d).find(p => p.key === m.key) || {}).start_est, (((ej && ej.matches) || []).find(e => e.key === m.key) || {}).pred).est;       // when it really starts: the Dashboard's and the Schedule's time
+    const one = m => m && { key: m.key, short: m.short, time: m.time, when: clock(say(m), ref), alliance: side(m), rel: rel(m), result: done(m) ? { ours: m.result[side(m)], theirs: m.result[other(side(m))], won: m.result.winner === side(m), tie: m.result.winner === "tie" || (!m.result.winner && m.result.red === m.result.blue) } : null };
     b.next = one(ms.find(m => !done(m) && !(asof && m.comp_level !== "qm" && m.time - 1500 > asof))) || null; b.last = one(ms.filter(done).pop()) || null;
+    const np = b.us && !b.next && d && d.next_playoff; if (np) b.open = `${np.label || `Playoff ${np.set}`}${np.time ? `, ${clock(np.time, ref)}` : ""}, opponent not set yet`;
     const x = o.match && ms.find(m => m.key === o.match); b.match = x ? one(x) : null;
     if (us && !b.us) b.meets = ms.filter(m => rel(m) && !done(m) && !(asof && m.comp_level !== "qm")).map(m => ({ key: m.key, short: m.short, rel: rel(m) }));
     b.as_of = d && d.event ? { ts: d.event.now, quals_played: d.event.quals_played } : null;
@@ -605,7 +632,7 @@
       `Our rating ${n0(b.rating)}${b.sd != null ? ` ± ${n0(b.sd)}` : ""}${b.place ? ` (${b.place > 1 ? ord(b.place) + " " : ""}best here)` : ""}, ${c.t}${b.does ? `. ${b.does}` : ""}`];
     teamFacts(b).forEach(([k, t]) => L.push(`${k}: ${t}`));
     if (b.note) L.push(`Note: ${clip(b.note.text, 160)} (${b.note.by})`);
-    if (b.last) L.push(`Last: ${resText(b.last)}`); if (b.next) L.push(`Next: ${nextText(b.next)}`);
+    if (b.last) L.push(`Last: ${resText(b.last)}`); if (b.next || b.open) L.push(`Next: ${b.next ? nextText(b.next) : b.open}`);
     const a = asOfText(b); if (a) L.push(a + ".");
     return L.join("\n");
   };
@@ -618,7 +645,7 @@
       if (b.note || size === "full") rows.push(`<dt>Newest note</dt><dd>${b.note ? noteHtml(b.note, b.asof, 240) : `<span class="muted">No notes yet</span>`}</dd>`);
       if (b.dnp && b.reason && !(b.note && b.note.text.includes(b.reason))) rows.push(`<dt>Do not pick</dt><dd>${H(b.reason)}</dd>`);
       if (b.last) rows.push(`<dt>Last match</dt><dd>${mk(b.last)}${H(resText(b.last).slice(b.last.short.length))}</dd>`);
-      rows.push(`<dt>Next match</dt><dd>${b.next ? `${mk(b.next)}${H(nextText(b.next).slice(b.next.short.length))}` : `<span class="muted">None on the schedule</span>`}</dd>`);
+      rows.push(`<dt>Next match</dt><dd>${b.next ? `${mk(b.next)}${H(nextText(b.next).slice(b.next.short.length))}` : b.open ? H(b.open) : `<span class="muted">None on the schedule</span>`}</dd>`);
       if ((b.meets || []).length && size === "full") rows.push(`<dt>Meets us</dt><dd>${b.meets.map(m => `${mk(m)} ${m.rel}`).join(", ")}</dd>`);
       el.innerHTML = `<div class="br-in"><header class="br-h plain"><a class="br-m" href="#/${b.ev}/t/${H(b.team)}">${H(b.number)}</a><span>${H(b.nickname)}</span>${starHtml(b)}${dnpHtml(b)}<span class="br-t">${H(standText(b))}${x && x.rel ? `<br><small>${H(cap(x.rel))} in ${H(x.short)}</small>` : ""}</span></header>
         <div class="br-b"><div class="br-odds"><div class="br-big">${n0(b.rating)}<small>${H(term("rating", "Our rating"))}</small></div><div class="br-sc">${b.sd != null ? `± ${n0(b.sd)} points a match` : "points a match"}${b.place ? `, ${b.place > 1 ? ord(b.place) + " " : ""}best here` : ""}<br>${covPill(b.coverage, {})}${b.epa != null ? ` EPA ${n0(b.epa)}` : ""}</div></div>
@@ -635,8 +662,8 @@
     const rs = d.ratings || [], me = rs.find(r => r.team === us) || {}, ours = d.schedule || [], ps = plansOf(d);
     const over = d.phase ? d.phase !== "quals" : !!(d.event && d.event.quals_total && d.event.quals_played >= d.event.quals_total), pj = (d.our_team && d.our_team.projection) || me.projection;
     const has = (s, t) => !!(s && s.has && s.has(t)), R = Object.fromEntries(rs.map(r => [r.team, r])), { list, ordered, group } = CS.bestPicks(d, P, ev), gone = (CS.gone && CS.gone(ev)) || (P && P.taken);
-    const vid = rs.map(r => (r.coverage && r.coverage.n) || 0);
-    return { v: 1, ev, asof, us, name: (d.event && d.event.name) || ev, rank: me.rank ?? null, of: rs.length || null, record: me.record || "", rp: me.rp ?? null, rating: me.blend || null, projection: !over && pj && pj.rank_mean != null ? pj : null, over, phase: d.phase || null, open: d.next_playoff || null, ref,
+    const vid = rs.map(r => (r.coverage && r.coverage.n) || 0), quals = ours.filter(s => s.comp_level === "qm" && s.played && s.result).length, ranked = String(me.record || "").split("-").reduce((a, x) => a + (+x || 0), 0);
+    return { v: 1, ev, asof, us, name: (d.event && d.event.name) || ev, rank: me.rank ?? null, of: rs.length || null, record: me.record || "", unranked: me.record ? Math.max(0, quals - ranked) : 0, rp: me.rp ?? null, rating: me.blend || null, projection: !over && pj && pj.rank_mean != null ? pj : null, over, phase: d.phase || null, open: d.next_playoff || null, ref,
       as_of: { ts: d.event && d.event.now, quals_played: d.event && d.event.quals_played, quals_total: d.event && d.event.quals_total },
       next: ours.filter(s => !s.played).map(s => { const p = ps.find(x => x.key === s.key), a = p && p.alliance || s.alliance, all = (p && p.teams) || null; return { key: s.key, short: s.short, when: clock((p && p.start_est) || s.time, ref), alliance: a, with: (all ? all[a] : [us, ...(s.partners || [])]).filter(t => t !== us), against: all ? all[other(a)] : s.opponents || [], win: wp5((p && p.prediction && p.prediction.win_prob) ?? s.win_prob), goal: p && p.queue && p.queue.mode === "goal" && p.queue.lever ? p.queue.lever.bonus : null }; }),
       results: ours.filter(s => s.played && s.result).map(s => ({ key: s.key, short: s.short, alliance: s.alliance, ours: s.result[s.alliance], theirs: s.result[other(s.alliance)], won: s.result.won, tie: s.result.tie, rp: s.comp_level === "qm" ? s.result.rp : null })),
@@ -645,7 +672,7 @@
       notes: ((N && N.list) || []).filter(x => x && x.text && !(asof && x.created_at > asof)).sort((x, y) => y.created_at - x.created_at).slice(0, 5).map(x => ({ team: x.team ? tn(x.team) : null, match: x.match ? shortKey(x.match) : null, text: x.text, by: (x.author && x.author.display_name) || "a scout", at: x.created_at })),
       video: vid.length ? { lo: Math.min(...vid), hi: Math.max(...vid), none: vid.filter(x => !x).length } : null };
   }
-  const evStand = b => `${b.rank != null ? `${ord(b.rank)}${b.of ? ` of ${b.of}` : ""}` : "No rank yet"}${b.record ? `, ${b.record}` : ""}${b.rp != null ? `, ${plural(Math.round(b.rp), "ranking point")}` : ""}`;
+  const evStand = b => `${b.rank != null ? `${ord(b.rank)}${b.of ? ` of ${b.of}` : ""}` : "No rank yet"}${b.record ? `, ${b.record}${b.unranked ? ` (${b.unranked} more not in the ranking)` : ""}` : ""}${b.rp != null ? `, ${plural(Math.round(b.rp), "ranking point")}` : ""}`;
   const evProj = b => b.projection ? `Likely to finish ${ord(Math.round(b.projection.rank_p10))} to ${ord(Math.round(b.projection.rank_p90))}; top 8 in ${wp5(b.projection.p_top8)} of simulations.` : "";
   const evVideo = b => !b.video ? "" : `Tracked video per team: ${b.video.lo === b.video.hi ? b.video.lo : `${b.video.lo} to ${b.video.hi}`} matches${b.video.none ? `; ${plural(b.video.none, "team")} with none` : ""}.`;
   const goalShort = g => g ? BONUS[g] || g : "";

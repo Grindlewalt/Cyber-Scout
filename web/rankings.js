@@ -143,7 +143,10 @@
       : p ? `We'll likely finish <b>${n0(p.rank_mean)}${ordi(Math.round(p.rank_mean))}</b> (${p.rank_p10} to ${p.rank_p90}). Top 8: <b>${CS.say.wp5(p.p_top8)}</b>.` : "";
     return `<section class="rkx-us" aria-label="Us"><span class="n">${r.rank}<sup>${ordi(r.rank)}</sup></span><span><b>${done ? "Our final rank" : "Our rank now"}</b> <span class="muted">${now}</span></span><small>${next}${r.gap != null && Math.abs(r.gap) >= 4 ? ` By our rating we'd be ${r.place}${ordi(r.place)}.` : ""}</small></section>`;
   }
+  /** before the first result nobody has a rank; "" once somebody does */
+  const noRank = d => (d.teams || []).some(r => r.rank != null) ? "" : d.quals_played ? "No ranking yet: it comes with The Blue Alliance's next update." : "No ranking yet: no qualification match has been played.";
   function table(d) {
+    if (!(d.teams || []).length) return "";
     const cols = colsOf(d), rows = sorted(d), N = rows.length, key = S.sort.k, byRank = key === "rank" && S.sort.dir > 0, maxDp = Math.max(1, ...rows.map(r => r.district?.p90 || 0));
     const th = c => `<th data-k="${c[0]}" class="${c[3]}${c[0] === key ? " sorted" : ""}" tabindex="0" aria-sort="${c[0] === key ? (S.sort.dir > 0 ? "ascending" : "descending") : "none"}">${c[1]}${c[0] === key ? (S.sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`;
     const range = (lo, mid, hi, X, text, tip) => `<span class="rkx-p" title="${tip}"><i style="left:${X(lo).toFixed(1)}%;width:${Math.max(5, X(hi) - X(lo)).toFixed(1)}%"></i><b style="left:${X(mid).toFixed(1)}%"></b></span><span>${text}</span>`;
@@ -155,8 +158,8 @@
       dp: r => { const q = r.district; return q && q.projected != null ? range(q.p10, q.projected, q.p90, v => v / maxDp * 100, `${n0(q.projected)} <span class="muted small">${n0(q.p10)}–${n0(q.p90)}</span>`, `projected ${n0(q.projected)}; 8 of 10 times between ${n0(q.p10)} and ${n0(q.p90)}`) : "–"; } };
     return `<table class="rkx-t"><thead><tr>${cols.map(th).join("")}</tr></thead><tbody>${rows.map((r, i) => `<tr class="${r.team === d.team ? "usrow" : ""}${byRank && i === 7 && N > 8 ? " cut" : ""}">${cols.map(c => `<td class="${c[3]}">${cell[c[0]](r)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   }
-  const rkText = d => { const r = (d.teams || []).find(x => x.team === d.team), p = r && r.projection; return [`Rankings after ${d.quals_played} of ${d.quals_total} quals`, r ? `${r.number}: rank ${r.rank}${r.record ? `, ${r.record}` : ""}${!over(d) && p ? `, likely finish ${n0(p.rank_mean)} (${p.rank_p10} to ${p.rank_p90}), top 8 ${CS.say.wp5(p.p_top8)}` : ""}` : "", "",
-    ...sorted({ teams: d.teams }).slice(0, 12).map((x, i) => `${S.sort.k === "rank" ? x.rank : i + 1}. ${x.number} ${x.nickname || ""}${S.sort.k === "rank" ? "" : ` (rank ${x.rank})`}${x.record ? `, ${x.record}` : ""}`)].filter((x, i) => x || i === 2).join("\n"); };
+  const rkText = d => { const r = (d.teams || []).find(x => x.team === d.team), p = r && r.projection; return [`Rankings after ${d.quals_played} of ${d.quals_total} quals`, noRank(d), r && !noRank(d) ? `${r.number}: rank ${r.rank}${r.record ? `, ${r.record}` : ""}${!over(d) && p ? `, likely finish ${n0(p.rank_mean)} (${p.rank_p10} to ${p.rank_p90}), top 8 ${CS.say.wp5(p.p_top8)}` : ""}` : "", "",
+    ...sorted({ teams: d.teams }).slice(0, noRank(d) ? 0 : 12).map((x, i) => `${S.sort.k === "rank" ? x.rank : i + 1}. ${x.number} ${x.nickname || ""}${S.sort.k === "rank" ? "" : ` (rank ${x.rank})`}${x.record ? `, ${x.record}` : ""}`)].filter((x, i) => x || i === 3).join("\n").trim(); };
   const rkCsv = d => [["Rank", "Team", "Name", "W-L-T", "RP", "RP a match", "Our rating", "±", "Likely finish", "Finish low", "Finish high", "Top 8 chance", "District points", "Projected points", "DCMP chance"],
     ...sorted(d).map(r => { const p = r.projection || {}, q = r.district || {}, f = (v, n = 0) => v == null ? "" : Number(v).toFixed(n); return [r.rank, r.number, r.nickname || "", r.record || "", f(r.rp), f(r.rs, 2), f(r.blend), f(r.sd), f(p.rank_mean, 1), p.rank_p10 ?? "", p.rank_p90 ?? "", f(p.p_top8, 3), f(q.current), f(q.projected), f(q.p_dcmp, 3)]; })];
 
@@ -176,7 +179,7 @@
     const old = sd && sd.quals_played > d.quals_played;       // the two files are made one after the other
     const sub = `${H(name)} · ${over(d) ? `final, all ${d.quals_total} quals played` : `${d.quals_played} of ${d.quals_total} quals played`}${d.district ? " · district " + H(d.district) : ""}`;
     $app.innerHTML = `<div class="dash rk"><div class="dtop"><div><h1>Rankings</h1><div class="sub">${sub}</div></div></div>
-      <div class="rkx">${dataBanner()}${old ? `<p class="rk-old" role="status">Older than the other pages: ranks and records here are from after ${d.quals_played} quals, the other pages have ${sd.quals_played}.</p>` : ""}${usCard(d)}${goalPanel(d)}<nav class="qchips" aria-label="Sort the ranking" id="rkask"></nav><section class="card" id="rktab"><h2 class="vh">Ranking</h2></section>
+      <div class="rkx">${dataBanner()}${old ? `<p class="rk-old" role="status">Older than the other pages: ranks and records here are from after ${d.quals_played} quals, the other pages have ${sd.quals_played}.</p>` : ""}${usCard(d)}${goalPanel(d)}<nav class="qchips" aria-label="Sort the ranking" id="rkask"></nav><section class="card" id="rktab"><h2 class="vh">Ranking</h2>${noRank(d) ? `<p class="muted" style="margin:0">${H(noRank(d))}</p>` : ""}</section>
       <div class="actrow"><button type="button" data-a="copy">${CS.icon("copy")}Copy</button><button type="button" data-a="share">${CS.icon("share")}Share</button><button type="button" data-a="print">${CS.icon("print")}Print</button><button type="button" data-a="csv">Spreadsheet</button>
         <span class="small muted">${CS.help(`<span class="hl">The <b>thick line</b> is under rank 8: the top 8 lead the alliances. If one of them picks another, the next in line moves up.</span><span class="hl"><b>RP a match</b> (ranking points a match) decides the official ranking.</span>${over(d) ? "" : `<span class="hl"><b>Will finish</b>: we play the remaining quals thousands of times on the computer. The line is the average; the green band holds 8 of 10 results.</span>`}<span class="hl"><b>vs. rating</b>: places a robot is better (+) or worse than its rank by our rating. Rank also depends on who it played with.</span>${d.district ? `<span class="hl"><b>District points</b> count a team's first two district events plus the rookie bonus; the event being played counts once it's finished.</span>` : ""}`, "How to read the rankings")} How to read this</span></div></div></div>`;
     const card = $app.querySelector("#rktab"), ask = $app.querySelector("#rkask"), cols = colsOf(d).map(c => c[0]);
@@ -192,7 +195,7 @@
     $app.querySelectorAll("[data-a]").forEach(b => b.onclick = () => ({ copy: () => CS.copy(rkText(d), b), share: () => CS.share({ title: `Rankings, ${name}`, text: rkText(d), hash: `#/${ev}/rankings` }, b), csv: () => CS.csv(`${ev}-rankings`, rkCsv(d)),
       print: () => { const x = document.createElement("div"); x.className = "rkx"; x.innerHTML = usCard(d) + table(d); CS.print(x, `Rankings, ${name}, ${d.quals_played} of ${d.quals_total} quals`); } })[b.dataset.a]());
     const gf = $app.querySelector(".goalf"); if (gf) gf.ontoggle = () => lsSet("cs:goalopen", gf.open);
-    draw();
+    draw(); if (!(d.teams || []).length) $app.querySelectorAll("#rkask, .rkx > .actrow").forEach(x => x.remove());       // nothing to sort, copy or print
     const iv = setInterval(async () => { try { const n = await api(`${ev}/rankings.json`); if (here() && n.generated !== d.generated && !document.querySelector("dialog[open]")) route(false); } catch (e) { } }, 90000);
     cleanup.push(() => clearInterval(iv));
   });

@@ -2,7 +2,7 @@
 server, whose turn it is in alliance selection, when a compared value counts as better, the spreadsheet and install lines, the note
 tags and the match a new note starts at; and the outbox (sync.js, picks.js and sw.js together) through random days on one shared phone.
 Needs node (skipped without it)."""
-import json, shutil, subprocess
+import json, random, shutil, subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -238,6 +238,18 @@ def test_what_is_typed_while_a_note_is_sent_is_the_next_note():
     """, "notes.js")
 
 
+def test_a_waiting_note_has_edit_and_delete():
+    js(NOTE_PAGE + """
+    const note = (key, text, at, then) => ({ key, method: 'POST', path: `events/${EV}/notes`, body: { text }, at, then });
+    let Q = [note('k1', 'spins', 3e12), note(null, 'on an older Client', 2e12), note('k3', 'going again', 1e12, { text: null })];
+    CS.user = { id: 3, display_name: 'Mia', role: 'scout' }; CS.sync = { pending: f => Q.filter(x => !f || f(x)) };
+    const el = await open({ all: true }), li = [...el.nodes['.nt-body'].innerHTML.matchAll(/<li.*?<\\/li>/gs)].map(m => m[0]);
+    eq(li.map(x => [/spins|an older|going again/.exec(x)[0], /data-id="([^"]*)"/.exec(x)?.[1], [...x.matchAll(/data-act="(\\w+)"/g)].map(m => m[1]), /(\\w+ )?waiting to send</.exec(x)[1]]),
+      [['going again', 'qk3', [], 'delete '], ['an older', undefined, [], undefined], ['spins', 'qk1', ['edit', 'delete'], undefined]]);
+    eq(CS.notesNow(EV).list.map(n => n.text), ['on an older Client', 'spins'], 'a deleted one counts nowhere else');
+    """, "notes.js")
+
+
 def test_a_quick_tag_asks_which_robot():
     js(NOTE_PAGE + """
     const el = await open({ all: true }), ask = () => el.nodes['#ntAsk'].textContent;
@@ -268,6 +280,61 @@ def test_one_pick_order_and_who_is_gone():
     """, "picks.js")
 
 
+# ---------------------------------------------------------------- "Wrong team?" (notes.js), against the server's own merge
+def test_corrections_merge_like_on_the_server():
+    from server.routers.scouting import merge_fixes
+    rnd = random.Random(11); some = lambda: {al: {str(i): f"frc{rnd.randint(1, 4)}" for i in rnd.sample(range(4), rnd.randint(0, 3))} for al in ("red", "blue") if rnd.random() < .8}
+    cases = [(some(), some(), some()) for _ in range(400)]
+    want = [[{**{"red": {}, "blue": {}}, **merge_fixes(*c)}[al] for al in ("red", "blue")] for c in cases]
+    js(f"const cases = {json.dumps(cases)}, want = {json.dumps(want)}; const flat = o => Object.entries(o).sort().join(';');"
+       "cases.forEach((c, i) => { const m = CS.idFix.merge(...c); eq([flat(m.red), flat(m.blue)], want[i].map(flat), JSON.stringify(c)); });", "notes.js")
+
+
+# the form on a page that is only its text; the server is one match's corrections with a scout's or a strategist's rules
+FORM = """
+    const T = 'frc', tracks = [0, 1, 2, 3, 4, 5].map(i => ({ idx: i, alliance: i < 3 ? 'red' : 'blue', team: T + (i + 1), label: String(i + 1), color: 'x' })), teams = { red: ['frc1', 'frc2', 'frc3'], blue: ['frc4', 'frc5', 'frc6'] }, M = EV + '_qm1';
+    const V = { cur: {}, pend: [], sent: [], queue: [], off: false }, clean = e => Object.fromEntries(Object.entries(e).filter(([, v]) => Object.keys(v).length)); let strat = false;
+    CS.can = r => strat || r === 'scout'; CS.help = () => ''; CS.icon = () => ''; CS.ask = async () => true;
+    CS.sync = { pending: f => V.queue.filter(f), queuedMsg: () => 'waits' };
+    const put = b => { V.sent.push(b); if (strat) { V.cur = clean(CS.idFix.merge(b.base, b, V.cur)); return { entry: V.cur, status: 'applied' }; }
+      const want = V.pend.reduce((a, p) => CS.idFix.merge(p.base, p.data, a), V.cur); V.pend = [{ id: V.sent.length, match: M, by: { id: 1 }, at: 1, base: V.cur, data: clean(CS.idFix.merge(b.base, b, want)) }]; return { status: 'pending' }; };
+    CS.app = async (m, p, b) => { b = b && JSON.parse(JSON.stringify(b)); if (m === 'GET') return JSON.parse(JSON.stringify({ overrides: Object.keys(V.cur).length ? { [M]: V.cur } : {}, pending: V.pend, mode: 'review' }));
+      if (V.off) { V.queue.push({ method: m, path: p, body: b }); return { queued: true }; } return put(b); };
+    const page = () => { let html = '', S = [], B = {}; const el = { isConnected: true, contains: () => false, getBoundingClientRect: () => ({ top: 100, bottom: 200 }), get innerHTML() { return html; }, set innerHTML(v) { html = v; B = {};
+        S = [...v.matchAll(/<select data-idx="(\\d+)"[^]*?<\\/select>/g)].map(x => ({ dataset: { idx: x[1] }, focus() {}, value: (/value="([^"]*)" selected/.exec(x[0]) || [])[1] || '' })); },
+        querySelectorAll: q => q === 'select[data-idx]' ? S : [], querySelector: q => q === 'select' || /^select/.test(q) ? S[0] : q === '[data-clear]' && !/data-clear/.test(html) ? null : (B[q] = B[q] || {}) };
+      const f = CS.idFix.mount(el, EV, M, tracks, teams); f.open();
+      return { el, says: () => S.map(s => num(s.value)).join(''), pick: async (i, t) => { S[i].value = T + t; S[i].onchange(); await sleep(5); }, send: async () => { B['[data-send]'].onclick(); await sleep(20); }, clear: async () => { B['[data-clear]'].onclick(); await sleep(20); },
+        line: w => (new RegExp('<b>' + w + ':</b> (.*?)(?: ·| <span|</span>|$)').exec(html) || [])[1], n: () => +(/data-send>[^<]*\\((\\d)\\)/.exec(html) || [0, 0])[1] }; };
+    globalThis.CSS = { escape: x => x }; globalThis.innerHeight = 900; globalThis.matchMedia = () => ({ matches: true }); document.createElement = () => ({}); document.head = { appendChild() {} };
+"""
+
+
+def test_a_second_correction_keeps_the_first():
+    js(FORM + """
+    const a = page(); await sleep(20); eq(a.says(), '123456');
+    await a.pick(0, 2); eq([a.says(), a.n()], ['213456', 2]); await a.send();
+    eq([a.says(), a.n(), a.line('Waiting for review')], ['213456', 0, 'red: robot shown as 1 → 2, robot shown as 2 → 1'], 'the lists start where the last correction left them');
+    await a.pick(3, 5); await a.send(); eq([V.pend.length, V.pend[0].data], [1, { red: { 0: 'frc2', 1: 'frc1' }, blue: { 3: 'frc5', 4: 'frc4' } }]);
+    // and a third robot of the same alliance: a swap on top of the first swap, no team twice
+    await a.pick(1, 3); await a.send(); eq([a.says(), V.pend[0].data.red], ['231546', { 0: 'frc2', 1: 'frc3', 2: 'frc1' }]);
+    // a page opened later starts there too; "ask to clear" is about what this person sees
+    const b = page(); await sleep(20); eq(b.says(), '231546');
+    """, "notes.js")
+
+
+def test_corrections_made_without_a_connection_all_arrive():
+    js(FORM + """
+    strat = true; V.off = true; const a = page(); await sleep(20);
+    await a.pick(0, 2); await a.send(); eq([a.says(), a.n(), a.line('Waiting to send')], ['213456', 0, 'red: robot shown as 1 → 2, robot shown as 2 → 1']);
+    await a.pick(3, 5); await a.send(); eq(V.queue.length, 2); eq(/blue: robot shown as 4 → 5, robot shown as 5 → 4 <span/.test(a.el.innerHTML), true, 'each says only what it changes');
+    V.cur = { red: { 2: 'frc9' } };                                                       // somebody else, meanwhile
+    V.off = false; for (const q of V.queue.splice(0)) put(q.body); eq(V.cur, { red: { 0: 'frc2', 1: 'frc1', 2: 'frc9' }, blue: { 3: 'frc5', 4: 'frc4' } });
+    // clearing what this page shows; what comes in before it arrives stays
+    const b = page(); await sleep(20); V.off = true; await b.clear(); V.cur.blue[5] = 'frc6'; for (const q of V.queue.splice(0)) put(q.body); eq(V.cur, { blue: { 5: 'frc6' } });
+    """, "notes.js")
+
+
 # ---------------------------------------------------------------- the outbox: sync.js, picks.js and sw.js as they run on a phone
 def outbox(*args, body=None):
     r = subprocess.run([NODE, str(WEB.parent / "tests/fixtures/web_outbox.cjs"), str(WEB), *args], input=body, capture_output=True, text=True, timeout=60)
@@ -278,12 +345,32 @@ def outbox(*args, body=None):
 def test_no_change_is_lost_doubled_or_sent_as_somebody_else():
     """random days on one shared phone: two people who take turns, two tabs and the service worker, a teammate elsewhere, slow, lost and
     doubled answers, reloads in the middle; then the same with a storage that fills up"""
-    days = [(str(n), "80") for n in range(1, 101)] + [(str(n), "70", "full") for n in range(1000, 1050)]
+    # (the first six: days that lost a mark or a pick round before the queue replayed them right)
+    days = [(n, "80") for n in ("1184", "1749", "1027", "1138", "1153", "20520")] + [(str(n), "80") for n in range(1, 101)] + [(str(n), "70", "full") for n in range(1000, 1050)]
     with ThreadPoolExecutor(8) as ex:
         res = list(ex.map(lambda d: outbox(*d), days))
     bad = [(r["seed"], k, r[k][:3]) for r in res for k in ("lost", "doubled", "wrong", "left", "errors") if r[k]]
     assert not bad, bad[:5]                                                     # (rerun one: node tests/fixtures/web_outbox.cjs web <seed> 80)
     assert sum(r["marks"] for r in res) > 1500 and sum(r["notes"] for r in res) > 1200 and sum(r["syncs"] for r in res) > 500
+
+
+def test_a_waiting_note_can_be_corrected_or_deleted():
+    """a wrong robot number typed without a connection; and one that went out while its answer got lost, which the server may have already"""
+    outbox("script", body="""
+    const a = openTab(), note = (t, o) => a.CS.app("POST", `events/${EV}/notes`, { team: "frc1", text: t }, { quiet: true }), key = t => a.CS.sync.pending(x => x.body && x.body.text === t)[0].key, on = () => S.notes.filter(n => !n.gone).map(n => n.text);
+    await sleep(3000); await a.signIn(1); setLink(() => ({ refuse: true })); await note("on the way");           // (this one was tried)
+    phone.online = false; a.win.say("offline"); await sleep(50); await note("4911 is fast"); await note("wrong"); await note("stays");
+    a.run(`globalThis.NEWS = 0; document.addEventListener("cs:outbox", () => { NEWS++; })`);
+    eq([await a.CS.sync.amend(key("4911 is fast"), "4912 is fast"), await a.CS.sync.amend(key("wrong"), null), await a.CS.sync.amend("k-none", "x")], [true, true, false]); eq(a.run("NEWS") > 0, true, "the pages hear of it");
+    phone.online = true; setLink(() => ({ up: 20, down: 20 })); a.win.say("online"); await sleep(60000); eq([on().sort(), S.notes.length, disk().length], [["4912 is fast", "on the way", "stays"], 3, 0]);
+    eq(await a.CS.sync.amend("k-none", null), false);
+
+    // its answer got lost: the change goes out behind it, under the note's number
+    let lose = true; setLink((p, m) => m === "POST" && /notes$/.test(p) && lose ? { up: 20, down: 20, lostDown: true } : { up: 20, down: 20 });
+    for (const [t, to] of [["one", "one, corrected"], ["two", null], ["three", "x"]]) { lose = true; await note(t); const k = key(t); eq(await a.CS.sync.amend(k, to), true); if (t === "three") await a.CS.sync.amend(k, t);      // (and back again)
+      eq(a.CS.sync.pending().length, 1); lose = false; await sleep(400000); eq(disk().length, 0, t); }
+    eq(on().sort(), ["4912 is fast", "on the way", "one, corrected", "stays", "three"]); eq(S.got.filter(g => g[0] === "PATCH" || g[0] === "DELETE").map(g => g[0]), ["PATCH", "DELETE"]);
+    """)
 
 
 def test_somebody_elses_waiting_change_waits_for_them():

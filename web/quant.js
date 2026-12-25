@@ -52,7 +52,9 @@ function robotStops(sc) {
 }
 /** a sentence on how to defend a team (live/scouting.py _advice) in today's words: sites built before say it in an older way */
 const HOW_SAID = { Pin: "Pin (holding it in place)", Contact: "Contact (pushing)", Shadow: "Shadow (following it closely)", "Zone-denial": "Zone-denial (blocking its shooting spot)" };
-const adviceText = t => { const times = n => +n === 1 ? "once" : `${n} times`; return String(t)
+/** a place on "the driver's right" is on the other side for whoever faces that robot. seat: "them" = our opponent in a match of ours (our side only), "us" = our own robot */
+const whoseSide = (t, seat) => t.replace(/\bon the driver's (left|right)/g, (_, s) => { const o = s === "left" ? "right" : "left"; return seat === "them" ? `on our ${o}` : seat === "us" ? `on our ${s}` : `on its drivers' ${s}, our ${o} when we face it`; });
+const adviceText = (t, seat) => { const times = n => +n === 1 ? "once" : `${n} times`; return whoseSide(String(t), seat)
   .replace(/per active-hub minute \((\d+) s of free active time tracked\)/, "a minute while its hub is on ($1 s on video)").replace(/\b1 points\b/, "1 point")
   .replace(/ via the /, " through the ").replace(/\((\d+)\/(\d+) own-side crossings\) - a place/, "($1 of $2 times): a place").replace(/\((\d+)% moving, n=(\d+)\)/, "($1% of $2 were on the move)")
   .replace(/^([A-Z][a-z-]+) cut it to (\d+)% of baseline \((\d+) episodes?, (\d+) clear, ([a-z ]+)\)/, (_, m, p, n, k, s) => `${HOW_SAID[m] || m} cut its scoring to ${p}% of usual (${times(n)}${+k && +n > 1 ? `, ${k} of them clearly` : ""}; ${s === "significant" ? "more than chance" : s === "suggestive" ? "a hint, no proof" : "could be chance"})`)
@@ -240,7 +242,7 @@ const hubHelp = () => `<span class="hl"><b>Its shifts, split by whether its own 
 // opens (a field drawing needs its width) and the open ones stay open when you step to the next team. #/<ev>/t/<team>/<section>
 // opens one. The drawings (TB) are the same ones the page of a single number uses (teams2.js fieldPage).
 // Team frame: own alliance wall on the LEFT, so the driver's left is the top of the picture.
-const { teamPage, teamCtx, teamBlocks, perMatchBars, teamSections, teamMatchCsv } = (() => {
+const { teamPage, teamCtx, teamBlocks, perMatchBars, teamSections, teamMatchesHtml, teamMatchCsv } = (() => {
 const TP_CSS = `
 .tp { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
 .tp-nav { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--sp-2); font-size: var(--fs-foot); }
@@ -285,6 +287,7 @@ async function teamCtx(ev, tk) {
   const trust = Object.fromEntries((D.e.matches || []).map(m => [m.key, CS.matchTrust ? CS.matchTrust(m) : {}])), missed = k => { const x = trust[k] || {}; return x.none ? "all" : x.few ? "half" : ""; };      // how much of the alliance's FUEL the video missed (schedule.js)
   return { ev, tk, D, R, SP, sc, missed, V: sc.video || {}, cov, keys, all, ok: all.filter(m => keys.has(m.match) && m.analytics), ag: (!mixed && t.analytics) || null, heat: mixed ? null : t.heat, grid: t.grid,
     intakes: mixed ? [] : t.intakes_map || [], routines: mixed ? [] : t.routines || [], shots: (t.shots_map || []).filter(p => sure.has(p.m)), autos: (t.autos || []).filter(a => sure.has(a.short) && a.xy && a.xy.length),
+    starts: Array.isArray(t.starts) && !mixed ? t.starts.filter(x => keys.has(x.match) && SPOTS.includes(x.spot)) : null,
     list: sched.length ? sched : all.map(m => ({ key: m.match, short: m.short, red: m.alliance === "red" ? [tk] : [], blue: m.alliance === "red" ? [] : [tk], played: true })) };
 }
 const sideOf = (m, tk) => (m.red || []).includes(tk) ? "red" : "blue";
@@ -295,7 +298,7 @@ function perMatchBars(C, get, f, label, fuel) {
   const pts = C.ok.filter(m => !fuel || C.missed(m.match) !== "all").map(m => { let v = null; try { v = get(m.analytics, m); } catch (e) { } return { m: m.short || shortKey(m.match), v: has(v) ? +v : null, low: fuel && C.missed(m.match) }; }).filter(p => p.v != null);
   if (!pts.length) return "";
   const mx = Math.max(1e-9, ...pts.map(p => p.v)), t = v => fmtV(v, f === "p" ? "p" : v >= 10 || Number.isInteger(v) ? "0" : "1");
-  return `<div class="pm" role="img" aria-label="${esc(label)}: ${pts.map(p => `${p.m} ${t(p.v)}`).join(", ")}">${pts.map(p => `<span${p.low ? ' class="low"' : ""}><em>${p.low ? "≥" : ""}${t(p.v)}</em><i style="height:${Math.max(2, p.v / mx * 74).toFixed(0)}px"></i>${esc(p.m)}</span>`).join("")}</div>${pts.some(p => p.low) ? `<p class="tp-none small">Faded, ≥: the video missed over half of the alliance's FUEL in that match.</p>` : ""}`;
+  return `<div class="pm" role="img" aria-label="${esc(label)}: ${esc(pts.map(p => `${p.m} ${t(p.v)}`).join(", "))}">${pts.map(p => `<span${p.low ? ' class="low"' : ""}><em>${p.low ? "≥" : ""}${t(p.v)}</em><i style="height:${Math.max(2, p.v / mx * 74).toFixed(0)}px"></i>${esc(p.m)}</span>`).join("")}</div>${pts.some(p => p.low) ? `<p class="tp-none small">Faded, ≥: the video missed over half of the alliance's FUEL in that match.</p>` : ""}`;
 }
 
 /** a link into the replay at a moment of the match. clock = seconds of match time (auto 0 to 20); the video's own time is only in the
@@ -313,12 +316,15 @@ function replayAt(a, ev, key, clock) {
   });
 }
 
-// ---- where it starts in auto: the first spot we saw, if it was still near its own wall (else the video picked it up too late)
-const SPOTS = ["driver's left", "centre", "driver's right"];
+// ---- where it starts in auto, counted like in the match plan (t/<team>.json starts, live/coverage.py start_spot). Files from before have
+// only the paths, 5 points a second from half a second before the start: where it was first seen, unless that was over 3 s in or outside its own end
+const SPOTS = ["left", "centre", "right"];            // as its own drivers see it: the pages say whose
+const spotOf = (C, i) => i === 1 ? SPOTS[1] : `${C.tk === C.D.team ? "our" : "its drivers'"} ${SPOTS[i]}`;
 const startSpot = xy => !xy || xy[0] < 1190 ? null : xy[1] < 270 ? 0 : xy[1] > 540 ? 2 : 1;
+const startXY = a => { const i = a.obs ? a.obs.findIndex(Boolean) : 0; return i < 0 || i >= 18 ? null : a.xy[i]; };
 function startsOf(C) {
-  const by = [[], [], []]; C.autos.forEach(a => { const s = startSpot(a.xy[0]); if (s != null) by[s].push(a.short); });
-  const n = by[0].length + by[1].length + by[2].length, l = by.map((m, i) => ({ spot: SPOTS[i], m })).filter(x => x.m.length).sort((a, b) => b.m.length - a.m.length);
+  const by = [[], [], []]; if (C.starts) C.starts.forEach(x => by[SPOTS.indexOf(x.spot)].push(x.short)); else C.autos.forEach(a => { const s = startSpot(startXY(a)); if (s != null) by[s].push(a.short); });
+  const n = by[0].length + by[1].length + by[2].length, l = by.map((m, i) => ({ spot: spotOf(C, i), m })).filter(x => x.m.length).sort((a, b) => b.m.length - a.m.length);
   return n ? { n, l } : null;
 }
 
@@ -336,8 +342,10 @@ function laneDiagram(F, sp) {
   }
   ctx.font = `${fs}px system-ui`; ctx.textBaseline = "top";
   const lab = (t, x, y, al = "left") => { ctx.textAlign = al; const w = ctx.measureText(t).width; ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(al === "left" ? x - 3 : x - w - 3, y - 2, w + 6, fs + 5); ctx.fillStyle = "#e6edf3"; ctx.fillText(t, x, y); };
-  lab("driver's left", 6, 6); lab("driver's right", 6, c.height - fs - 8); lab("own end", P(HUBS.red[0], 0)[0] + S(.8), c.height / 2 - fs / 2); lab("their end", P(HUBS.blue[0], 0)[0] - S(.8), c.height / 2 - fs / 2, "right");
+  lab("its drivers' left", 6, 6); lab("its drivers' right", 6, c.height - fs - 8); lab("own end", P(HUBS.red[0], 0)[0] + S(.8), c.height / 2 - fs / 2); lab("their end", P(HUBS.blue[0], 0)[0] - S(.8), c.height / 2 - fs / 2, "right");
 }
+/** what it kept of its scoring while defended: worth a number on its own only when the range is at most half of its usual scoring wide */
+const keptSure = r => !!r.ci && r.ci[1] - r.ci[0] <= .5;
 const laneKey = p => p.approach && p.approach.lane !== "unknown" ? p.approach.lane : p.from === "neutral exit" ? "neutral" : "zone";
 const laneTxt = p => p.approach && p.approach.lane !== "unknown" ? `${p.approach.lane}, ${p.approach.side === "L" ? "left" : "right"}` : p.from === "neutral exit" ? "from midfield" : "stayed in its end";
 /** the drive leading into each volley, all lined up on the first shot. Still lines only when the person asked for less motion */
@@ -448,7 +456,7 @@ const TB = {
   autos(el, C) {
     if (!C.autos.length) return tbNone(el, noVideo(C));
     const st = startsOf(C), rs = C.routines, by = Object.fromEntries(C.autos.map(a => [a.short, a])); let cur = "";
-    el.innerHTML = `<h3>Where it starts and drives ${CS.help(`<span class="hl">One line per auto on video, from its own end: own wall on the left, driver's left at the top. Dot = where it started, arrow = where auto ended.</span><span class="hl">Autos that start and drive alike share a name (Auto A, Auto B).</span>`, "How to read the autos")}</h3>
+    el.innerHTML = `<h3>Where it starts and drives ${CS.help(`<span class="hl">One line per auto on video, from its own end: own wall on the left, its drivers' left at the top. Dot = where it started, arrow = where auto ended.</span><span class="hl">Autos that start and drive alike share a name (Auto A, Auto B).</span>`, "How to read the autos")}</h3>
       <p class="tp-say">${st ? `Starts: ${st.l.map(x => `<b>${x.spot}</b> ${x.m.length} of ${st.n} <span class="muted">(${x.m.map(esc).join(", ")})</span>`).join("; ")}.` : "The video never shows where it starts."}${st && st.n < C.autos.length ? ` <span class="muted">In ${C.autos.length - st.n} more the start wasn't in view.</span>` : ""}</p>
       ${rs.length ? `<div class="tp-ctl"><div class="chips" role="group" aria-label="Which auto" data-c="r"></div></div>` : ""}<div data-c="f"></div><p class="tp-say" data-c="t" style="margin-top:var(--sp-2)"></p>`;
     const $ = k => el.querySelector(`[data-c="${k}"]`), R = () => rs.find(r => r.id === cur);
@@ -461,9 +469,9 @@ const TB = {
   },
   defend(el, C) {
     const df = (C.SP && C.SP.defense) || {}, r = df.received || {}, us = C.tk === C.D.team, n = C.R.number;
-    const all = (df.advice || []).map(adviceText), tips = all.filter(t => !/^Undefended/.test(t)), base = all.find(t => /^Undefended/.test(t));
+    const all = (df.advice || []).map(t => adviceText(t, C.tk === C.D.team ? "us" : "")), tips = all.filter(t => !/^Undefended/.test(t)), base = all.find(t => /^Undefended/.test(t));
     el.innerHTML = `${tips.length ? `<ul class="tp-adv">${tips.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : `<p class="tp-none">${C.cov.n ? "Nothing on video yet that says how to stop it." : noVideo(C)}</p>`}
-      <p class="tp-say" style="margin-top:var(--sp-3)">${r.ratio != null && r.tested >= 3 ? `While defended it kept <b>${pct(r.ratio)}</b> of its usual scoring (${many(r.tested, "time")}${r.ci ? `, could be ${pct(r.ci[0])} to ${pct(r.ci[1])}` : ""}). <span class="tp-tag">assumption, not measured</span> ${CS.help(CS.terms.assumption.how, "About assumptions")}` : r.n ? `Seen defended ${many(r.n, "time")}${r.tested && r.tested < r.n ? `, ${r.tested === 1 ? "once" : "twice"} with points at stake` : ""}: too little to say how much it helps.` : C.cov.n ? "Nobody has been seen defending it." : ""}</p>
+      <p class="tp-say" style="margin-top:var(--sp-3)">${r.ratio != null && r.tested >= 3 ? `${keptSure(r) ? "" : "Can't tell yet whether defense slows it. "}While defended it kept <b>${pct(r.ratio)}</b> of its usual scoring (${many(r.tested, "time")}${r.ci ? `, could be ${pct(r.ci[0])} to ${pct(r.ci[1])}` : ""}). <span class="tp-tag">assumption, not measured</span> ${CS.help(CS.terms.assumption.how, "About assumptions")}` : r.n ? `Seen defended ${many(r.n, "time")}${r.tested && r.tested < r.n ? `, ${r.tested === 1 ? "once" : "twice"} with points at stake` : ""}: too little to say how much it helps.` : C.cov.n ? "Nobody has been seen defending it." : ""}</p>
       ${base ? `<p class="tp-say muted">${esc(base)}</p>` : ""}${us ? "" : `<div class="actrow" style="margin-top:var(--sp-3)"><a class="cmp-btn primary" href="#/${C.ev}/selection/defense/${C.tk}">Full plan to defend ${n}</a></div>`}`;
   },
   lanes(el, C) {
@@ -510,17 +518,18 @@ function teamBlocks(el, C, ids) { for (const id of ids) { const d = document.cre
 // ---- its matches: every one on the schedule, with what the video showed
 function teamMatchRows(C) {
   const V = Object.fromEntries(C.all.map(m => [m.match, m])), st = robotStops(C.sc), sp = st ? st.list : [];
-  return C.list.map(m => { const al = sideOf(m, C.tk), r = m.result, ot = al === "red" ? "blue" : "red", t = V[m.key], a = t && C.keys.has(m.key) ? t.analytics : null;
-    return { m, al, t, a, us: r && r[al] != null ? r[al] : null, them: r && r[ot] != null ? r[ot] : null, res: !r || r[al] == null ? "" : r.winner === al ? "Won" : r.winner === ot ? "Lost" : "Tied", stop: sp.filter(x => x.m === m.short && !x.still).reduce((s, x) => s + x.s, 0) || (a && st && !(a.reliability || {}).low_coverage ? 0 : null) }; });       // null = nobody knows
+  const pred = Object.fromEntries((((C.D || {}).e || {}).matches || []).map(e => [e.key, e.pred]));
+  return C.list.map(m => { const al = sideOf(m, C.tk), s1 = sp.find(x => x.m === m.short), r = m.result, ot = al === "red" ? "blue" : "red", t = V[m.key], a = t && C.keys.has(m.key) ? t.analytics : null;
+    return { m, al, t, a, at: m.time ? CS.say.startAt(m.time, ((C.D || {}).est || {})[m.key], pred[m.key]).est : null, us: r && r[al] != null ? r[al] : null, them: r && r[ot] != null ? r[ot] : null, res: !r || r[al] == null ? "" : r.winner === al ? "Won" : r.winner === ot ? "Lost" : "Tied", still: !!(s1 && s1.still), stop: s1 ? s1.s : (a && st && !(a.reliability || {}).low_coverage ? 0 : null) }; });       // null = nobody knows
 }
 function teamMatchesHtml(C) {
   const rows = teamMatchRows(C); if (!rows.length) return `<p class="tp-none">No matches on the schedule yet.</p>`;
   const climbs = rows.some(x => x.a && x.a.endgame && x.a.endgame.level);
-  return `<div class="tablewrap"><table><thead><tr><th>Match</th><th>Result</th><th class="num" data-pri="800">FUEL made</th><th class="num" data-pri="500">Auto FUEL</th><th class="num" data-pri="300">Cycle</th><th class="num" data-pri="400">Defending</th>${climbs ? `<th data-pri="250">Climb</th>` : ""}<th class="num" data-pri="600"${tipA("Its longest stop of 15 s or more in that match. The match page lists them all.")}>Stopped</th><th data-pri="700"><span class="vh">Replay</span></th></tr></thead><tbody>${rows.map(({ m, al, t, a, us, them, res, stop }) => `<tr${m.played ? "" : ` class="up"`}><td><a href="#/${C.ev}/match/${esc(m.key)}"><b>${esc(m.short)}</b></a> <span class="${al[0]}">${al}</span></td>
-    <td class="tp-res">${res ? `<b class="${res === "Won" ? "tp-w" : res === "Lost" ? "tp-l" : ""}">${res}</b> <small>${us} to ${them}</small>` : m.played ? "–" : `<small>${m.time ? esc(CS.fmtWhen(m.time)) : "not played"}</small>`}</td>
+  return `<div class="tablewrap"><table><thead><tr><th>Match</th><th>Result</th><th class="num" data-pri="800">FUEL made</th><th class="num" data-pri="500">Auto FUEL</th><th class="num" data-pri="300">Cycle</th><th class="num" data-pri="400">Defending</th>${climbs ? `<th data-pri="250">Climb</th>` : ""}<th class="num" data-pri="600"${tipA("Its longest stop of 15 s or more in that match. The match page lists them all.")}>Stopped</th><th data-pri="700"><span class="vh">Replay</span></th></tr></thead><tbody>${rows.map(({ m, al, t, a, at, us, them, res, stop, still }) => `<tr${m.played ? "" : ` class="up"`}><td><a href="#/${C.ev}/match/${esc(m.key)}"><b>${esc(m.short)}</b></a> <span class="${al[0]}">${al}</span></td>
+    <td class="tp-res">${res ? `<b class="${res === "Won" ? "tp-w" : res === "Lost" ? "tp-l" : ""}">${res}</b> <small>${us} to ${them}</small>` : m.played ? "–" : `<small>${at ? esc(CS.fmtWhen(at)) : "not played"}</small>`}</td>
     <td class="num">${a ? C.missed(m.key) ? `<span class="muted"${tipA(C.missed(m.key) === "all" ? "The video caught almost none of the alliance's FUEL in this match." : "The video missed over half of the alliance's FUEL in this match, so this is a minimum.")}>${C.missed(m.key) === "all" ? "not seen" : `≥${a.scoring.made ?? 0}`}</span>` : `${a.scoring.made ?? "–"} <span class="muted small"${a.scoring.unsure >= 10 && a.scoring.unsure >= .1 * (a.scoring.unsure + a.scoring.made) ? tipA(`${a.scoring.unsure} more went in that may have been another robot's, so nobody gets them.`) : ""}>of ${a.scoring.attempts ?? "–"}</span>` : t ? `<span class="muted small"${tipA("The video was tracked, but we could not tell which robot was which, so this match gives no numbers.")}>robot not certain</span>` : `<span class="muted small">${m.played ? "no video" : ""}</span>`}</td>
     <td class="num">${a && has(a.auto.made) && C.missed(m.key) !== "all" ? (C.missed(m.key) ? "≥" : "") + a.auto.made : "–"}</td><td class="num">${a && has(a.scoring.cycle_s) ? fmtV(a.scoring.cycle_s) + " s" : "–"}</td><td class="num">${a && has(a.defense.time_s) ? fmtV(a.defense.time_s, "0") + " s" : "–"}</td>${climbs ? `<td>${a && a.endgame && a.endgame.level ? "level " + a.endgame.level : "–"}</td>` : ""}
-    <td class="num">${!a ? "–" : stop ? `<b>${Math.round(stop)} s</b>` : stop == null ? `<span class="muted"${tipA((a.reliability || {}).low_coverage ? "It was out of view for long stretches of this match, so a stop could be missed." : "Not known: these numbers are from before stops were listed.")}>?</span>` : "no"}</td><td>${t ? `<a href="#/${C.ev}/m/${esc(m.key)}">Replay</a>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
+    <td class="num">${!a ? "–" : stop ? `<b>${Math.round(stop)} s</b>${still ? " <small>while shooting</small>" : ""}` : stop == null ? `<span class="muted"${tipA((a.reliability || {}).low_coverage ? "It was out of view for long stretches of this match, so a stop could be missed." : "Not known: these numbers are from before stops were listed.")}>?</span>` : "no"}</td><td>${t ? `<a href="#/${C.ev}/m/${esc(m.key)}">Replay</a>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
 }
 const teamMatchCsv = C => [["Team", "Match", "Alliance", "Result", "Our score", "Their score", "On video", "FUEL made", "FUEL shot", "Accuracy", "FUEL made, robot not certain", "Auto FUEL made", "FUEL is a minimum", "Cycle s", "Fire rate per s", "Biggest volley", "Pick-ups", "Defending s", "Stopped s", "Climb level", "Distance m"],
   ...teamMatchRows(C).map(({ m, al, t, a, us, them, res, stop }) => { const s = (a && a.scoring) || {}, un = a && C.missed(m.key), f = un === "all" ? {} : s;         // empty = not known, like on the page
@@ -532,7 +541,7 @@ const TP_SECS = [
   ["scoring", () => "Scoring and cycles", C => { const { made_pm: m, acc: a, cycle_s: c } = C.V; return [m && m.n && `${m.lower_bound ? "≥" : ""}${fmtV(m.v, "0")} FUEL a match`, a && a.n && `${fmtV(a.v, "p")} go in`, c && c.n && `a volley every ${fmtV(c.v)} s`].filter(Boolean).join(", ") || "no video yet"; },
     (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R, ["scoring"]); teamBlocks(el, C, C.cov.n ? ["fuel", "hub", "periods", "shots", "paths"] : []); }],
   ["auto", () => "Auto starts", C => { const s = startsOf(C); return [s && `${s.l[0].spot} ${s.l[0].m.length} of ${s.n}`, C.R.blend && has(C.R.blend.auto) && `about ${fmtV(C.R.blend.auto, "0")} points`].filter(Boolean).join(", "); }, (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R, ["auto"]); teamBlocks(el, C, ["autos"]); }],
-  ["defense", C => C.tk === C.D.team ? "When teams defend us" : "How to defend them", C => { const r = ((C.SP || {}).defense || {}).received || {}; return r.ratio != null && r.tested >= 3 ? `kept ${pct(r.ratio)} of its scoring in ${many(r.tested, "try", "tries")} (assumption)` : r.n ? `defended ${many(r.n, "time")}` : C.cov.n ? "not seen defended yet" : "no video yet"; }, (el, C) => teamBlocks(el, C, C.cov.n ? ["defend", "lanes"] : ["defend"])],
+  ["defense", C => C.tk === C.D.team ? "When teams defend us" : "How to defend them", C => { const r = ((C.SP || {}).defense || {}).received || {}; return r.ratio != null && r.tested >= 3 ? keptSure(r) ? `kept ${pct(r.ratio)} of its scoring in ${many(r.tested, "try", "tries")} (assumption)` : `can't tell yet, ${many(r.tested, "try", "tries")}` : r.n ? `defended ${many(r.n, "time")}` : C.cov.n ? "not seen defended yet" : "no video yet"; }, (el, C) => teamBlocks(el, C, C.cov.n ? ["defend", "lanes"] : ["defend"])],
   ["driving", () => "Driving and pick-ups", C => { const v = C.V.speed_p95, z = val(((C.ag || {}).movement || {}).zone && C.ag.movement.zone.neutral); return [v && v.n && `up to ${fmtV(v.v)} m/s`, has(z) && `${pct(z)} of teleop in midfield`].filter(Boolean).join(", ") || "no video yet"; }, (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R, ["collect", "move"]); teamBlocks(el, C, C.cov.n ? ["heat", "intake"] : []); }],
   ["reliability", () => "Reliability", C => { const s = robotStops(C.sc); return s ? s.text : C.cov.n ? "not known" : "not known: no video yet"; }, (el, C) => teamBlocks(el, C, ["stops"])],
   ["notes", () => "Notes", C => { const l = ((CS.notesNow && CS.notesNow(C.ev) || {}).byTeam || {})[C.tk] || []; return l.length ? `${many(l.length, "note")}, newest: ${l.slice().sort((a, b) => b.created_at - a.created_at)[0].text}` : "none yet: write what the numbers don't show"; },
@@ -551,7 +560,7 @@ async function teamPage(ev, tk, sec) {
   const O = CS.teams.order(D), i = O.rows.findIndex(r => r.key === tk), step = (r, d) => r ? `<a href="#/${ev}/t/${esc(r.key)}" rel="${d}" aria-label="${d === "prev" ? "Previous" : "Next"} team: ${r.number} ${esc(r.nickname)}">${d === "prev" ? CS.icon("chevL") : ""}${r.number}${d === "next" ? CS.icon("chevR") : ""}</a>` : "<span></span>";
   const secs = TP_SECS.filter(([id]) => id !== "notes" || (CS.notes && CS.platform && CS.user));
   $app.innerHTML = `<div class="tp"><h1 class="vh">${R.number} ${esc(R.nickname)}</h1>
-    ${i < 0 ? "" : `<nav class="tp-nav" aria-label="Teams in the order of the list">${step(O.rows[i - 1], "prev")}<a class="mid" href="#/${ev}/teams/${esc(tk)}">${i + 1} of ${O.rows.length}, ${esc(O.label)}</a>${step(O.rows[i + 1], "next")}</nav>`}
+    ${i < 0 ? "" : `<nav class="tp-nav" aria-label="Teams in the order of the list">${step(O.rows[i - 1], "prev")}<a class="mid" href="#/${ev}/teams/${esc(tk)}">${O.places ? `${i + 1} of ${O.rows.length}, ${esc(O.label)}` : `All ${O.rows.length} teams`}</a>${step(O.rows[i + 1], "next")}</nav>`}
     ${dataBanner()}<div class="tp-cols"><div class="tp-side"></div>
     <div class="tp-folds">${secs.map(([id, t]) => `<details class="fold card" data-s="${id}"${tpOpen.has(id) ? " open" : ""}><summary><b>${t(C)}</b><span class="fold-s"></span></summary><div class="fold-b"></div></details>`).join("")}</div></div></div>`;
   const side = $app.querySelector(".tp-side"), fold = id => $app.querySelector(`details[data-s="${id}"]`);
@@ -578,5 +587,5 @@ function teamPrint(C, b) {
 }
 /** the sections a team's address can name (#/<ev>/t/<team>/<section>) */
 const teamSections = () => TP_SECS.map(s => s[0]);
-return { teamPage, teamCtx, teamBlocks, perMatchBars, teamSections, teamMatchCsv };
+return { teamPage, teamCtx, teamBlocks, perMatchBars, teamSections, teamMatchesHtml, teamMatchCsv };
 })();

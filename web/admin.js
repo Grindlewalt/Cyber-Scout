@@ -142,7 +142,7 @@
     const row = u => { const k = linkLive(u), cant = u.has_password === false && !nopw && !k;
       return `<li data-id="${u.id}"><span class="tm-a ${esc(u.role)}${u.disabled ? " off" : ""}" aria-hidden="true">${esc([...plain(nameOf(u))][0] || "?").toUpperCase()}</span>
         <div class="tm-n"><b>${esc(nameOf(u))}</b>${u.id === me ? " (you)" : ""}<span>${esc(u.role[0].toUpperCase() + u.role.slice(1))} · ${esc(u.username)}${u.last_login ? ` · last here ${esc(CS.fmtWhen(u.last_login))}` : ""}</span>
-          ${k && !u.last_login ? `<span>Link open until ${esc(until(k))}</span>` : cant && !u.disabled ? `<span class="bad">Can't sign in: no password and no link</span>` : ""}</div>
+          ${k && !u.last_login ? `<span>Link open until ${esc(until(k))}</span>` : cant && !u.disabled ? `<span class="bad">Can't sign in: no password and no link</span>` : ""}${u.first_password_at ? `<span>Set their own password ${esc(CS.fmtWhen(u.first_password_at))}</span>` : ""}</div>
         <div class="tm-b">${!u.last_login && !u.disabled ? `<button type="button" data-t="invite">${k ? "New link" : "Invite"}</button>` : ""}<button type="button" class="mc-opt" data-t="options" aria-label="Options of ${esc(nameOf(u))}" title="Options">${CS.icon("more")}</button></div></li>`; };
     el.innerHTML = `<section class="card"><div class="tm-h"><h2>Teammates ${CS.help(CS.ROLES.map(r => `<span class="hl"><b>${r[0].toUpperCase() + r.slice(1)}</b>: ${esc(CS.ROLE_TIP[r])}</span>`).join(""), "What each role can do")}</h2>
         <div class="actrow"><button type="button" class="primary" data-t="new">${CS.icon("plus")}Invite someone</button><button type="button" data-t="several">Invite several</button></div></div>

@@ -319,7 +319,7 @@
     if (cl || noPw || n) {
       const w = l.every(x => /(^|\/)notes(\/|$)/.test(x.path || "")) ? "note" : "change", dev = (sy && sy.device) || "device";
       if (!await CS.ask({ title: "Sign out?", ok: "Sign out", cancel: "Stay signed in", danger: true, html:
-        `${noPw ? `<p><b>You'll need a new link from your admin to get back in</b>: this account has no password yet. Or <a href="#/account">set a password</a> first. Then the username <b>${esc(CS.user.username)}</b> and that password sign you in.</p>` : ""}
+        `${noPw ? `<p><b>You'll need a new link from your admin to get back in</b>: this account has no password yet. Or <a href="#/account/password">set a password</a> first. Then the username <b>${esc(CS.user.username)}</b> and that password sign you in.</p>` : ""}
         ${n ? `<p><b>${n} ${w}${n === 1 ? " hasn't" : "s haven't"} reached the server yet.</b> ${n === 1 ? "It stays" : "They stay"} on this ${dev} and ${n === 1 ? "goes" : "go"} out when you sign in here again.</p>` : ""}
         ${cl ? "<p>This signs the whole computer out of the server. Saved data stays; syncing stops until somebody signs in again.</p>" : ""}` })) return;
     }
@@ -470,7 +470,7 @@
   };
 
   // ---------------------------------------------------------------- my account
-  CS.globalRoute("account", async () => {
+  CS.globalRoute("account", async at => {
     crumbs([["My account"]]); $updated.textContent = "";
     if (!CS.user || expired()) { goLogin(); return; }
     const u = CS.user, adm = u.role === "admin", first = u.password_set === false;      // first: came by link, never had a password of their own
@@ -505,6 +505,7 @@
       renderTopNav(hashParts()); $app.querySelector("h1").textContent = CS.user.display_name || CS.user.username;
       f.querySelector(".csok").textContent = "Saved.";
     });
+    if (at === "password") requestAnimationFrame(() => { const c = $app.querySelector("#acpw"), i = c && c.querySelector("input:not([hidden])"); if (!c) return; c.scrollIntoView({ block: "center" }); if (i) i.focus({ preventScroll: true }); });      // a link to the form itself
     $app.querySelector("#acout").onclick = () => CS.signOut();
     $app.querySelector("#acdev").onclick = () => CS.addDevice();
   });

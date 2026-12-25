@@ -106,10 +106,11 @@
 
   function rowHtml(m, o) {
     const t = o.focus, s = sideOf(m, t), r = m.res, w = wl(m, t), al = (c, l) => `<span class="${c}">${l.map(k => `<i${k === t ? ' class="us"' : ""}>${tn(k)}</i>`).join("")}</span>`;
-    const p = m.p == null ? null : s === "blue" ? 1 - m.p : m.p, tags = [], T = m.trust, on = !r && m.start && o.ref - m.start > -30 && o.ref - m.start < 360;      // (about: the start is an estimate)
+    const p = m.p == null ? null : s === "blue" ? 1 - m.p : m.p, tags = [], T = m.trust, on = !r && m.start && o.ref - m.start > -30 && o.ref - m.start < 360, due = !r && !on && o.next === m.key && CS.say.passed(m.start, o.ref) === "due";      // (about: the start is an estimate)
     if (on) tags.push(["now", "on the field about now"]);
+    else if (due) tags.push(["now", "Next"], ["warn", "was due then, no result yet"]);
     else if (o.next === m.key) tags.push(["now", `Next${until(m.start, o.ref) ? ", " + until(m.start, o.ref) : ""}`]);
-    if (o.next === m.key && Math.abs(m.late) >= 3) tags.push(["warn", `running ${Math.abs(m.late)} min ${m.late > 0 ? "late" : "early"}`]);
+    if (o.next === m.key && !on && !due && Math.abs(m.late) >= 3) tags.push(["warn", `running ${Math.abs(m.late)} min ${m.late > 0 ? "late" : "early"}`]);
     if (r && r.stream) tags.push(["", "not official yet"]);
     if (m.tracked && T.none) tags.push(["warn", "shots not tracked"]); else if (m.tracked && T.few && !o.mostFew) tags.push(["warn", "few shots seen"]);
     if (m.tracked && T.id != null) tags.push(["warn", "check a robot"]);

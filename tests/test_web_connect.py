@@ -1,5 +1,6 @@
 """What people paste on the Connect page (web/sync.js parseConn, in node): every form an invite is handed out in means the same
 server and key; machine keys, addresses and cut-off keys get told apart. A link never connects or signs in by itself."""
+import html
 import json
 import os
 import shutil
@@ -74,6 +75,52 @@ def test_a_link_changes_nothing_on_a_client_until_the_button_is_pressed(tmp_path
     assert d["mode"] == "client" and KEY in d["field"] and d["before"] == 0
     assert "192.168.1.20:7560" in d["says"] and "instead of scout.example.org" in d["says"] and "Stay signed in as Ana" in d["page"]
     assert [c[:2] for c in d["calls"]][:2] == [["POST", "test"], ["PUT", "config"]] and d["calls"][1][2] == {"server": SRV, "confirm": True}
+
+
+def shell(tmp_path, run, api, link=""):
+    (tmp_path / "names.js").write_text("globalThis.URLSearchParams = new URL('http://x/').searchParams.constructor; globalThis.AbortController = class { signal = {}; abort() { } };"
+        "globalThis.said = []; globalThis.nodes = {}; const mk = document.createElement; document.createElement = t => { const o = mk(t); return t === 'div' ? new Proxy({}, { get: (_, k) => o[k], set: (_, k, v) => { if (k === 'innerHTML') { const m = /toast-t\">([^<]*)/.exec(v); if (m) said.push(m[1]); } o[k] = v; return true; } }) : o; };"
+        "globalThis.node = name => ({ name, value: '', innerHTML: '', className: '', isConnected: true, setAttribute() { }, removeAttribute() { }, remove() { }, focus() { said.push('focus ' + name); }, addEventListener() { }, querySelector: s => get(s), querySelectorAll: () => [] }); globalThis.get = s => nodes[s] = nodes[s] || node(s);")
+    r = subprocess.run(["node", str(ROOT / "tests/fixtures/web_shell.cjs"), str(ROOT / "web"), f"(async () => {{ {run} }})()"], capture_output=True, text=True, timeout=30,
+                       input=json.dumps({"files": ["app.js", os.path.relpath(tmp_path / "names.js", ROOT / "web"), "sync.js"], "hash": f"#/connect{'?k=' + link if link else ''}", "api": api}))
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def test_one_enter_moves_no_client_that_has_a_server(tmp_path):
+    """also when its sign-in has ended: a page that asks people to press Enter and then opens the link gets nowhere"""
+    run = "$app.querySelector = get; await CS.sync.ready; await CS.globalRoutes.connect(); return said.filter(x => /^focus/.test(x));"
+    st = {"client": True, "server": HERE, "alt_servers": ["https://two.example.org"], "signed_in": False, "online": True, "user": None}
+    at = lambda status, link: shell(tmp_path, run, {"client/v1/status": status}, link)
+    assert at(st, f"cyberscout:{SRV}%23{KEY}") == []
+    assert at({**st, "signed_in": True, "user": {"display_name": "Ana"}}, f"cyberscout:{HERE}%23{KEY}") == []
+    for link in (KEY, f"cyberscout:{HERE}%23{KEY}", f"cyberscout:https://two.example.org%23{KEY}"):
+        assert at(st, link) == ["focus button[type=submit]"], link                                       # its own server
+    assert at({**st, "server": None, "alt_servers": []}, f"cyberscout:{SRV}%23{KEY}") == ["focus button[type=submit]"]      # a new computer
+
+
+def test_ones_own_invite_again_opens_the_app(tmp_path):
+    run = """$app.querySelector = get; await CS.sync.ready; CS.user = { id: 3, username: "mia", display_name: "Mia", role: "scout" }; let ask = 0, st = 401;
+      CS.app = async (m, p) => { ask++; const e = new Error("that connection key isn't valid (it works once and expires; ask your admin for a new one)"); e.status = st; throw e; };
+      await CS.globalRoutes.connect(); const page = $app.innerHTML, at0 = location.hash; st = %d; nodes["[data-use]"].onclick(); await new Promise(r => setTimeout(r, 50));
+      return [/signed in as Mia/.test(page), at0, ask, location.hash, said.filter(x => !/^focus/.test(x)), (nodes[".cx-res"] || {}).innerHTML];"""
+    page, before, asked, after, said, err = shell(tmp_path, run % 401, {}, KEY)
+    assert page and before.startswith("#/connect") and asked == 1 and after == "#/" and "isn't valid" not in err
+    assert [html.unescape(x) for x in said] == ["You're already signed in as Mia. A link works once: this one was used before or has expired."]
+    page, before, asked, after, said, err = shell(tmp_path, run % 503, {}, KEY)                           # no answer: the link may still work
+    assert after.startswith("#/connect") and "can't be reached" in html.unescape(err) and not said
+
+
+def test_you_can_lose_wifi_only_when_something_is_here(tmp_path):
+    st = {"client": True, "server": HERE, "signed_in": True, "online": True, "user": {"id": 3, "display_name": "Ana", "role": "scout"}, "outbox": 0, "last_sync": None, "events": []}
+    run = "document.querySelector = () => null; await CS.sync.ready; await CS.sync.refresh(); await CS.sync.refresh(); await CS.sync.refresh(); return said;"
+    def says(*events):
+        end = {**st, "last_sync": 1.8e9, "events": [{"key": k, "name": n, "files": f + 1, "own": f, "bytes": f * 9} for k, n, f in events]}
+        return shell(tmp_path, run, {"client/v1/status": ["seq", [st, st, end, end, end, end]]})
+    assert says(("2026wamil", "PNW Block Party", 0)) == ["Connected. PNW Block Party is copied here once the server has built it."]
+    assert says(("2026wamil", "PNW Block Party", 40)) == ["PNW Block Party is on this computer now. You can lose Wi-Fi."]
+    assert says(("2026wasam", "Sammamish", 40), ("2026wamil", "PNW Block Party", 0)) == ["Sammamish is on this computer now. You can lose Wi-Fi. PNW Block Party is copied here once the server has built it."]
+    assert says() == ["Connected. The competition is copied here once the server has built it."]
 
 
 def test_uninstalling_counts_what_other_people_still_have_to_send():

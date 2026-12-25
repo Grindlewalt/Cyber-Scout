@@ -47,8 +47,8 @@ const csDb = () => new Promise((res, rej) => {
 /** h: db() -> the open database; tab: who holds an entry while it is sent; uid() of the person signed in; token(uid) of their session here;
  *  ask() -> GET session; send(entry, token) -> {status (0 = no answer), d}; seen(entries) after every look; done(kind, entry, r, told) */
 function csOutbox(h) {
-  const LEASE = 30000, MEM = [], RUN = new Set(), WAIT = new Map(), GONE = new Set();
-  // RUN: keys being sent from here. WAIT: key -> the page still waiting for the answer. GONE: answered, but a full device kept the entry
+  const LEASE = 30000, MEM = [], RUN = new Set(), WAIT = new Map(), GONE = new Set(), TRIED = new Set();
+  // RUN: keys being sent from here, TRIED: ever sent (a full device can't write down `out`). WAIT: key -> the page still waiting for the answer. GONE: answered, but a full device kept the entry
   let last = [];
   const thing = x => x.path.replace(/\/(restore|approve|reject)$/, "");
   const keep = (x, l) => { x.seq = (l.length ? l[l.length - 1].seq : 0) + (1 + Math.random()) * 1e-6; MEM.push(x); };
@@ -101,7 +101,7 @@ function csOutbox(h) {
     const t = Date.now();
     return heads(l).filter(x => !RUN.has(x.key) && !held(x, t) && (hurry || !(x.next > t))).map(x => {
       const body = x.steps && !x.out && plRedo(x.base, x.steps);             // (the steps, and nothing else the page showed)
-      put(Object.assign(x, { busy: t + LEASE, tab: h.tab, out: true }, body ? { body } : null)); RUN.add(x.key); return { ...x };
+      put(Object.assign(x, { busy: t + LEASE, tab: h.tab, out: true }, body ? { body } : null)); RUN.add(x.key); TRIED.add(x.key); return { ...x };
     });
   }, MEM.length > 0).catch(e => e.out || []);
   async function run(x) {
@@ -130,10 +130,15 @@ function csOutbox(h) {
       y.busy = 0;
       // a step that isn't in the answer was made on an old list, where it changed nothing ("not starred any more" while the star was still
       // on its way): once more, on the list that came back
-      const left = ok && list && (y.turns || 0) < 5 ? y.steps.filter(o => PL_LIST[o.k] && plNorm(list.data)[PL_LIST[o.k]].includes(o.t) !== !!o.on) : [];
+      const got = list && plNorm(list.data), left = ok && got && (y.turns || 0) < 5 ? y.steps.filter(o => PL_LIST[o.k] ? got[PL_LIST[o.k]].includes(o.t) !== !!o.on : o.k === "tier" && (got.tiers[o.t] || 0) !== (o.on || 0)) : [];
       if (left.length) y.steps = left;
       else if (ok) {
-        del(y); tell();
+        tell();
+        if (y.then && d && d.id != null) {                                  // a note changed while it was on its way: now that goes out, as a change of its own
+          put(Object.assign(y, { key: csUuid(), method: y.then.text == null ? "DELETE" : "PATCH", path: `notes/${d.id}`, body: y.then.text == null ? undefined : y.then, then: null, out: false, tries: 0, next: 0 }));
+          return "then";
+        }
+        del(y);
         if (list) for (const z of l) if (z.uid === y.uid && z.path === y.path && z.steps && !z.out && (z.base.version || 0) < list.version) put(Object.assign(z, { base: list }));
         return "sent";
       }
@@ -145,10 +150,11 @@ function csOutbox(h) {
         const tries = (y.tries || 0) + 1, soon = r.status === 429 && /in (\d+) ?s/.exec((d && d.detail) || "");       // ("try again in 17s": that long, not our own guess)
         put(Object.assign(y, { tries, error: r.why || "", next: now + (soon ? +soon[1] * 1000 + 500 : Math.min(300000, 2000 * 2 ** tries) * (0.75 + Math.random() * 0.5)) })); tell(); return "wait";
       }
-      tell(); if (told) { del(y); return "no"; }                                 // its page says so itself
+      tell(); if (told || (y.then && y.then.text == null)) { del(y); return "no"; }          // its page says so itself. (Refused, and taken back meanwhile: it's gone)
+      if (y.then) Object.assign(y, { body: { ...y.body, ...y.then }, then: null });
       put(Object.assign(y, { status: r.status, error: r.why || "" }, cur ? { state: "conflict", current: cur } : { state: "failed" }));
       return y.state;
-    }).catch(e => { if (e.out === undefined) throw e; if (e.out === "sent" || e.out === "no") GONE.add(x.key); return e.out; });
+    }).catch(e => { if (e.out === undefined) throw e; if (e.out === "sent" || e.out === "no") GONE.add(x.key); return e.out === "then" ? "wait" : e.out; });      // (then: not stored, so the note goes out again under its key)
     RUN.delete(x.key);
     h.done(kind, x, r, !!told);
     if (told) told(kind === "wait" || kind === "theirs" || (kind === "gone" && !ok) ? null : r);
@@ -170,6 +176,14 @@ function csOutbox(h) {
     loose: x => MEM.some(y => y.key === x.key),
     /** when the next entry is ready to go (ms), 0 = nothing waits. busy: another tab or the worker is sending it now */
     due: () => { const t = Date.now(), l = heads(last).filter(x => !RUN.has(x.key)).map(x => Math.max(1, x.next || 0, held(x, t) ? x.busy : 0)); return l.length ? Math.min(...l) : 0; },
+    /** a note that still waits: its new text, or null = it goes. One that went out may have arrived, so the change to it goes out behind it
+     *  (then), once the server has told its number. false: it isn't here any more, it was sent */
+    amend: (key, text) => work((l, put, del) => {
+      const y = l.find(x => x.key === key && x.state === "pending"); if (!y) return false;
+      const out = y.out || TRIED.has(key);
+      if (!out && text == null) del(y); else put(Object.assign(y, out ? { then: text === y.body.text ? null : { text } } : { body: { ...y.body, text } }, { rev: (y.rev || 0) + 1 }));
+      return true;
+    }),
     /** someone decides about an entry: fn(entry) -> what it becomes, sent again as a new change; null = it goes */
     edit: (seq, fn) => work((l, put, del) => {
       const y = l.find(x => x.seq === seq), z = y && fn(y); if (!y) return;
@@ -601,10 +615,10 @@ function csOutbox(h) {
   /** the queue as it is now. A change whose page still waits for the answer isn't "waiting", as far as anyone can see */
   function seen(l) {
     OB = l.filter(x => !Q.waiting(x));
-    const all = l.map(x => x.key + x.state).join();
+    const all = l.map(x => x.key + x.state + (x.rev || "")).join();
     if (all !== obAll && !obQuiet) lsPut("cs:ob", String(Date.now()));        // (other tabs look again: "storage" below)
     obAll = all;
-    const sig = JSON.stringify(OB.map(x => [x.key, x.state, x.tries, Q.sending(x)]));
+    const sig = JSON.stringify(OB.map(x => [x.key, x.state, x.tries, x.rev, Q.sending(x)]));
     if (sig === obSig) return;
     obSig = sig; obChanged();
   }
@@ -612,7 +626,7 @@ function csOutbox(h) {
   let tally = null;
   function done(kind, x, r, told) {
     if (r.status > 0 && r.status < 500) markOk(); else if (!r.status) markFail();
-    if (told || kind === "again" || kind === "wait" || kind === "theirs" || kind === "gone") return;
+    if (told || kind === "again" || kind === "then" || kind === "wait" || kind === "theirs" || kind === "gone") return;
     if (!tally) { tally = { sent: 0, conflict: 0, failed: 0 }; setTimeout(function say() { if (OB.some(Q.sending)) return setTimeout(say, 300); const t = tally; tally = null; sentToast(t.sent, t.conflict, t.failed); }, 300); }
     tally[kind]++;
     if (kind === "sent") document.dispatchEvent(new CustomEvent("cs:sent", { detail: { path: x.path, method: x.method, data: r.d } }));
@@ -629,6 +643,15 @@ function csOutbox(h) {
   /** this tab, also after a reload: who holds an outbox entry, whose a step of picks.js is */
   Object.defineProperty(S, "tab", { get() { if (!TAB) try { TAB = sessionStorage.getItem("cs:tab"); if (!TAB) sessionStorage.setItem("cs:tab", TAB = csUuid()); } catch (e) { TAB = TAB || csUuid(); } return TAB; } });
   S.pending = f => (S.mode === "browser" ? pendingMine() : COB).filter(x => !f || f(x));
+  /** a waiting note (its `key` from S.pending) gets another text, or null = it goes. false: it was sent just now */
+  S.amend = async (key, text) => {
+    if (S.mode === "browser") {
+      let ok; try { ok = await Q.amend(key, text); } catch (e) { throw Object.assign(new Error(`This ${DEV}'s storage is full, so the change isn't saved.`), { status: 400 }); }
+      flush(); return ok;
+    }
+    try { await ctl("PATCH", "outbox/" + key, { text }); } catch (e) { if (e.status !== 404) throw e; await refresh(); return false; }
+    await clientOutbox(S.status, true); return true;
+  };
   // client mode: the Client's changes (GET client/v1/outbox: waiting, conflicts, rejected, held for another server).
   // COB = the ones still to be sent here, in the browser outbox's shape, so pages can draw them (S.pending)
   const CL = { items: null, at: 0, sig: "" };
@@ -645,7 +668,8 @@ function csOutbox(h) {
     if (n) { try { const r = await ctl("GET", "outbox"); l = Array.isArray(r) ? r : (r && r.items) || []; } catch (e) { return; } }
     CL.items = l;
     COB = l.filter(x => (x.state === "queued" || x.state === "sending") && !cHeld(x)).map(x => ({ id: x.id, method: x.method,
-      path: String(x.path || "").replace(/^\/?app\/v1\//, "").split("?")[0], body: x.body, at: (x.created || Date.now() / 1000) * 1000, state: "pending" }));
+      path: String(x.path || "").replace(/^\/?app\/v1\//, "").split("?")[0], body: x.body, at: (x.created || Date.now() / 1000) * 1000, state: "pending",
+      key: "then" in x ? String(x.id) : null, then: x.then }));                // (an older Client can't change what waits)
     paint();
     document.dispatchEvent(new CustomEvent("cs:outbox"));
   }
@@ -654,7 +678,7 @@ function csOutbox(h) {
     if (S.mode !== "client") return mineOB().map(x => Object.assign({}, x, { ref: "b" + x.seq }, Q.sending(x) ? { state: "sending" } : null));
     return (CL.items || []).filter(x => x.state !== "sent").map(x => { const r = x.response;
       return { ref: "c" + x.id, id: x.id, method: x.method, path: String(x.path || "").replace(/^\/?app\/v1\//, ""), body: x.body,
-        at: (x.created || Date.now() / 1000) * 1000, state: x.state === "queued" ? "pending" : x.state, tries: x.attempts || 0, error: x.error,
+        then: x.then, at: (x.created || Date.now() / 1000) * 1000, state: x.state === "queued" ? "pending" : x.state, tries: x.attempts || 0, error: x.error,
         current: (r && r.detail && typeof r.detail === "object" && r.detail.current) || null, server: x.server, held: cHeld(x) }; });
   }
   function obChanged() { paint(); document.dispatchEvent(new CustomEvent("cs:outbox")); }
@@ -701,12 +725,14 @@ function csOutbox(h) {
   function obLabel(it) {
     const p = String(it.path || "").replace(/^\/?app\/v1\//, "").split("?")[0], b = it.body || {}, m = p.match(/^events\/([^/]+)\/(.+)$/), sub = m ? m[2] : p;
     const team = t => t ? `team ${num(t)}` : "", match = k => k ? shortKey(k) : "";
-    if (/^notes$/.test(sub) && it.method === "POST") return { t: `Note${b.team || b.match ? " on " + [team(b.team), match(b.match)].filter(Boolean).join(", ") : ""}`, x: b.text };
+    if (/^notes$/.test(sub) && it.method === "POST") return it.then && it.then.text == null ? { t: "Delete a note", x: b.text } : { t: `Note${b.team || b.match ? " on " + [team(b.team), match(b.match)].filter(Boolean).join(", ") : ""}`, x: (it.then || b).text };
     if (/^notes\/\d+$/.test(p)) return it.method === "PATCH" ? { t: "Note edit", x: b.text } : { t: "Delete a note" };
     if (/^notes\/\d+\/restore$/.test(p)) return { t: "Restore a note" };
     if (/^picklists\//.test(sub)) return { t: "Picklist", x: b.data ? [plural((b.data.stars || []).length, "star"), `${(b.data.dnp || []).length} do-not-pick`, (b.data.taken || []).length ? `${b.data.taken.length} taken` : "", Object.keys(b.data.tiers || {}).length ? `${plural(Object.keys(b.data.tiers).length, "first or second pick")}` : ""].filter(Boolean).join(", ") : "" };
-    if (/^overrides\//.test(sub)) return { t: `${it.method === "DELETE" ? "Clear robot corrections" : "Robot correction"} · ${match(decodeURIComponent(sub.split("/")[1]))}`,
-      x: it.method === "DELETE" ? "" : ["red", "blue"].map(a => b[a] && Object.keys(b[a]).length ? `${a}: ` + Object.entries(b[a]).map(([i, t]) => `robot #${i} → ${num(t)}`).join(", ") : "").filter(Boolean).join("; ") };
+    if (/^overrides\//.test(sub)) {      // (only what it changes: the entry names every robot it knows of)
+      const x = ["red", "blue"].map(a => { const l = Object.entries(b[a] || {}).filter(([i, t]) => ((b.base && b.base[a]) || {})[i] !== t); return l.length ? `${a}: ` + l.map(([i, t]) => `robot #${i} → ${num(t)}`).join(", ") : ""; }).filter(Boolean).join("; ");
+      return { t: `${x ? "Robot correction" : "Clear robot corrections"} · ${match(decodeURIComponent(sub.split("/")[1]))}`, x };
+    }
     if (/^override-requests\//.test(sub)) return { t: /approve$/.test(sub) ? "Approve a robot correction" : "Reject a robot correction" };
     return { t: `${it.method} ${p}` };
   }
@@ -936,7 +962,7 @@ function csOutbox(h) {
     // (not while the Connect page uses a connection key: it changes the server and signs in itself, then re-routes)
     // (a session that ended by itself leaves local_user: the pages stay, with one bar to sign in again)
     if (a.signed_in && !b.signed_in && !KEYFLOW) { if (!b.local_user) toast("Signed out of the server.", { kind: "warn" }); if (CS.user && CS.reauth) CS.reauth(); }
-    if (was && !a.last_sync && b.last_sync && !document.querySelector("#csvenue .vcard")) { const l = b.events || []; toast(`${l.length === 1 ? evLabelOf(l[0]) : `Your team's data (${plural(l.length, "competition")})`} is on this computer now. You can lose Wi-Fi.`, { kind: "good" }); }
+    if (was && !a.last_sync && b.last_sync && !document.querySelector("#csvenue .vcard")) { const l = evGot(b), late = evLate(b); toast(l.length ? `${l.length === 1 ? evLabelOf(l[0]) : `Your team's data (${plural(l.length, "competition")})`} is on this computer now. You can lose Wi-Fi.${late ? " " + late : ""}` : `Connected. ${late || "The competition is copied here once the server has built it."}`, { kind: "good", ms: late ? 9000 : undefined }); }
     if ((!a.server !== !b.server || (!a.signed_in && b.signed_in && (!CS.user || expired()))) && !KEYFLOW) { if (CS.reauth) CS.reauth(); }
     if (!a.outbox && b.outbox) { outboxSince = Date.now(); outboxOff = false; }
     if ((a.outbox && !a.online) || (b.outbox && !b.online)) outboxOff = true;
@@ -957,6 +983,9 @@ function csOutbox(h) {
     sentToast(sent, nc, fresh.length - nc);
   }
   const evLabelOf = e => e.name || evName(e.key);
+  /** the Client's competitions with something to show; the server may not have built one yet, and then nothing of it is here */
+  const evNone = e => (e.own ?? e.files) === 0, evGot = st => (st.events || []).filter(e => !evNone(e));
+  const evLate = st => { const l = (st.events || []).filter(evNone); return l.length ? `${l.length === 1 ? evLabelOf(l[0]) : plural(l.length, "competition")} ${l.length === 1 ? "is" : "are"} copied here once the server has built ${l.length === 1 ? "it" : "them"}.` : ""; };
   function startClient() {
     lastErrs = JSON.stringify(((S.status && S.status.errors) || []).map(e => `${e.kind}:${e.id || ""}:${e.time || ""}:${e.message || ""}`));
     mountChrome();
@@ -1097,6 +1126,7 @@ function csOutbox(h) {
       const l = document.getElementById("connlive");
       if (l && lastKey && Date.now() - NET.toastAt > 1500) l.textContent = `Connection: ${st.k === "sync" ? "syncing" : st.t}`;
       lastKey = st.k;
+      document.querySelectorAll(".hlp").forEach(w => w.refill && w.refill());             // the data chip: Live or Saved
     }
     for (const u of [...UIS]) { if (!u.el.isConnected) UIS.delete(u); else u.render(); }
     if (asof) paintAsOf();
@@ -1233,10 +1263,11 @@ function csOutbox(h) {
     const k = "cs:venue:client:" + st.server, was = lsGet(k); if (was === "ok") return "";
     if (st.last_sync && was !== "new") { lsPut(k, "ok"); return ""; }        // (it was complete before this card existed)
     if (was !== "new") lsPut(k, "new");
-    const ev = st.events || [], pc = syncPct(st.progress);
+    const ev = evGot(st), late = esc(evLate(st)), pc = syncPct(st.progress);
     if (!st.last_sync) return vcard({ t: `Copying your team's data to this computer${pc != null ? `: ${pc}%` : "…"}`, d: st.online ? "Stay on Wi-Fi until this says it's done. You can use the app meanwhile." : "The server can't be reached right now. It goes on by itself when it can.", pc: pc == null ? 0 : pc });
+    if (!ev.length) return vcard({ t: "Connected to your team's server", d: late || "The competition is copied here once the server has built it." });
     return vcard({ ok: true, t: `${ev.length === 1 ? `${esc(evLabelOf(ev[0]))} is` : `${plural(ev.length, "competition")} are`} on this computer now (${fmtB(clientBytes(st).total)})`,
-      d: `Every page opens without Wi-Fi, as of ${esc(clock(st.last_sync * 1000))}; it updates by itself when you're connected. ${(st.media || "none") === "none" ? `Match videos aren't included (<a href="#/settings">change that</a>).` : "Match videos follow in the background."}`, x: k });
+      d: `Every page opens without Wi-Fi, as of ${esc(clock(st.last_sync * 1000))}; it updates by itself when you're connected. ${late ? late + " " : ""}${(st.media || "none") === "none" ? `Match videos aren't included (<a href="#/settings">change that</a>).` : "Match videos follow in the background."}`, x: k });
   }
 
   // ---- live panels: the sheet body and the Settings sections re-render themselves on every state change
@@ -1630,7 +1661,7 @@ function csOutbox(h) {
       const inUse = altInUse(st);
       alt.innerHTML = (st.alt_servers || []).length ? `<p class="cx-note">${inUse ? `${CS.icon("warn", "ico")} Using <b>${esc(S.host(inUse))}</b> now: ${esc(S.host(st.server))} isn't answering. ` : ""}Other addresses of this server, used when this one can't be reached: ${(st.alt_servers || []).map(a => `<span class="code">${esc(S.host(a))}</span>`).join(", ")}.</p>` : "";
       acct.innerHTML = !st.server ? `<span class="muted">Set the server first.</span>` : st.signed_in && st.user
-        ? `<span>Signed in as <b>${esc(st.user.display_name || "")}</b> · ${esc(st.user.role || "")}</span><button type="button" data-act="logout">Sign out</button>`
+        ? `<span>Signed in as <b>${esc(st.user.display_name || st.user.username || "")}</b> · ${esc(st.user.role || "")}</span><button type="button" data-act="logout">Sign out</button>`
         : `<span class="muted">Not signed in.</span><a class="cmp-btn primary" href="#/login">Sign in</a>`;
       const si = st.server_info;
       sy.innerHTML = `${stLine(p)}${progress(p)}<div class="cx-acts"><button type="button" class="primary" data-act="sync"${!st.server || !st.signed_in || st.syncing || !st.online ? " disabled" : ""}>Sync now</button>
@@ -1816,6 +1847,8 @@ function csOutbox(h) {
       } catch (x) {
         const other = p.server !== home && !p.bare ? p.server : null, h1 = $app.querySelector("h1"), a = [401, 403, 404, 410].includes(x.status);
         const u = $app.querySelector("[data-use]"); if (u && a) u.remove(); else if (u) u.disabled = false;
+        // their own invite again (it sits in their chat, and is how they open the app)
+        if (me && x.status === 401 && !other) { toast(`You're already signed in as ${who(me)}. A link works once: this one was used before or has expired.`, { ms: 9000 }); location.hash = "#/"; return; }
         if (f0()) { f0().hidden = false; if (h1 && !me) h1.textContent = "That didn't work"; }
         say("bad", other && a ? `This key is for ${esc(S.host(other))}. <a href="${esc(`${other}/#/connect?k=${enc(p.key)}`)}">Open it there</a>` : esc(keyErr(x)));
       } finally { busy = false; }
@@ -1935,6 +1968,6 @@ function csOutbox(h) {
       finally { busy = KEYFLOW = false; if (kbtn.isConnected) { kbtn.disabled = false; kin.readOnly = false; } }
     }
     kf.onsubmit = e => { e.preventDefault(); useKey(); };
-    if (link) { kin.value = link; const p = preview(); if (p.error) sayK("bad", `${CS.icon("warn", "ico")}<span>${esc(p.error)}</span>`); else if (!here) kbtn.focus(); } else kin.focus();      // (signed in already: one stray Enter must not accept a link)
+    if (link) { kin.value = link; const p = preview(); if (p.error) sayK("bad", `${CS.icon("warn", "ico")}<span>${esc(p.error)}</span>`); else if (!here && (!st.server || cAddrs().includes(p.server))) kbtn.focus(); } else kin.focus();      // (one stray Enter must not sign somebody else in here, or move a computer that has a server)
   });
 })();

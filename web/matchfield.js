@@ -287,7 +287,7 @@ button.mf-big:hover, button.mf-pp:hover { background: var(--accent-fill, var(--a
     }
     function rowHtml(r) {
       const us = r.team === US, on = S.sel === r.team, dim = S.sel && !on, t = r.tele || {}, cy = t.cycles_per_shift, cn = t.cycles_n, h = habits[r.team] || {}, st = !done && h.start && h.start.of ? h.start : null;
-      const facts = [st && ["Starts", `${st.text} (${st.n} of ${st.of})`], !done && h.zone && ["Scores from", h.zone], jobOf(r) && ["Hub off", jobOf(r)]].filter(Boolean);
+      const facts = [st && ["Starts", CS.say && CS.say.start ? CS.say.start(st) : `${st.text} (${st.n} of ${st.of})`], !done && h.zone && ["Scores from", h.zone], jobOf(r) && ["Hub off", jobOf(r)]].filter(Boolean);
       const cyc = cy ? `<div class="mf-cyc-h">Usual cycles per shift${cn && cn.n ? `, from ${cn.n} of ${plural(cn.of, "match", "matches")}` : ""}</div>
         <div class="mf-cyc">${CYS.map(k => { const c = cy[k]; return `<span data-cy="${k}" style="--c:${PHC[k]}"${c ? ` title="${H(PHN[k])}: ${n0(c.mean, 1)} cycles, give or take ${n0(c.sd, 1)}"` : ""}>${CYL[k]}<b>${c ? n0(c.mean, 1) : "–"}</b><small>${c && c.sd != null ? "±" + n0(c.sd, 1) : ""}</small></span>`; }).join("")}</div>` : "";
       const sn = PREDICT && S.view !== "actual" && r.start && r.start.stand_in ? `<span class="mf-st" title="${H(r.start.basis || "")}">${r.start.default ? "default spot" : "usual spot"}: estimate</span>` : "";
