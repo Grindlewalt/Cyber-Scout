@@ -117,20 +117,22 @@ def target_path(root: str, rel: str) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ logging
-def setup_logging(log_dir: str, level: str = "INFO"):
+def setup_logging(log_dir: str, level: str = "INFO", console: bool = True):
     ensure_dir(log_dir)
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
     root = logging.getLogger("cyberscout")
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
     for h in list(root.handlers):
         root.removeHandler(h)
+        h.close()                                        # (else its log file stays open)
     fh = logging.handlers.RotatingFileHandler(os.path.join(log_dir, "client.log"), maxBytes=1_000_000, backupCount=5,
                                               encoding="utf-8")
     fh.setFormatter(fmt)
     root.addHandler(fh)
-    ch = logging.StreamHandler()
-    ch.setFormatter(fmt)
-    root.addHandler(ch)
+    if console:
+        ch = logging.StreamHandler()
+        ch.setFormatter(fmt)
+        root.addHandler(ch)
     root.propagate = False
     return root
 

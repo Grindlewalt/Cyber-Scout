@@ -839,5 +839,121 @@ class TestPlainHttp(unittest.TestCase):
         self.assertFalse(_plain_http(OSError("wrong version number")))
 
 
+class TestSignedOutByTheServer(Base):
+    """The sign-in ran out on the server: this computer's copy stays open, changes wait (CS-1)."""
+
+    NOTES = f"/app/v1/events/{EV}/notes"
+
+    def expire(self):
+        self.login()
+        self.fs.state.notes.append({"id": 1, "text": "fast"})
+        self.assertEqual(self.c.req("GET", self.NOTES)[0], 200)       # a read this computer now has a copy of
+        self.fs.state.sessions.clear()
+
+    def test_the_copy_stays_readable_and_changes_wait(self):
+        self.expire()
+        code, h, b = self.c.req("GET", self.NOTES, raw=True)
+        self.assertEqual((code, h["X-CS-Offline"]), (200, "1"))
+        self.assertEqual(json.loads(b)[0]["text"], "fast")
+        s = self.status()
+        self.assertEqual((s["signed_in"], s["user"]), (False, None))
+        self.assertEqual(s["local_user"], {"display_name": "Scout One", "role": "scout"})
+        d = self.c.req("GET", "/app/v1/session")[1]                    # (what the pages ask first)
+        self.assertIsNone(d["user"])
+        self.assertEqual(d["local_user"]["display_name"], "Scout One")
+        t0 = time.time()
+        code, d = self.c.req("POST", f"/app/v1/events/{EV}/notes", {"text": "climbs"})
+        self.assertEqual((code, d["queued"]), (202, True))
+        self.assertLess(time.time() - t0, 3)
+        self.assertEqual(self.c.req("GET", "/app/v1/never-read")[0], 401)            # nothing to show: says sign in
+        # after a restart too
+        with open(os.path.join(self.app.data_dir, "session.json")) as f:
+            self.assertEqual(json.load(f)["local_user"]["username"], "scout")
+        self.login()
+        self.wait(lambda: len(self.fs.state.notes) == 2, "the queued note")
+        self.assertIsNone(self.status()["local_user"])
+
+    def test_signing_out_ends_it(self):
+        self.expire()
+        self.sync()
+        self.assertTrue(self.status()["local_user"])
+        self.assertEqual(self.c.req("POST", "/client/v1/logout", {})[0], 200)
+        self.assertIsNone(self.status()["local_user"])
+        self.assertEqual(self.c.req("GET", self.NOTES)[0], 401)           # the copy went with the sign-out
+
+    def test_a_disabled_account_ends_it(self):
+        self.login()
+        ss = self.app.session
+        ss.absorb_session_json({"user": None, "csrf": "x", "ended": "disabled"})
+        self.assertIsNone(ss.local_user)
+
+
+class TestDeadWifi(Base):
+    def test_a_read_with_a_copy_answers_fast(self):
+        """Connected, but nothing comes back (OFF-1): a page isn't kept waiting for what this computer already has."""
+        self.login()
+        notes = f"/app/v1/events/{EV}/notes"
+        self.assertEqual(self.c.req("GET", notes)[0], 200)
+        self.settle()
+        for path in ("/app/v1/session", notes):
+            self.app.engine.set_online(True)
+            self.fs.state.latency = 12
+            t0 = time.time()
+            code, d = self.c.req("GET", path)
+            self.assertEqual(code, 200)
+            self.assertLess(time.time() - t0, 8, path)
+        self.wait(lambda: not self.app.engine.online, "offline")
+        self.fs.state.latency = 0
+
+    def test_one_slow_read_is_not_offline(self):
+        self.login()
+        notes = f"/app/v1/events/{EV}/notes"
+        self.c.req("GET", notes)
+        self.settle()
+        self.fs.state.slow_path = (notes, 6)
+        code, h, b = self.c.req("GET", notes, raw=True)
+        self.assertEqual((code, h["X-CS-Offline"]), (200, "1"))
+        self.wait(lambda: not self.app.engine.doubting, "the check")
+        self.assertTrue(self.app.engine.online)
+
+
+class TestServerAddresses(Base):
+    def test_learned_after_signing_in(self):
+        lan = "http://192.168.1.20:7560"
+        self.fs.state.addresses = [self.fs.url, lan, "https://scout.example.org"]
+        self.login()
+        self.sync()
+        self.wait(lambda: self.app.config["alt_servers"], "addresses")
+        self.assertEqual(self.app.config["alt_servers"], [lan, "https://scout.example.org"])
+
+    def test_merge(self):
+        from csclient.sync import merge_addresses as mg
+        S, T, L = "https://scout.example.org", "https://two.example.org", "http://192.168.1.20:7560"
+        self.assertEqual(mg(S, [], [], [{"url": S}, {"url": T}]), {"alt_servers": [T], "learned_servers": [T]})
+        self.assertIsNone(mg(S, [T], [T], [{"url": T}]))
+        self.assertIsNone(mg(S, [], [], [{"url": L}]))                            # not from https to plain http
+        self.assertEqual(mg(L, [], [], [S])["alt_servers"], [S])
+        self.assertIsNone(mg(S, [], [T], [T]))                                    # the user removed it: it stays away
+        self.assertEqual(mg(S, [L, T], [T], []), {"alt_servers": [L], "learned_servers": []})    # typed stays, stale goes
+        self.assertIsNone(mg(S, [], [], ["not a url", 5, None]))
+
+
+class TestStoredSettings(unittest.TestCase):
+    def cfg(self, **d):
+        from csclient.store import Config
+        tmp = tempfile.mkdtemp(prefix="csc-cfg-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "config.json"), "w") as f:
+            json.dump(d, f)
+        return Config(tmp)
+
+    def test_the_old_100_mb_question_is_gone(self):
+        self.assertEqual(self.cfg(process_warn_mb=100, process=True)["process_warn_mb"], 0)
+        self.assertEqual(self.cfg(process_warn_mb=50, process=True)["process_warn_mb"], 50)     # someone chose that
+        self.assertEqual(self.cfg(v=2, process_warn_mb=100)["process_warn_mb"], 100)             # chosen since
+        self.assertEqual(self.cfg(process_mode="track", process=True)["process_mode"], "track")
+        self.assertEqual(self.cfg(process_mode="track", process=False)["process_mode"], "auto")
+
+
 if __name__ == "__main__":
     unittest.main()

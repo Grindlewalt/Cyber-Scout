@@ -1,8 +1,8 @@
 """Stop and Uninstall (POST /client/v1/quit, /client/v1/uninstall): what site/tools/get-client.sh / get-client.ps1
 installed and how to undo it. The login item (macOS LaunchAgent com.cyberscout.client, Linux systemd user unit
-cyberscout-client.service, Windows Startup shortcut "Cyber-Scout Client.lnk"), the program file, its folder (only
-when it holds nothing but the program and logs/) and, when asked, the data folder (only the files the Client makes
-there). Nothing else is ever removed, and nothing through a symbolic link. Platform, paths, environment and how
+cyberscout-client.service, Windows Startup shortcut "Cyber-Scout Client.lnk"), the "Cyber-Scout" icon people open the
+app with (launchers()), the program file, its folder (only when it holds nothing but the program and logs/) and, when
+asked, the data folder (only the files the Client makes there). Nothing else is ever removed, and nothing through a symbolic link. Platform, paths, environment and how
 commands run are injectable (tests)."""
 import logging
 import os
@@ -17,11 +17,15 @@ log = logging.getLogger("cyberscout.install")
 LABEL = "com.cyberscout.client"
 UNIT = "cyberscout-client.service"
 LNK = "Cyber-Scout Client.lnk"
+# the icon: ~/Applications/Cyber-Scout.app, Cyber-Scout.lnk (Desktop and Start menu), cyber-scout.desktop
+APP, APP_ID = "Cyber-Scout.app", "com.cyberscout.client.launcher"
+APP_LNK = "Cyber-Scout.lnk"
+DESKTOP = "cyber-scout.desktop"
 PROGRAM_NAMES = ("cyberscout-client", "cyberscout-client.exe")     # what the install scripts call it
 OUT_LOG = "client.out"                    # get-client.sh: launchd / systemd / nohup output in <dir>/logs/
 JUNK = (".DS_Store", "Thumbs.db", "desktop.ini")
 # what the Client keeps in its data folder (README "Storage"); anything else there is someone else's and stays
-DATA_ENTRIES = ("config.json", "client.lock", "session.json", "client.sqlite3", "client.sqlite3-wal",
+DATA_ENTRIES = ("config.json", "client.lock", "session.json", "machine.json", "client.sqlite3", "client.sqlite3-wal",
                 "client.sqlite3-shm", "client.sqlite3-journal", "site", "state", "parts", "tmp", "web", "logs",
                 "processing")
 SOURCE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -98,6 +102,77 @@ class Install:
     def startup_lnk(self):
         appdata = self.env.get("APPDATA") or os.path.join(self.home, "AppData", "Roaming")
         return os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", LNK)
+
+    def _desktops(self):
+        """Windows: where the Desktop folder may be (OneDrive moves it; the registry says where to)."""
+        out = [os.path.join(self.home, "Desktop")]
+        for k in ("OneDrive", "OneDriveCommercial", "OneDriveConsumer"):
+            if self.env.get(k):
+                out.append(os.path.join(self.env[k], "Desktop"))
+        if os.name == "nt" and self.env is os.environ:
+            try:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer"
+                                                              r"\User Shell Folders") as k:
+                    out.append(os.path.expandvars(winreg.QueryValueEx(k, "Desktop")[0]))
+            except OSError:
+                pass
+        return out
+
+    def launchers(self):
+        """The "Cyber-Scout" icons that open this program (made by the install scripts), nobody else's."""
+        if self.os == "mac":
+            c = [os.path.join(self.home, "Applications", APP)]
+        elif self.os == "linux":
+            c = [os.path.join(self.env.get("XDG_DATA_HOME") or os.path.join(self.home, ".local", "share"),
+                              "applications", DESKTOP)]
+        else:
+            appdata = self.env.get("APPDATA") or os.path.join(self.home, "AppData", "Roaming")
+            c = [os.path.join(d, APP_LNK) for d in
+                 [os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs")] + self._desktops()]
+        out = []
+        for p in c:
+            if os.path.lexists(p) and os.path.normcase(p) not in map(os.path.normcase, out) and self._opens_us(p):
+                out.append(p)
+        return out
+
+    def _opens_us(self, p):
+        if not self.program:
+            return False
+        if self.os == "win":
+            return self._lnk_names_program(p) or self._same(self._win_default())
+        if self.os == "linux":
+            return self._same(self._desktop_program(p)) or self._names(p, UNIT) and self.login_item()[0] == "systemd"
+        try:
+            with open(os.path.join(p, "Contents", "Info.plist"), "rb") as f:
+                if plistlib.load(f).get("CFBundleIdentifier") != APP_ID or os.listdir(p) != ["Contents"]:
+                    return False
+            exe = os.path.join(p, "Contents", "MacOS")
+            files = [os.path.join(exe, n) for n in os.listdir(exe)]
+        except Exception:                           # (not an app, or one we didn't make)
+            return False
+        return any(self._names(f, self.program) or self._names(f, LABEL) and self.login_item()[0] == "launchagent"
+                   for f in files)
+
+    @staticmethod
+    def _names(path, text):
+        try:
+            with open(path, "rb") as f:
+                return text.encode() in f.read(256 * 1024)
+        except OSError:
+            return False
+
+    @staticmethod
+    def _desktop_program(p):
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.startswith("Exec="):
+                        args = shlex.split(line[len("Exec="):])
+                        return args[0] if args else None
+        except (OSError, ValueError):
+            pass
+        return None
 
     def under(self):
         """The login item that started this process: "launchagent" (launchd sets XPC_SERVICE_NAME to the job's
@@ -232,8 +307,19 @@ class Install:
                 refuse(p, e.strerror or str(e))
                 return False
 
-        # the login item, so nothing starts the client again
+        # the icon, then the login item, so nothing starts the client again
         kind, item = self.login_item()
+        for p in self.launchers():
+            if _is_link(p):
+                refuse(p, "a symbolic link")
+            elif os.path.isdir(p):                            # (Cyber-Scout.app: a folder with our identifier)
+                try:
+                    shutil.rmtree(p)
+                    removed.append(p)
+                except OSError as e:
+                    refuse(p, e.strerror or str(e))
+            else:
+                rm(p)
         if item and _is_link(item):
             refuse(item, "a symbolic link")
         elif item:

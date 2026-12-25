@@ -17,7 +17,8 @@ a = Analysis(
     datas=[(WEB, "web_bundle")],
     hiddenimports=["csclient", "csclient.app", "csclient.web", "csclient.sync", "csclient.net", "csclient.mirror",
                    "csclient.store", "csclient.util", "csclient.processor", "csclient.procui", "csclient.gpu",
-                   "csclient.procsetup", "csclient.procnet", "csclient.clipper", "csclient.install"],
+                   "csclient.procsetup", "csclient.procnet", "csclient.clipper", "csclient.install", "csclient.machine",
+                   "csclient.awake"],
     excludes=["tkinter", "unittest", "pydoc", "doctest", "pdb", "lib2to3", "test", "idlelib", "turtle"],
     noarchive=False,
 )
@@ -29,7 +30,10 @@ exe = EXE(
     a.datas,
     [],
     name="cyberscout-client",
-    console=True,                 # a terminal window shows the address + log; closing it stops the client
+    console=True,                 # started in a terminal it prints there (--join, --version, the address and the log)
+    # Windows, started from an icon or at login: no console window, which people closed (that ended the Client).  The log
+    # is in the data folder (logs/client.log)
+    hide_console="hide-early" if sys.platform == "win32" else None,
     strip=False,
     upx=False,
     runtime_tmpdir=None,

@@ -17,7 +17,9 @@ from urllib.parse import quote, unquote, urlsplit
 
 from . import VERSION
 from .install import NotInstalled
+from .machine import MODES
 from .net import MUTATING, Conn, HTTPError, NetError, detail_text
+from .processor import CantStart
 from .store import MEDIA_MODES, normalize_server
 from .util import safe_relpath, target_path
 
@@ -33,7 +35,9 @@ EVENT_RE = re.compile(r"^[0-9]{4}[a-z0-9]{1,16}$")
 KEY_MAX = 64                                     # a connection key, e.g. 7KQ2-M9XA-P4HD-W8NE (the server checks it)
 # writes whose answer is the point (an admin's "Make key": the key is only in the answer): straight to the server, never
 # queued (offline: 503)
-DIRECT_RE = re.compile(r"^/users/[^/]+/connect-key$")
+DIRECT_RE = re.compile(r"^/(?:users/[^/]+/connect-key|machines(?:/join|/[^/]+/key)?)$")
+READ_S, CACHED_READ_S = 120, 4                   # time limit of a read; with an answer at hand (a saved copy, who was signed
+                                                 # in): Wi-Fi that is connected but dead must not keep a page waiting
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
        "font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://i.ytimg.com "
@@ -378,6 +382,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except NetError as e:
             app.engine.set_online(False, str(e))
             return self.send_json(404, {"detail": "not in the local copy (offline)"}, csp=CSP_DATA)
+        if r.status == 401 and app.session.local_user:
+            r.close(broken=True)
+            return self.send_json(404, {"detail": "not in the local copy (sign in again to load it)"}, csp=CSP_DATA)
         try:
             self.send_response(r.status)
             for k in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"):
@@ -432,13 +439,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.forward(method, full, body, sub)
             return self.queue_write(method, full, body)
         # reads
+        row = app.db.cache_get(full)
         if app.engine.online:
-            r = self.forward(method, full, body, sub, answer=False)
+            known = row is not None or sub == "/session" and (app.session.user or app.session.local_user)
+            r = self.forward(method, full, body, sub, answer=False, timeout=CACHED_READ_S if known else READ_S,
+                             saved=row is not None)
             if r is not None:
                 return r
         if sub == "/session":
             return self.send_session(app.session.d.get("session"), offline=True)
-        row = app.db.cache_get(full)
         if row is not None and method in ("GET", "HEAD"):
             data = bytes(row["body"] or b"")
             data = self._rewrite_csrf(data, row["ctype"])
@@ -465,21 +474,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return data
         if isinstance(d, dict) and "csrf" in d:
             d["csrf"] = self.app.config["local_csrf"]
+            if "user" in d:
+                self._local_user(d)
             return json.dumps(d).encode()
         return data
+
+    def _local_user(self, sess):
+        """A /session answer without a user, after the server ended the sign-in: whose copy this computer still has."""
+        lu = self.app.session.local_user
+        if lu and not sess.get("user"):
+            sess["local_user"] = lu
 
     def send_session(self, sess, offline=False):
         app = self.app
         d = dict(sess or {"setup_required": False, "setup_code_required": False, "user": None,
                           "configured": True, "lockdown": False, "network": "lan", "passwordless_ok": False})
         d["csrf"] = app.config["local_csrf"]
+        self._local_user(d)
         if offline:
             d["offline"] = True
         return self.send_json(200, d, cookies=[self.page_cookies()[1]])
 
-    def forward(self, method, full, body, sub, answer=True, extra_headers=None):
-        """Send one request to the server with our session. answer=False (reads): returns None after answering, or
-        a falsy-but-not-None marker when the server could not be reached (caller falls back to the cache)."""
+    def forward(self, method, full, body, sub, answer=True, extra_headers=None, timeout=READ_S, saved=False):
+        """Send one request to the server with our session. answer=False (reads): returns True after answering, None
+        when the caller should answer from the saved copy instead: the server could not be reached, or (saved: there is
+        such a copy) the sign-in ran out."""
         app = self.app
         h = {k: self.headers[k] for k in self.headers.keys() if k.lower() in FWD_HEADERS}
         h.update(extra_headers or {})
@@ -487,18 +506,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             h["Idempotency-Key"] = str(uuid.uuid4())
         gen = app.session.gen if method == "GET" else None     # a read must not undo a sign-in made meanwhile
         try:
-            r = app.server.call(method, full, body=body or None, headers=h, timeout=120,
+            r = app.server.call(method, full, body=body or None, headers=h, timeout=timeout,
                                 ctype=self.headers.get("Content-Type"), gen=gen)
+            if r.status == 401 and app.session.user and not sub.startswith("/auth/"):
+                self._session_check()                  # signed out by the server: status says so from now on
             if r.status == 403 and method in MUTATING and "csrf" in detail_text(r.body).lower():
                 app.server.refresh_session()
-                r = app.server.call(method, full, body=body or None, headers=h, timeout=120,
+                r = app.server.call(method, full, body=body or None, headers=h, timeout=timeout,
                                     ctype=self.headers.get("Content-Type"))
         except NetError as e:
-            app.engine.set_online(False, str(e))
+            if timeout < READ_S and "time" in str(e).lower():      # (timed out: only this one may be slow)
+                app.engine.doubt()
+            else:
+                app.engine.set_online(False, str(e))
             if answer:
                 return self.send_json(503, {"offline": True, "detail": f"can't reach the server: {e}"})
             return None
         app.engine.set_online(True)
+        if r.status == 401 and saved and app.session.local_user:
+            return None
         ctype = r.header("Content-Type") or ""
         data = r.body or b""
         if "json" in ctype and b'"csrf"' in data:
@@ -522,6 +548,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if method != "HEAD" and data and r.status not in (204, 304):
             self._write(data)
         return True if not answer else None
+
+    def _session_check(self):
+        try:
+            self.app.server.refresh_session()
+        except HTTPError:
+            pass
 
     def page_login(self, body, key=False):
         """The web app's own sign-in (POST /app/v1/auth/login, or /auth/key-login with a connection key) signs the
@@ -560,7 +592,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         item = app.db.enqueue(method, full, self.headers.get("Content-Type"), body, app.config["server"], key)
         oid = item["id"]
         log.info("write %s %s %s #%d", method, full, "merged into queued" if item.get("merged") else "queued as", oid)
-        if not app.engine.online:
+        if not app.engine.online or app.session.local_user:      # (signed out by the server: sent after signing in)
             return self.send_json(202, {"queued": True, "id": oid, "key": key})
         if not was_empty or item.get("merged"):    # keep the order: behind what is already waiting
             app.engine.flush_async()
@@ -619,6 +651,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send_json(200, app.processor.status())
             if sub == "processing" and m in ("PUT", "PATCH", "POST"):
                 return self.ctl_processing(self.json_body())
+            if sub == "processing/start" and m == "POST":
+                return self.ctl_start(self.json_body())
+            if sub == "processing/leave" and m == "POST":
+                app.processor.leave()
+                return self.send_json(200, app.processor.status())
             if sub == "processing/setup" and m == "POST":
                 started = app.processor.start_setup()
                 return self.send_json(202 if started else 409, {"started": started,
@@ -749,9 +786,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         app.set_config(**ch)
         return self.send_json(200, {"ok": True, "config": app.config.public()})
 
+    def ctl_start(self, d):
+        """"Start helping" {mode?: "auto" | "track" | "clip"}: check this computer, then switch helping on; it installs
+        what is missing, measures itself and starts (GET processing: line, pct). 409 {detail}: why it can't."""
+        mode = d.get("mode", "auto")
+        if mode not in MODES:
+            return self.send_json(422, {"detail": "mode: auto, track or clip"})
+        try:
+            self.app.processor.start_helping(mode)
+        except CantStart as e:
+            return self.send_json(409, {"started": False, "detail": str(e)})
+        return self.send_json(202, dict(self.app.processor.status(), started=True))
+
     def ctl_processing(self, d):
         """{enabled?: bool, python?: absolute path | null, events?: [event keys] | null, warn_mb?: int (0 = never),
-        allow_large?: true, mode?: "track" | "clip", allow_slow?: true} (processor mode)."""
+        allow_large?: true, mode?: "auto" | "track" | "clip", allow_slow?: true} (processor mode)."""
         app = self.app
         ch = {}
         if "python" in d:
@@ -776,11 +825,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send_json(422, {"detail": "warn_mb: 0 (never warn) to 100000 MB"})
             ch["process_warn_mb"] = w
         if "allow_large" in d and d["allow_large"] is not True:
-            return self.send_json(422, {"detail": "allow_large: true (allows large clips until the client restarts)"})
+            return self.send_json(422, {"detail": "allow_large: true (stop asking: warn_mb becomes 0)"})
         if "enabled" in d and not isinstance(d["enabled"], bool):
             return self.send_json(422, {"detail": "enabled: true or false"})
-        if "mode" in d and d["mode"] not in ("track", "clip"):
-            return self.send_json(422, {"detail": "mode: track (GPU tracking) or clip (Clip only)"})
+        if "mode" in d and d["mode"] not in MODES:
+            return self.send_json(422, {"detail": "mode: auto, track (on the GPU) or clip (Recording only)"})
         if "allow_slow" in d and d["allow_slow"] is not True:
             return self.send_json(422, {"detail": "allow_slow: true (track even though this computer is slow)"})
         if ch:

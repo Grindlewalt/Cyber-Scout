@@ -1,4 +1,4 @@
-"""One-time "Set up processing": a Python 3.12 environment for the pipeline, made with uv, outside this client
+"""The one-time set-up of "Start helping": a Python 3.12 environment for the pipeline, made with uv, outside this client
 (the PyInstaller bundle stays small and stdlib-only):
 
     <data>/processing/tools/uv-<ver>/uv      uv itself, downloaded from its GitHub release when it isn't installed
@@ -9,8 +9,8 @@
                                              says which runtime it holds
 
 The runtime follows the GPU check (csclient/gpu.py): cuda (NVIDIA: onnxruntime-gpu + the pip CUDA 13 / cuDNN
-wheels), coreml (Apple silicon: plain onnxruntime) or clip (no GPU: just what Clip only needs).  The server sends
-the pins (GET /app/v1/processing/pipeline "runtimes"); every runtime also gets the Clip only tools (imageio-ffmpeg's
+wheels), coreml (Apple silicon: plain onnxruntime) or clip (no GPU: just what recording needs).  The server sends
+the pins (GET /app/v1/processing/pipeline "runtimes"); every runtime also gets the recording tools (imageio-ffmpeg's
 ffmpeg, deno for yt-dlp's YouTube support) and yt-dlp from live/requirements-ytdlp.txt (hash-pinned).
 
 plan() says what an install will download and how much disk it needs (measured on real installs, below) and
@@ -48,14 +48,14 @@ UV_ASSETS = {     # (os, machine) -> (file, sha256) from the release's .sha256 f
 UV_BYTES = 18 << 20
 GB = 1 << 30
 MB = 1 << 20
-# Download / disk per runtime, measured on real installs (uv 0.12.21, Python 3.12 + every package incl. the Clip
-# only tools): NVIDIA on Linux x86_64 (2026-10-18: 1.75 GB down, venv 3.0 GB + Python 0.1 GB), Apple M1 (0.23 GB
+# Download / disk per runtime, measured on real installs (uv 0.12.21, Python 3.12 + every package incl. the
+# recording tools): NVIDIA on Linux x86_64 (2026-10-18: 1.75 GB down, venv 3.0 GB + Python 0.1 GB), Apple M1 (0.23 GB
 # down, 0.6 GB). The download lands in uv's cache first; the cache is removed after the install, so the peak is up
 # to twice the disk figure where hard links / clones don't work (network drives).
 SIZES = {
     "cuda": {"download": int(1.8 * GB), "disk": int(3.2 * GB), "label": "NVIDIA CUDA runtime"},
     "coreml": {"download": 240 * MB, "disk": 620 * MB, "label": "Apple silicon (Core ML) runtime"},
-    "clip": {"download": 230 * MB, "disk": 480 * MB, "label": "Clip only tools"},
+    "clip": {"download": 230 * MB, "disk": 480 * MB, "label": "recording tools"},
 }
 HEADROOM = 3 * GB          # work space next to the install: a match clip, results, model, partial downloads
 TRACK_IMPORTS = ("onnxruntime", "av", "cv2", "numpy", "scipy", "pupil_apriltags")
@@ -195,7 +195,7 @@ def plan(root, pipe, gpu):
                os.path.join(root, "tools", f"uv-{UV_VERSION}", "uv.exe" if os.name == "nt" else "uv")),
            "ok": free >= need, "why": None}
     if not out["ok"]:
-        out["why"] = (f"not enough free disk space: Set up needs about {need / GB:.1f} GB on this disk, "
+        out["why"] = (f"not enough free disk space: the set-up needs about {need / GB:.1f} GB on this disk, "
                       f"{free / GB:.1f} GB free. Free some space and try again.")
     return out
 
@@ -227,10 +227,10 @@ def uv_env(root, base_env):
 class Installer:
     """install() in steps with a log; `run_cmd` and `fetch` are injectable (tests)."""
 
-    def __init__(self, root, pipe, gpu, log, env, run_cmd=None, fetch=_fetch, stop=None):
+    def __init__(self, root, pipe, gpu, log, env, run_cmd=None, fetch=_fetch, stop=lambda: False):
         self.root, self.pipe, self.gpu, self.log, self.env = root, pipe, gpu, log, env
         self.run_cmd = run_cmd or self._run
-        self.fetch, self.stop = fetch, stop or threading.Event()
+        self.fetch, self.stop = fetch, stop
         self.progress = None                 # {"bytes", "expect"} while packages download
 
     def _run(self, cmd, watch=None, expect=0, timeout=3600):
@@ -245,7 +245,7 @@ class Installer:
             while not done.wait(3):
                 if watch and expect:
                     self.progress = {"bytes": max(0, _du(watch) - base), "expect": expect}
-                if self.stop.is_set() or time.time() - t0 > timeout:
+                if self.stop() or time.time() - t0 > timeout:
                     p.kill()
         th = threading.Thread(target=poll, daemon=True)
         th.start()
@@ -290,10 +290,10 @@ class Installer:
         self.run_cmd([uv, "pip", "install", "--python", py, "-r", rq], watch=os.path.join(root, "uv-cache"),
                      expect=s["disk"])
         if ytdlp:
-            self.log("installing yt-dlp (hash-pinned, for Clip only)")
+            self.log("installing yt-dlp (hash-pinned, for recording)")
             try:
                 self.run_cmd([uv, "pip", "install", "--python", py, "--require-hashes", "--no-deps", "-r", ytdlp])
-            except RuntimeError as e:          # tracking still works; Clip only will say what's missing
+            except RuntimeError as e:          # tracking still works; recording will say what's missing
                 self.log(f"yt-dlp: {e}")
         shutil.rmtree(os.path.join(root, "uv-cache"), ignore_errors=True)     # its files are in the venv now
         info = {"runtime": runtime, "requirements": _req_hash(reqs), "at": time.time(), "uv": uv,

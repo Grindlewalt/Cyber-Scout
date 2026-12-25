@@ -70,8 +70,8 @@ class Base(unittest.TestCase):
         code, d = self.c.req("POST", "/client/v1/login", {"username": user, "password": pw})
         self.assertEqual(code, 200, d)
 
-    def turn_on(self, python=sys.executable):
-        code, d = self.c.req("PUT", "/client/v1/processing", {"python": python, "enabled": True})
+    def turn_on(self, python=sys.executable, **more):
+        code, d = self.c.req("PUT", "/client/v1/processing", dict({"python": python, "enabled": True}, **more))
         self.assertEqual(code, 200, d)
         return d
 
@@ -110,7 +110,7 @@ class TestProcessing(Base):
         self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "idle"))
         s = self.pstatus()
         self.assertEqual((s["done"], s["failed"], s["last"]["key"]), (2, 0, f"{EV}_qm2"))
-        self.assertTrue(s["line"].startswith("idle, done 2"), s["line"])
+        self.assertTrue(s["line"] == "Ready: nothing to track right now. Done 2", s["line"])
         self.assertEqual(self.c.req("GET", "/client/v1/status")[1]["processing"]["done"], 2)
         self.assertGreaterEqual(len(P.beats), 0)
         # the benchmark ran once before the first claim (no sample clip on the server: synthetic frames)
@@ -130,7 +130,7 @@ class TestProcessing(Base):
         code, d = self.c.req("PUT", "/client/v1/processing", {"enabled": False})
         self.assertEqual((code, d["enabled"]), (200, False))
         self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "off"))
-        self.assertEqual(self.pstatus()["line"], "off")
+        self.assertEqual(self.pstatus()["line"], "Off")
 
 
 class TestResume(Base):
@@ -183,7 +183,7 @@ class TestTurnOffMidJob(Base):
         self.turn_on()
         self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "processing" and (self.pstatus()["pct"] or 0) > 5))
         s = self.pstatus()
-        self.assertRegex(s["line"], r"^processing qm1 at \d+%, done 0$")
+        self.assertRegex(s["line"], r"^Tracking Q1, \d+%$")
         self.c.req("PUT", "/client/v1/processing", {"enabled": False})
         self.assertTrue(wait_for(lambda: self.proc.released), self.pstatus())
         self.assertEqual(self.proc.released[0], (f"{EV}_qm1", False, "stopped"))
@@ -201,25 +201,28 @@ class TestMetered(Base):
         self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "confirm"), self.pstatus())
         s = self.pstatus()
         self.assertEqual(s["large"], {"key": f"{EV}_qm1", "mb": 2, "warn_mb": 1})
-        self.assertIn("over your 1 MB warning", s["message"])
-        self.assertEqual(s["line"], "paused: the next clip (qm1) is 2 MB, over 1 MB, done 0")
+        self.assertIn("over the 1 MB limit set on this computer", s["message"])
+        self.assertEqual(s["line"], "Waits for you: the next clip (Q1) is 2 MB, over your 1 MB limit")
         self.assertEqual(P.released, [(f"{EV}_qm1", False, "clip over the processor's size warning")])
         self.assertFalse([r for r in self.fs.state.requests if "/clip?" in r[1]])      # nothing downloaded
         down0 = s["data"]["down"]                                # code + model only
         self.assertEqual(down0, len(P.code) + len(P.model))
         code, d = self.c.req("PUT", "/client/v1/processing", {"allow_large": True})
-        self.assertTrue(d["large_ok"])
+        self.assertEqual((d["warn_mb"], d["large"]), (0, None))
         self.assertTrue(wait_for(lambda: P.completed == [f"{EV}_qm1"]), self.pstatus())
         s = self.pstatus()
         self.assertEqual((s["data"]["down"] - down0, s["data"]["clips"]), (len(P.clip), 1))
         self.assertGreater(s["data"]["up"], 0)
+        self.assertEqual(self.app.config["process_warn_mb"], 0)         # ... for good: it doesn't ask again tomorrow
         for bad in ({"warn_mb": -1}, {"warn_mb": "10"}, {"warn_mb": True}, {"allow_large": False}):
             self.assertEqual(self.c.req("PUT", "/client/v1/processing", bad)[0], 422, bad)
 
     def test_page_shows_the_data_cost(self):
-        code, h, b = self.c.req("GET", "/client/processing", raw=True)
-        self.assertIn(b"Data cost:", b)
-        self.assertIn(b"150&ndash;250 MB", b)
+        b = self.c.req("GET", "/client/processing.js", raw=True)[2].decode()
+        self.assertIn("one video per match (typically 150–250 MB)", b)
+        self.login()
+        self.assertTrue(wait_for(lambda: self.pstatus()["gpu"]))
+        self.assertEqual(self.pstatus()["start"]["per_match_bytes"], N.CLIP_BYTES)     # said before anyone starts
 
 
 class TestInflight(Base):
@@ -267,7 +270,7 @@ class TestNeeds(Base):
         code, d = self.c.req("PUT", "/client/v1/processing", {"enabled": True})
         self.assertEqual(code, 200)
         self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "needs_setup"), self.pstatus())
-        self.assertIn("Set up processing", self.pstatus()["message"])
+        self.assertIn("Start helping", self.pstatus()["message"])
         self.assertEqual(self.proc.claim_bodies, [])
 
     def test_python_without_packages_needs_setup(self):
@@ -299,13 +302,13 @@ class TestNoGPU(Base):
 
     def test_tracking_needs_a_gpu(self):
         self.login()
-        self.turn_on()
+        self.turn_on(mode="track")
         self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "no_gpu"), self.pstatus())
         s = self.pstatus()
         self.assertIn("NVIDIA GPU", s["message"])
-        self.assertEqual(s["line"], "can't track here: no usable GPU (Clip only works)")
+        self.assertEqual(s["line"], "This computer can't track: no usable GPU. It can record instead")
         self.assertEqual(s["notices"][0]["kind"], "no_gpu")
-        self.assertEqual(s["plan"]["runtime"], "clip")                  # Set up would install the Clip only tools
+        self.assertEqual(s["plan"]["runtime"], "clip")                  # the set-up would install the recording tools
         pr = self.app.processor                                          # a benchmark from another GPU doesn't count
         pr.bench = {"v": PR.BENCH_V, "runtime": "coreml", "est_min": 66.0, "ok": True}
         s = self.pstatus()
@@ -318,13 +321,13 @@ class TestNoGPU(Base):
 class TestSlowComputer(Base):
     env = {"CS_FAKE_DET_FPS": "1.5"}             # ~2 h per match
 
-    def test_slow_computer_pauses_and_offers_clip_only(self):
+    def test_slow_computer_told_to_track_pauses_and_offers_recording(self):
         self.login()
-        self.turn_on()
+        self.turn_on(mode="track")
         self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "slow"), self.pstatus())
         s = self.pstatus()
         self.assertGreater(s["speed"]["per_match_min"], PR.SLOW_MIN)
-        self.assertIn("Clip only helps", s["message"])
+        self.assertIn("Recording only helps", s["message"])
         self.assertIn("slow_gpu", [n["kind"] for n in s["notices"]])
         self.assertEqual(self.proc.claim_bodies, [])
         code, d = self.c.req("PUT", "/client/v1/processing", {"allow_slow": True})
@@ -332,13 +335,22 @@ class TestSlowComputer(Base):
         self.assertTrue(wait_for(lambda: self.proc.completed), self.pstatus())     # tracks anyway
         self.assertEqual(self.c.req("PUT", "/client/v1/processing", {"allow_slow": False})[0], 422)
 
+    def test_left_to_itself_it_records_instead(self):
+        self.login()
+        self.turn_on()
+        self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "clip"), self.pstatus())
+        s = self.pstatus()
+        self.assertEqual((s["mode"], s["mode_setting"]), ("clip", "auto"))
+        self.assertIn("too slow to track", self.app.processor.cant_track())
+        self.assertEqual(self.proc.claim_bodies, [])
+
 
 class TestGpuFailsInBenchmark(Base):
     env = {"CS_FAKE_PROVIDER": "CPUExecutionProvider"}
 
     def test_cpu_fallback_counts_as_no_gpu(self):
         self.login()
-        self.turn_on()
+        self.turn_on(mode="track")
         self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "no_gpu"), self.pstatus())
         s = self.pstatus()
         self.assertIn("did not work in the benchmark", s["message"])
@@ -379,7 +391,9 @@ class TestSlowNet(Base):
         self.assertGreater(n["clip_down_min"], 5)
         self.assertRegex(n["notice"], r"^Slow Wi-Fi: about 0\.\d MB/s from the server, so a match clip \(191 MB\) "
                                       r"takes about \d+ min to download; processing here won't be optimal")
-        self.assertIn("over your 100 MB data warning", n["notice"])
+        self.assertNotIn("limit", n["notice"])               # (no limit set: nothing to ask)
+        self.c.req("PUT", "/client/v1/processing", {"warn_mb": 100})
+        self.assertIn("over the 100 MB limit set here", self.pstatus()["net"]["notice"])
         st = self.c.req("GET", "/client/v1/status")[1]["processing"]
         self.assertEqual(st["notices"][-1]["kind"], "slow_net")
         # the main web app's Settings read the same notice through GET /client/v1/processing (web/settings.js)
@@ -415,7 +429,7 @@ class TestClipOnly(Base):
         self.assertTrue(wait_for(lambda: self.pstatus()["clip"]["uploaded"] == 2), self.pstatus()["clip"])
         s = self.pstatus()
         self.assertEqual(s["state"], "clip")
-        self.assertRegex(s["line"], r"^clip only: (recording Main stream, \d+ (KB|MB) kept, 2 uploaded|uploading)")
+        self.assertRegex(s["line"], r"^Recording( Main stream, \d+ MB kept\. 2 clips sent|\. Sending the clip of Q\d, \d+%)$")
         rows = {r["match"]: r["state"] for r in s["clip"]["matches"]}
         self.assertEqual(rows["qm1"], "uploaded")
         self.assertEqual(rows["qm3"], "the server has it")
@@ -623,7 +637,7 @@ class TestNotices(unittest.TestCase):
         self.assertEqual(N.notice("track", 20e6, None, 191e6, 0), (False, None))
         slow, t = N.notice("track", 20e6, None, 191e6, 100)
         self.assertFalse(slow)
-        self.assertIn("over your 100 MB warning", t)
+        self.assertIn("over the 100 MB limit set here: you're asked first", t)
         slow, t = N.notice("clip", 0.8e6, 0.3e6, 191e6, 100, behind_s=240)
         self.assertTrue(slow)
         self.assertIn("the recording is 4 min behind the live stream", t)
@@ -635,7 +649,7 @@ class TestNotices(unittest.TestCase):
         self.assertTrue(m.due())
         m.add("down", 50 << 20, 10, "clip")                 # a real download just now: no speed test needed
         self.assertFalse(m.due())
-        self.assertTrue(m.due(up=True))                      # ... unless the upload speed matters (Clip only)
+        self.assertTrue(m.due(up=True))                      # ... unless the upload speed matters (recording)
         m.add("up", 1 << 20, 2, "probe")
         m.probe_at = time.time()
         self.assertFalse(m.due(up=True))
@@ -654,14 +668,21 @@ class TestUnits(unittest.TestCase):
     def test_status_line(self):
         L = PR.Processor.line
         self.assertEqual(L({"enabled": True, "state": "processing", "key": f"{EV}_qm12", "pct": 40, "done": 3}),
-                         "processing qm12 at 40%, done 3")
+                         "Tracking Q12, 40%. Done 3")
         self.assertEqual(L({"enabled": True, "state": "idle", "done": 2, "failed": 1, "message": None}),
-                         "idle, done 2, failed 1")
-        self.assertEqual(L({"enabled": False, "state": "off"}), "off")
-        self.assertEqual(L({"enabled": True, "state": "needs_setup", "message": "choose a Python"}),
-                         "set up needed: choose a Python")
+                         "Ready. Done 2. Failed 1")
+        self.assertEqual(L({"enabled": True, "state": "idle", "message": "processing is paused on the server (an admin "
+                                                                         "paused it)", "paused": True}),
+                         "Processing is paused on the server (an admin paused it)")
+        self.assertEqual(L({"enabled": False, "state": "off"}), "Off")
+        self.assertEqual(L({"enabled": True, "state": "installing", "message": "downloading Python", "pct": 12}),
+                         "Setting itself up (one time): downloading Python, 12%")
         self.assertEqual(L({"enabled": True, "state": "waiting", "message": "offline: waiting for the server"}),
-                         "offline: waiting for the server")
+                         "Offline: waiting for the server")
+
+    def test_match_names(self):
+        self.assertEqual([PR.match_label(f"{EV}_{k}") for k in ("qm12", "sf3m1", "f1m2", "qf2m3", "odd")],
+                         ["Q12", "SF3-1", "F2", "QF2-3", "odd"])
 
     def test_extract_code_refuses_unsafe_archives(self):
         tmp = tempfile.mkdtemp(prefix="csc-x-")

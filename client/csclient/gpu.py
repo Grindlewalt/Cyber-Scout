@@ -5,7 +5,7 @@ than the server, so it would slow the event down):
     >= 580 (CUDA 13), compute capability >= 7.5 (CUDA 13 dropped Maxwell / Pascal / Volta: GTX 16xx, RTX 20xx and
     newer) and >= 2 GB of video memory.  Found with nvidia-smi.
   * Apple silicon (M1 and later), macOS 14+: Core ML through the plain onnxruntime build (ORT_COREML=1).
-  * anything else (Intel Mac, AMD / Intel graphics, no driver): no tracking; "Clip only" still works.
+  * anything else (Intel Mac, AMD / Intel graphics, no driver): no tracking; recording still works.
 
 detect() -> {ok, kind: "cuda" | "coreml" | None, runtime: "cuda" | "coreml" | "clip", name, detail, why, device,
              gpus: [...], os, arch}.  CS_FAKE_GPU (tests / screenshots): "none", "cuda", "coreml", or a JSON object
@@ -65,7 +65,7 @@ def _result(ok, kind, name, detail="", why=None, **kw):
 def _mac(run):
     if not apple_silicon(run):
         return _result(False, None, "Intel Mac graphics", why="Intel Macs have no GPU the tracker can use (it needs an "
-                       "NVIDIA GPU or Apple silicon). Clip only works here.")
+                       "NVIDIA GPU or Apple silicon). It can record instead.")
     code, chip, _ = run(["sysctl", "-n", "machdep.cpu.brand_string"], 5)
     chip = chip.strip() if code == 0 and chip.strip() and not chip.startswith("VirtualApple") else "Apple silicon"
     code, mem, _ = run(["sysctl", "-n", "hw.memsize"], 5)
@@ -89,7 +89,7 @@ def _mac(run):
                                     "Core ML (GPU + Neural Engine)") if x)
     if ver and _ver(ver) < MIN_MACOS:
         return _result(False, None, name, detail, why=f"macOS {ver} is too old for the tracker's Core ML build: "
-                       "update to macOS 14 Sonoma or later. Clip only works here.", memory_gb=gb)
+                       "update to macOS 14 Sonoma or later. It can record instead.", memory_gb=gb)
     return _result(True, "coreml", name, detail, memory_gb=gb)
 
 
@@ -175,9 +175,9 @@ def _nvidia(run):
                    "nvidia.com and check again.")
         elif names:
             why = (f"this computer's graphics ({', '.join(names[:2])}) can't run the tracker: it needs an NVIDIA "
-                   "GPU with CUDA. Clip only works here.")
+                   "GPU with CUDA. It can record instead.")
         else:
-            why = "no NVIDIA GPU found (the tracker needs one with CUDA on Windows and Linux). Clip only works here."
+            why = "no NVIDIA GPU found (the tracker needs one with CUDA on Windows and Linux). It can record instead."
         return _result(False, None, names[0] if names else "no NVIDIA GPU", why=why)
     code, out, err = run([smi, f"--query-gpu={QUERY}", "--format=csv,noheader,nounits"])
     if code != 0 and "compute_cap" in (err + out):              # drivers before ~510 don't know the field
@@ -197,7 +197,7 @@ def _nvidia(run):
                                     f"{pick['used_mb'] / 1024:.1f} GB in use by other programs" if busy else None,
                                     f"driver {pick['driver']}", "CUDA") if x)
     if not ok:
-        return _result(False, None, pick["name"], detail, why=_why_not(pick) + " Clip only works here.", gpus=view,
+        return _result(False, None, pick["name"], detail, why=_why_not(pick) + " It can record instead.", gpus=view,
                        device=pick["index"])
     return _result(True, "cuda", pick["name"], detail, gpus=view, device=pick["index"],
                    memory_mb=pick.get("memory_mb"), driver=pick["driver"], busy=bool(busy))
@@ -206,7 +206,7 @@ def _nvidia(run):
 def _fake(spec):
     if spec == "none":
         return _result(False, None, "Intel(R) UHD Graphics 620", why="this computer's graphics (Intel(R) UHD "
-                       "Graphics 620) can't run the tracker: it needs an NVIDIA GPU with CUDA. Clip only works here.")
+                       "Graphics 620) can't run the tracker: it needs an NVIDIA GPU with CUDA. It can record instead.")
     if spec == "cuda":
         return _result(True, "cuda", "NVIDIA GeForce RTX 3060", "12 GB, driver 610.43.03, CUDA", device=0,
                        gpus=[{"index": 0, "name": "NVIDIA GeForce RTX 3060", "memory_mb": 12288,

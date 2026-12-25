@@ -47,13 +47,13 @@ def main(argv=None):
             h.update(rel.encode() + b"\0" + b)
             n += 1
             size += len(b)
-    try:
-        sha = subprocess.check_output(["git", "-C", REPO, "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL,
-                                      text=True).strip()
+    try:                              # which version this is: csclient/__init__.py reads it back in a build
+        sha, date = subprocess.check_output(["git", "-C", REPO, "log", "-1", "--format=%h %cs"], text=True,
+                                            stderr=subprocess.DEVNULL).split()
     except Exception:
-        sha = "nogit"
+        sha, date = "nogit", ""
     with open(os.path.join(tmp, "BUNDLE_VERSION"), "w") as f:
-        f.write(f"{sha} src-{h.hexdigest()[:10]}\n")
+        f.write(f"{sha} src-{h.hexdigest()[:10]} {date}".rstrip() + "\n")
     shutil.rmtree(a.out, ignore_errors=True)
     os.replace(tmp, a.out)
     print(f"web bundle: {n} files, {size / 1024:.0f} KB -> {a.out} ({sha})")

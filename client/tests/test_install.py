@@ -270,6 +270,40 @@ class TestInstallUnits(unittest.TestCase):
         then()
         self.assertTrue(os.path.isfile(os.path.join(self.data, "config.json")))
 
+    def test_the_icons_go_too_but_only_ours(self):
+        inst, p, _ = fake_install(self.tmp, self.data, "darwin")
+        app = os.path.join(p["home"], "Applications", I.APP)
+        write(os.path.join(app, "Contents", "Info.plist"), plistlib.dumps({"CFBundleIdentifier": I.APP_ID}))
+        write(os.path.join(app, "Contents", "MacOS", "open"), f'#!/bin/sh\nexec "{p["prog"]}"\n'.encode())
+        out, _ = inst.uninstall(False)
+        self.assertIn(app, out["removed"])
+        self.assertFalse(os.path.exists(app))
+        self.assertTrue(os.path.isdir(os.path.dirname(app)))
+        inst, p, _ = fake_install(os.path.join(self.tmp, "b"), self.data, "darwin")
+        app = os.path.join(p["home"], "Applications", I.APP)       # same name, someone else's app
+        write(os.path.join(app, "Contents", "Info.plist"), plistlib.dumps({"CFBundleIdentifier": "org.example.other"}))
+        write(os.path.join(app, "Contents", "MacOS", "open"), p["prog"].encode())
+        self.assertNotIn(app, inst.uninstall(False)[0]["removed"])
+        self.assertTrue(os.path.exists(app))
+
+        inst, p, _ = fake_install(os.path.join(self.tmp, "c"), self.data, "linux")
+        apps = os.path.join(p["home"], ".local", "share", "applications")
+        d = write(os.path.join(apps, I.DESKTOP), f'[Desktop Entry]\nName=Cyber-Scout\nExec="{p["prog"]}"\n'.encode())
+        self.assertIn(d, inst.uninstall(False)[0]["removed"])
+        inst, p, _ = fake_install(os.path.join(self.tmp, "d"), self.data, "linux")
+        d = write(os.path.join(p["home"], ".local", "share", "applications", I.DESKTOP), b"[Desktop Entry]\nExec=/opt/other/x\n")
+        self.assertNotIn(d, inst.uninstall(False)[0]["removed"])
+        self.assertTrue(os.path.exists(d))
+
+        inst, p, _ = fake_install(os.path.join(self.tmp, "e"), self.data, "win32")
+        menu = os.path.join(p["home"], "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", I.APP_LNK)
+        desk = os.path.join(p["home"], "Desktop", I.APP_LNK)
+        for f in (menu, desk):
+            write(f, b"L\0\0\0" + p["prog"].encode("utf-16-le"))
+        out, _ = inst.uninstall(False)
+        self.assertEqual([x for x in out["removed"] if x.endswith(I.APP_LNK)], [menu, desk])
+        self.assertFalse(os.path.exists(menu) or os.path.exists(desk))
+
     def test_home_is_never_the_data_folder(self):
         inst, p, _ = fake_install(self.tmp, self.data, "linux")
         inst.data_dir = p["home"]

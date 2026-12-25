@@ -2,7 +2,7 @@
 """Cyber-Scout Client: serves the Cyber-Scout web app at http://127.0.0.1:7600/ with an offline copy of a server's
 data (docs/SYNC.md part 2). Pure Python standard library, Python >= 3.9.
 
-    python3 cyberscout_client.py [--server https://scout.example.dev] [--port 7600] [--data DIR] [--no-browser]
+    python3 cyberscout_client.py [--server https://scout.example.org] [--port 7600] [--data DIR] [--no-browser]
 """
 import os
 import sys

@@ -30,7 +30,7 @@ if sys.argv[1] == "--bench":            # benchmark: the provider the env asks f
                                     "frames": "sample" if dec else "synthetic", "sample_bytes":
                                     os.path.getsize(job["sample"]) if job.get("sample") else None}, seconds=0.2)
     sys.exit(0)
-if sys.argv[1] == "--clip":             # Clip only: "records" and cuts every wanted match into rec/<ev>/r1/
+if sys.argv[1] == "--clip":             # Recording only: "records" and cuts every wanted match into rec/<ev>/r1/
     job = json.load(open(sys.argv[2]))
     d = os.path.join(job["root"], job["ev"], "r1")
     os.makedirs(os.path.join(d, "matches"), exist_ok=True); os.makedirs(os.path.join(d, "clips"), exist_ok=True)
@@ -125,7 +125,7 @@ class FakeProcessing:
         self.code_gets = self.model_gets = 0
         self.sample = None          # bytes of the benchmark sample (None: the server has no clips)
         self.speed_bps = None       # speed test: throttle to this many bytes/s
-        # Clip only: one stream; matches with TBA times; which ones the server wants
+        # Recording only: one stream; matches with TBA times; which ones the server wants
         self.stream = {"aid": "cs0123456789", "ev": self.EV, "source": "yt1", "url": "https://www.youtube.com/live",
                        "label": "Main stream", "role": "backup", "heartbeat_s": 1, "chunk_bytes": 64 << 10,
                        "chunk_max": 16 << 20, "max_clip_bytes": 1 << 30}
@@ -139,6 +139,8 @@ class FakeProcessing:
         self.clip_uploads = {}      # mid -> {"size", "sha256", "data": bytearray}
         self.clips_done = {}        # mid -> (record, bytes)
         self.chunk_puts = 0
+        self.paused = None          # why the server gives this computer no work (its "paused" + why)
+        self.media = {"ok": True}   # what complete says about the video it keeps
         self.cut_chunk_once = False  # the first chunk PUT breaks the connection
 
     def job(self, key, pid):
@@ -197,6 +199,8 @@ class FakeProcessing:
             self.claim_bodies.append(d)
             if d.get("pipeline") not in (None, self.version):
                 return h.send(409, {"detail": "the pipeline changed"})
+            if self.paused:
+                return h.send(200, {"job": None, "why": self.paused, "paused": True, "counts": {}})
             with self.lock:
                 for k in self.queue:
                     if k not in self.claims and k not in self.completed and k not in (d.get("skip") or []):
@@ -245,7 +249,7 @@ class FakeProcessing:
                 self.completed.append(key)
                 self.claims.pop(key, None)
             return h.send(200, {"ok": True, "already": False, "files": list(self.uploads[key]),
-                                "media": {"ok": True}})
+                                "media": self.media})
         if what == "release":
             with self.lock:
                 self.released.append((key, d.get("failed"), d.get("reason")))

@@ -14,7 +14,7 @@ from urllib.parse import quote, urlencode
 
 from .mirror import extract_bundle, remove_file, sha256_file, write_stream_verified
 from .net import HTTPError, NetError, detail_text
-from .store import PICKLIST_RE, EventState, list_event_states
+from .store import PICKLIST_RE, EventState, list_event_states, normalize_server
 from .util import ensure_dir, read_json, safe_relpath, target_path, write_json
 
 log = logging.getLogger("cyberscout.sync")
@@ -23,6 +23,8 @@ CHUNK_BYTES = 32 * 1024 * 1024        # client-side bundle size (server max is 6
 CHUNK_FILES = 4000
 BIG_FILE = 48 * 1024 * 1024           # a data file this big is fetched on its own with GET (bundle max is 64 MB)
 MAX_CONCURRENT = 2
+MAX_ALT = 5                           # other addresses of the server (the control API takes this many too)
+ADDRESSES_S = 6 * 3600                # ask the server for its addresses this often (and after every sign-in)
 MEDIA_SPARE = 2 * 1024 ** 3           # videos never fill the disk past this much free space (web/sync.js says the same)
 _SHA = set("0123456789abcdef")
 
@@ -33,6 +35,27 @@ class AuthLost(Exception):
 
 class Stopped(Exception):
     pass
+
+
+def merge_addresses(server, alts, learned, urls):
+    """The addresses the server says it has (GET /addresses) merged into alt_servers -> {alt_servers, learned_servers} or
+    None (nothing new).  What the user typed stays; one they removed doesn't come back; one the server dropped goes.
+    An http address is only taken when the main one is http too: signing in over https must not end up in the clear."""
+    new = []
+    for u in urls or ():
+        u = u.get("url") if isinstance(u, dict) else u
+        try:
+            u = normalize_server(u)
+        except ValueError:
+            continue
+        if u != server and u not in new and (u.startswith("https://") or (server or "").startswith("http://")):
+            new.append(u)
+    keep = [a for a in alts if a not in learned or a in new]
+    add = [u for u in new if u not in keep and u not in learned]
+    out = (keep + add)[:MAX_ALT]
+    if out == list(alts) and set(new) == set(learned):
+        return None
+    return {"alt_servers": out, "learned_servers": new}
 
 
 def jitter(base, n, cap):
@@ -67,6 +90,8 @@ class SyncEngine:
         self.retry_at = None
         self.next_probe = 0.0
         self.primary_check_at = 0.0
+        self.doubting = False         # doubt() is asking
+        self.addresses_at = 0.0       # next time to ask the server for its other addresses
         self.events_list = read_json(os.path.join(self.state_dir, "_events.json"), []) or []
         sts = list_event_states(self.state_dir)
         self.last_sync = max([s.synced_at for s in sts if s.synced_at] or [0]) or None
@@ -130,10 +155,29 @@ class SyncEngine:
             log.info("server reachable: %s", self.server.base)
             self.clear_errors("network")
             self.kick(probe=False)                    # connectivity returned: sync (and flush) right away
+            self.app.processor.wake.set()             # ... and look for work
+            self.app.processor.checkin.kick()
         elif was and not v:
             log.warning("offline: %s", reason)
             self.next_probe = time.time() + 3
             self.wake.set()
+
+    def doubt(self):
+        """A read got no answer in time: is the server slow, or gone?  Asked in a thread of its own: the page has its
+        answer from the copy already, and a sync may hang on the same dead link."""
+        with self.lock:
+            if self.doubting:
+                return
+            self.doubting = True
+
+        def ask():
+            try:
+                self.server.info(timeout=4)
+            except (NetError, HTTPError) as e:
+                self.set_online(False, str(e))
+            finally:
+                self.doubting = False
+        threading.Thread(target=ask, name="doubt", daemon=True).start()
 
     # ------------------------------------------------------------------------------------------------ main loop
     def run(self):
@@ -289,6 +333,9 @@ class SyncEngine:
             if self.session.cookie_header():
                 self.server.refresh_session()
             if not self.session.user:
+                if self.app.processor.joined and not self.session.local_user:
+                    self.clear_errors("auth")
+                    return                    # a computer that only helps: nobody signs in here, nothing to sync
                 raise AuthLost("sign in to sync with " + self.server.base)
         self.syncing = True
         t0 = time.time()
@@ -299,6 +346,8 @@ class SyncEngine:
             evs = r.json() or []
             self.events_list = [e for e in evs if isinstance(e, dict) and isinstance(e.get("key"), str)]
             write_json(os.path.join(self.state_dir, "_events.json"), self.events_list)
+            if time.time() >= self.addresses_at:
+                self._ask_addresses()
             names = {e["key"]: e.get("name") for e in self.events_list}
             chosen = self.cfg["events"]
             keys = [e["key"] for e in self.events_list] if chosen is None else [k for k in chosen if isinstance(k, str)]
@@ -335,6 +384,13 @@ class SyncEngine:
         finally:
             self.syncing = False
             self.progress = None
+
+    def _ask_addresses(self):
+        self.addresses_at = time.time() + ADDRESSES_S
+        r = self.server.call("GET", "/app/v1/addresses", timeout=15)
+        d = r.json() if r.status == 200 else None              # (an older server: 404)
+        if isinstance(d, dict) and isinstance(d.get("addresses"), list):
+            self.app.learn_addresses(d["addresses"])
 
     def clear_errors_for(self, ev):
         with self.lock:

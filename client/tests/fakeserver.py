@@ -1,7 +1,7 @@
 """A fake Cyber-Scout server implementing the part-1 endpoints of docs/SYNC.md (info, session/login/logout with the
 real cookie + double-submit CSRF rules, key-login with a connection key, sync/events, sync/manifest with
 since/deleted, sync/bundle with Range, sync/media, /api + /media files with Range, notes POST with Idempotency-Key
-replay, picklist PUT with base_version 409), plus knobs to simulate failures: `down`, `cut_bundle_after`,
+replay, picklist PUT with base_version 409, machines/join + checkin with Bearer tokens, addresses), plus knobs to simulate failures: `down`, `cut_bundle_after`,
 `drop_response_once`, `latency`, `key_limited`."""
 import gzip
 import hashlib
@@ -43,6 +43,12 @@ class State:
         self.key_limited = False                          # key-login answers 429 (rate limit)
         self.proc = None         # fakeprocessing.FakeProcessing: the /app/v1/processing/* API (processor mode)
         self.sessions = {}       # token -> {"user":..., "csrf":...}
+        self.machine_keys = {"M-7KQ2-M9XA-P4HD-W8NE": 3}  # machine keys (POST /app/v1/machines/join), each works once
+        self.machine_limited = False
+        self.machines = None     # token -> {"id", "name"}; None: an older server without machines (404)
+        self.checkins = []       # (token or user, body)
+        self.checkin_answer = {}  # extra fields of the check-in answer (paused, why, name ...)
+        self.addresses = None    # GET /app/v1/addresses; None: an older server (404)
         self.idem = {}           # key -> (status, body)
         self.notes = []
         self.applied = 0
@@ -51,6 +57,7 @@ class State:
         self.cut_bundle_after = None
         self.drop_response_once = set()
         self.latency = 0.0
+        self.slow_path = None    # (path, seconds): only this one is slow
         self.requests = []       # (method, path, headers)
         self.events = [{"key": "2026test", "name": "Test Event", "start_date": "2026-03-01", "end_date": "2026-03-03",
                         "status": "done", "progress": {"tracked": 2, "total": 2}}]
@@ -191,6 +198,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if st.latency:
             time.sleep(st.latency)
+        if st.slow_path and path == st.slow_path[0]:
+            time.sleep(st.slow_path[1])
         s = self.user()
         m = self.command
         if path == "/app/v1/info":
@@ -233,6 +242,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/app/v1/auth/logout" and m == "POST":
             st.sessions.pop(self.cookies().get("cs_session", ""), None)
             return self.send(204, b"", cookies=['cs_session=""; Max-Age=0; Path=/'])
+        if path.startswith("/app/v1/machines/") and st.machines is None:
+            return self.send(404, {"detail": "Not Found"})
+        if path == "/app/v1/machines/join" and m == "POST":
+            if st.machine_limited:
+                return self.send(429, {"detail": "too many tries, try again later"}, headers={"Retry-After": "120"})
+            d = json.loads(self.body() or b"{}")
+            with st.lock:
+                mid = st.machine_keys.pop(d.get("key"), None)
+            if mid is None:
+                return self.send(401, {"detail": "this machine key is wrong, already used or expired: ask an admin for a "
+                                                 "new one"})
+            tok = "csm_" + secrets.token_urlsafe(32)
+            st.machines[tok] = {"id": mid, "name": d.get("name") or "a computer"}
+            return self.send(200, {"machine_id": mid, "token": tok, "name": st.machines[tok]["name"]})
+        bearer = (self.headers.get("Authorization") or "")[7:] or None
+        if bearer:                                  # a machine's token: the processing API and the check-in, nothing else
+            if not path.startswith("/app/v1/processing/") and path != "/app/v1/machines/checkin":
+                return self.send(403, {"detail": "a machine can only process matches"})
+            mc = (st.machines or {}).get(bearer)
+            if mc is None:
+                return self.send(401, {"detail": "this computer is no longer connected to the server: add it again on the "
+                                                 "Machines page"})
+            s = {"user": {"display_name": mc["name"], "role": "admin"}, "machine": mc}
+            if path.startswith("/app/v1/processing/") and st.proc is not None:
+                return st.proc.handle(self, m, path, q)
+        if path == "/app/v1/machines/checkin" and m == "POST" and s:
+            if not bearer and not self.csrf_ok(s):
+                return self.send(403, {"detail": "missing or bad CSRF token"})
+            d = json.loads(self.body() or b"{}")
+            with st.lock:
+                st.checkins.append((bearer, d))
+            return self.send(200, dict({"id": (s.get("machine") or {}).get("id", 9), "name": (s.get("machine") or d).get("name"), "paused": False,
+                                        "server_paused": False, "why": None, "priority": 0, "interval_s": 30},
+                                       **st.checkin_answer))
         if path.startswith(("/app/v1/", "/api/", "/media/")) and not s:
             return self.send(401, {"detail": "sign in required"})
         if m in ("POST", "PUT", "PATCH", "DELETE") and path.startswith("/app/v1/") and path != "/app/v1/sync/bundle":
@@ -242,6 +285,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if s["user"]["role"] != "admin":
                 return self.send(403, {"detail": "needs role admin or higher"})
             return st.proc.handle(self, m, path, q)
+        if path == "/app/v1/addresses" and st.addresses is not None:
+            return self.send(200, {"addresses": [{"url": u, "kind": "internet" if u.startswith("https") else "lan",
+                                                  "secure": u.startswith("https")} for u in st.addresses],
+                                   "share": st.addresses[0] if st.addresses else None, "downloads": None})
         if path == "/app/v1/sync/events":
             return self.send(200, st.events)
         if path == "/app/v1/sync/manifest":
@@ -285,6 +332,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 st.keys[k] = mm.group(1)
             return self.send(201, {"key": k, "expires_at": int(time.time()) + 900})
         mm = re.match(r"^/app/v1/events/(\w+)/notes$", path)
+        if mm and m == "GET":
+            return self.send(200, st.notes)
         if mm and m == "POST":
             key = self.headers.get("Idempotency-Key")
             body = self.body()

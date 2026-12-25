@@ -1,5 +1,5 @@
 """How fast is the link to the server?  Processing here only helps when a match clip (~190 MB) comes down quickly
-(and, for Clip only, goes up quickly).  Measured with a short speed test (GET/POST /app/v1/processing/speedtest)
+(and, for recording, goes up quickly).  Measured with a short speed test (GET/POST /app/v1/processing/speedtest)
 and with every real clip transfer; the newest samples count (bytes / seconds over the last 30 min).
 
 notice() -> the slow-connection text for the client page and the web app's Settings, combined with the metered-link
@@ -14,8 +14,8 @@ API = "/app/v1/processing/speedtest"
 WINDOW_S = 1800
 PROBE_EVERY_S = 1800
 SLOW_DOWN_MIN = 3.0          # a clip taking longer than this to download: processing here isn't optimal
-SLOW_UP_MIN = 5.0            # Clip only: a clip taking longer than this to upload
-BEHIND_S = 90                # Clip only: the recording this far behind live = the Wi-Fi can't keep up with the stream
+SLOW_UP_MIN = 5.0            # recording: a clip taking longer than this to upload
+BEHIND_S = 90                # recording: this far behind live = the Wi-Fi can't keep up with the stream
 CLIP_BYTES = 191_000_000     # a typical livestream match clip (2026wagg: 191 MB each)
 
 
@@ -49,7 +49,7 @@ class NetMeter:
             return max([x[0] for x in self.samples if x[4] != "probe"] or [0.0])
 
     def due(self, up=False, now=None):
-        """Time for a speed test: none for PROBE_EVERY_S and no real transfer meanwhile, or (up: Clip only, which
+        """Time for a speed test: none for PROBE_EVERY_S and no real transfer meanwhile, or (up: it records, which
         uploads) no upload measured yet."""
         now = now or time.time()
         if self.probing or now - self.probe_at < PROBE_EVERY_S:
@@ -125,7 +125,7 @@ def _mins(m):
 
 
 def notice(mode, down, up, clip=CLIP_BYTES, warn_mb=0, behind_s=None):
-    """(slow?, text or None).  Combined with the metered-link warning when clips are over warn_mb.  Clip only: the
+    """(slow?, text or None).  Combined with the metered-link warning when clips are over warn_mb.  Recording: the
     stream comes from YouTube / Twitch, so its health is how far the recording is behind live (behind_s); the link to
     the server matters for the uploads."""
     mb = clip / 1e6
@@ -150,8 +150,8 @@ def notice(mode, down, up, clip=CLIP_BYTES, warn_mb=0, behind_s=None):
     if slow:
         parts[-1] += "; processing here won't be optimal (the server may be faster on its own)"
     if warn_mb and mb > warn_mb and mode != "clip":
-        parts.append(f"each clip is also over your {warn_mb} MB data warning, so you're asked before every download"
-                     if slow else f"Data: each match downloads a {mb:.0f} MB clip (over your {warn_mb} MB warning: "
+        parts.append(f"each clip is also over the {warn_mb} MB limit set here, so you're asked before every download"
+                     if slow else f"Data: each match downloads a {mb:.0f} MB clip (over the {warn_mb} MB limit set here: "
                                   "you're asked first)")
     if not parts:
         return False, None

@@ -12,13 +12,14 @@ import time
 import urllib.request
 import webbrowser
 
-from . import VERSION
+from . import BUILD, VERSION
 from .install import Install
+from .machine import MODES, JoinError, Machine, join
 from .mirror import WebMirror, bundled_web_dir
 from .net import NetError, Server
 from .processor import Processor
 from .store import Config, LocalDB, SessionStore, normalize_server
-from .sync import SyncEngine
+from .sync import SyncEngine, merge_addresses
 from .util import default_data_dir, ensure_dir, setup_logging
 from .web import Handler, LocalHTTPServer
 
@@ -123,6 +124,7 @@ class App:
             self.session.set_server(self.config["server"])
         self.db = LocalDB(self.data_dir)
         self.db.prune_sent()
+        self.machine = Machine(self.data_dir)       # this computer's own token (--join), for processing only
         self.server = Server(self.config, self.session)
         self.mirror = WebMirror(os.path.join(self.data_dir, "web"), bundled_web or bundled_web_dir())
         self.engine = SyncEngine(self)
@@ -166,6 +168,7 @@ class App:
         if self._threads:                         # (shutdown() waits for serve_forever: only once it was started)
             self.httpd.shutdown()
         self.httpd.server_close()
+        self.processor.join()                     # (gives the match in progress back)
         if self.engine.thread:
             self.engine.thread.join(timeout=10)
         self.lock.release()
@@ -189,6 +192,7 @@ class App:
         self.db.cache_clear()
         log.info("signed in to %s as %s%s", self.server.base, (sess.get("user") or {}).get("username"), how)
         self.engine.clear_errors("auth")
+        self.engine.addresses_at = 0               # ask for the server's other addresses in the next sync
         self.engine.kick()
         self.processor.kick()
         return sess
@@ -204,11 +208,25 @@ class App:
             self.db.cache_clear()
         log.info("signed out")
 
+    def learn_addresses(self, urls):
+        """The server's own list of its addresses -> alt_servers, so a laptop set up in the shop finds it at the venue."""
+        cfg = self.config
+        ch = merge_addresses(cfg["server"], cfg["alt_servers"] or [], cfg["learned_servers"] or [], urls)
+        if ch:
+            log.info("other addresses of this server: %s", ", ".join(ch["alt_servers"]) or "none")
+            cfg.update(**ch)
+
     def set_config(self, **ch):
-        old = self.config["server"]
+        old, same = self.config["server"], self.server.addresses()
         self.config.update(**ch)
         if "server" in ch and ch["server"] != old:
             log.info("server changed: %s -> %s", old, ch["server"])
+            if ch["server"] in same:                       # another address of the same server: still its machine
+                self.machine.move(old, ch["server"])
+            elif "alt_servers" not in ch:                  # another server: the old one's own addresses go
+                gone = self.config["learned_servers"] or []
+                self.config.update(alt_servers=[a for a in self.config["alt_servers"] or [] if a not in gone])
+            self.config.update(learned_servers=[])
             self.session.set_server(ch["server"])
             self.db.cache_clear()
             self.server.configure(ch["server"])
@@ -238,12 +256,15 @@ class App:
     def status(self):
         e = self.engine
         u = self.session.user if self.config["server"] else None
+        lu = self.session.local_user if self.config["server"] else None
         info = e.server_info or {}
         return {
-            "client": True, "version": VERSION, "server": self.config["server"],
+            "client": True, "version": VERSION, "build": BUILD or None, "server": self.config["server"],
             "active_server": self.server.base, "alt_servers": self.config["alt_servers"] or [],
             "online": bool(e.online), "signed_in": bool(u),
             "user": {"display_name": u.get("display_name"), "role": u.get("role")} if u else None,
+            # the server ended the sign-in (it ran out): whose copy this is. It stays readable, changes stay queued
+            "local_user": {"display_name": lu.get("display_name"), "role": lu.get("role")} if lu else None,
             "last_sync": e.last_sync, "syncing": bool(e.syncing), "progress": dict(e.progress) if e.progress else None,
             "outbox": self.db.pending(self.server.addresses()),
             # changes written for another server (the client was pointed elsewhere since): kept, never sent here
@@ -278,20 +299,25 @@ def main(argv=None):
     ap.add_argument("--host", default=os.environ.get("CYBERSCOUT_HOST", "127.0.0.1"),
                     help="address to listen on (default 127.0.0.1: this computer only)")
     ap.add_argument("--data", default=os.environ.get("CYBERSCOUT_DATA"), help=f"data folder (default {default_data_dir()})")
-    ap.add_argument("--server", help="server address, e.g. https://scout.example.dev (also settable in the app)")
+    ap.add_argument("--server", help="server address, e.g. https://scout.example.org (also settable in the app)")
     ap.add_argument("--alt-server", action="append", metavar="URL",
                     help="another address of the same server, used when the main one can't be reached (repeat for "
                          "more; e.g. the Tailscale address next to the tunnel). Saved; --alt-server '' clears them")
     ap.add_argument("--no-browser", action="store_true", help="don't open the browser")
-    ap.add_argument("--process", choices=("on", "off"), help="Help process matches: track match video for the "
-                    "server on this computer (saved; needs an admin account and a processing Python)")
+    ap.add_argument("--join", metavar="KEY", help="let this computer help with matches: spend a machine key (an admin "
+                    "makes it on the Machines page), say how it went and exit. The next normal start sets itself up")
+    ap.add_argument("--join-process", choices=MODES, default="auto", help="with --join: track matches on the GPU, clip "
+                    "= record livestreams only, auto = pick what this computer can do (default)")
+    ap.add_argument("--process", choices=("on", "off"), help="Help process matches on this computer (saved)")
     ap.add_argument("--process-python", metavar="PATH", help="the processing Python (one with onnxruntime, av, "
-                    "opencv, numpy, scipy, pupil-apriltags; saved; '' = the one 'Set up processing' made)")
+                    "opencv, numpy, scipy, pupil-apriltags; saved; '' = the one the set-up made)")
     ap.add_argument("--log-level", default=os.environ.get("CYBERSCOUT_LOG", "INFO"))
     ap.add_argument("--version", action="version", version=f"Cyber-Scout Client {VERSION}")
     a = ap.parse_args(argv)
     data = os.path.abspath(a.data or default_data_dir())
     ensure_dir(data, 0o700)
+    if a.join is not None:
+        return join_main(data, a)
     setup_logging(os.path.join(data, "logs"), a.log_level)
     try:
         app = App(data, host=a.host, port=a.port, server_url=a.server, alt_servers=a.alt_server)
@@ -324,7 +350,9 @@ def main(argv=None):
         app.config.update(process=a.process == "on")
     app.start()
     if not a.no_browser:
-        threading.Timer(0.6, lambda: webbrowser.open(app.url)).start()
+        # a computer that only helps (its own token, nobody signed in) opens on what it does, not on a sign-in form
+        helper = app.processor.joined and not app.session.user and not app.session.local_user
+        threading.Timer(0.6, lambda: webbrowser.open(app.url + ("client/processing" if helper else ""))).start()
     def on_term(*_):                            # `kill` / a service manager: shut down like Ctrl+C (stops the
         raise KeyboardInterrupt()               # processing children, gives claims back)
     _on_signal(on_term)
@@ -343,6 +371,44 @@ def main(argv=None):
         _on_signal(lambda *_: os._exit(0))
         app.after_quit()
     return 0
+
+
+def join_main(data, a):
+    """--join KEY: one clear line and an exit code (0 joined; 2 a bad key or address, 3 this Client is running,
+    4 can't reach the server, 5 the server said no)."""
+    def say(msg, code=0):
+        print(msg, file=sys.stderr if code else sys.stdout, flush=True)
+        return code
+    setup_logging(os.path.join(data, "logs"), a.log_level, console=False)
+    server = None
+    try:
+        lock = DirLock(data).acquire()
+    except DataDirInUse:
+        return say("The Cyber-Scout Client is running on this computer. Stop it first (Settings, Stop), then join again: "
+                   "the key wasn't used.", 3)
+    try:
+        cfg = Config(data)
+        was = cfg["server"]
+        if a.server:
+            cfg.data["server"] = normalize_server(a.server)       # (saved once joining worked)
+        machine = Machine(data)
+        try:
+            server = Server(cfg, SessionStore(data))
+            d = join(cfg, machine, server, a.join, a.join_process)
+        except JoinError as e:
+            log.warning("join: %s", e)
+            return say(str(e)[:1].upper() + str(e)[1:], e.code)
+        log.info("joined %s as machine %s (%s)%s", cfg["server"], d.get("machine_id"), a.join_process,
+                 f", moved here from {was}" if was and was != cfg["server"] else "")
+        what = {"auto": "It sets itself up and starts helping", "track": "It sets itself up and starts tracking matches",
+                "clip": "It sets itself up and starts recording livestreams"}[a.join_process]
+        return say(f"Joined {cfg['server']} as \"{d.get('name')}\". {what} when the Cyber-Scout Client runs.")
+    except ValueError as e:
+        return say(f"That server address doesn't work: {e}.", 2)
+    finally:
+        if server and server.conn:
+            server.conn.close()
+        lock.release()
 
 
 def _on_signal(fn):

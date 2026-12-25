@@ -4,22 +4,27 @@ twice).  Loop: claim the next match -> download its livestream clip (Range-resum
 on it -> upload the 4 result files -> complete (the server publishes them and keeps the clip).  A heartbeat keeps
 the claim fresh; a failed match is released (and skipped here for a while).
 
-GPU only (csclient/gpu.py): NVIDIA with CUDA on Windows / Linux, Apple silicon with Core ML.  Without one, tracking
-stays off and the page says why.  After setup a short benchmark (runner.py --bench: decode a sample of a real clip +
-run the detector) estimates the minutes per match; real jobs refine it.  A computer that would need more than
-SLOW_MIN per match pauses with an offer of "Clip only" (csclient/clipper.py: record a livestream, cut every match by
-TBA time, upload the clips the server is missing), which works on any computer.  The link to the server is measured
-(csclient/procnet.py) and a slow one gets a notice.
+Two kinds of help (process_mode): "track" on a GPU (csclient/gpu.py: NVIDIA with CUDA on Windows / Linux, Apple
+silicon with Core ML), or "clip" = Recording only, on any computer (csclient/clipper.py: record a livestream, cut every
+match by TBA time, upload the clips the server is missing).  "auto" (the default) tracks when the GPU works and is fast
+enough, else records.  After set-up a short benchmark (runner.py --bench: decode a sample of a real clip + run the
+detector) estimates the minutes per match; real jobs refine it.  Told to track, a computer that would need more than
+SLOW_MIN per match pauses and offers recording.  The link to the server is measured (csclient/procnet.py) and a slow
+one gets a notice.  While it helps, the computer is kept from falling asleep (csclient/awake.py).
+
+start_helping() ("Start helping", or `cyberscout-client --join KEY`) is the whole way in: it switches helping on with
+process_autosetup, and the loop below does the rest by itself (set-up, benchmark, choice), also after a restart.
 
 The pipeline (live/ + src/: onnxruntime, av, cv2, numpy, scipy, pupil_apriltags) can't be part of this stdlib
 client, so it runs as a subprocess of a *processing Python* that has those packages:
   * config "process_python" (Settings / --process-python): e.g. a dev checkout's .venv/bin/python, or
-  * <data>/processing/venv, made once by "Set up processing" (csclient/procsetup.py: uv, the runtime for this GPU).
+  * <data>/processing/venv, made once by the set-up (csclient/procsetup.py: uv, the runtime for this GPU).
 The code (live/, src/, runner.py = csclient/procrunner.py) and the detector model come from the server and are
 cached by version (processing/pipelines/<version>/, processing/models/<sha256>.onnx), so they always match the
 server's.
 
-Needs an admin account (the server only gives processing jobs to admins)."""
+Who may help: a computer that joined with a machine key (csclient/machine.py: its own token, no sign-in), or a
+signed-in admin."""
 import gzip
 import hashlib
 import json
@@ -27,7 +32,6 @@ import logging
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import tarfile
@@ -37,10 +41,12 @@ import uuid
 from urllib.parse import quote
 
 from . import procsetup as PS
+from .awake import KeepAwake
 from .clipper import ClipJob, StreamLost
 from .gpu import detect as gpu_detect, pipeline_env as gpu_env
+from .machine import MODES, CheckIn, WorkServer, default_processor_id
 from .net import HTTPError, NetError, detail_text
-from .procnet import NetMeter
+from .procnet import CLIP_BYTES, NetMeter
 from .util import ensure_dir, read_json, safe_relpath, target_path, write_json
 
 log = logging.getLogger("cyberscout.processor")
@@ -49,7 +55,7 @@ API = "/app/v1/processing"
 PROTO = "@@CS "
 KINDS = ("fuel", "shots", "analytics", "matches")
 IMPORTS = PS.TRACK_IMPORTS                       # the processing Python needs these to track
-CLIP_IMPORTS = ("av", "cv2", "numpy", "yt_dlp")  # ... and these for Clip only (+ an ffmpeg)
+CLIP_IMPORTS = ("av", "cv2", "numpy", "yt_dlp")  # ... and these to record (+ an ffmpeg)
 VER_RE = re.compile(r"^p-[0-9a-f]{12}$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 EVENT_RE = re.compile(r"^[0-9]{4}[a-z0-9]{1,16}$")
@@ -60,8 +66,10 @@ JOB_TIMEOUT_S = 45 * 60          # one match normally takes 2-5 min
 IDLE_S = 45                      # nothing to do: ask again after this long
 SKIP_S = 30 * 60                 # a match that failed here is not taken again for this long
 MIN_BEAT = 5.0                   # heartbeat interval floor (s)
-WARN_MB = 100                    # default "warn before a clip download over N MB" (config process_warn_mb; 0 = off)
-SLOW_MIN = 25.0                  # minutes per match: slower than this, Clip only helps the event more
+AWAKE_S = 2 * 3600               # still kept awake for this long after its last match (the next one is coming)
+WORKING = ("installing", "updating", "checking", "benchmarking", "downloading", "processing", "uploading", "clip")
+SETUP_RETRY_S = 300              # set-up failed (no network, a full disk): again after 5, 10, 20, ... min, at most hourly
+SLOW_MIN = 25.0                  # minutes per match: slower than this, recording helps the event more
 SERVER_MIN = 3.5                 # what the server's own worker takes per match (RTX 3060 Ti), for the comparison
 # what a GPU we have measured takes per match (client/README.md, "How fast"), shown before this computer is measured
 TYPICAL = ((re.compile(r"^Apple M1(?! (Pro|Max|Ultra))\b"), 5.2, "An Apple M1 (Core ML)"),)
@@ -83,6 +91,14 @@ class NeedsSetup(Exception):
     pass
 
 
+class NotReady(Exception):
+    """The server can't give out work yet (nothing this computer can do about it)."""
+
+
+class CantStart(Exception):
+    """Why "Start helping" can't start, one plain sentence."""
+
+
 class Lost(Exception):
     """The claim on the match is gone (stale / taken over): stop working on it."""
 
@@ -91,9 +107,17 @@ def _short(key):
     return (key or "").split("_", 1)[-1]
 
 
-def default_processor_id():
-    host = re.sub(r"[^A-Za-z0-9-]", "-", socket.gethostname().split(".")[0])[:24].strip("-") or "client"
-    return f"{host}-{uuid.uuid4().hex[:6]}"
+def match_label(key):
+    """2026wagg_qm12 -> Q12, _sf3m1 -> SF3-1, _f1m2 -> F2: the short names the app uses."""
+    m = re.match(r"^(qm|ef|qf|sf|f)(\d+)(?:m(\d+))?$", _short(key))
+    if not m:
+        return _short(key)
+    lv, n, k = m.groups()
+    return "Q" + n if lv == "qm" else f"F{k or n}" if lv == "f" else f"{lv.upper()}{n}-{k or 1}"
+
+
+def _cap(t):
+    return t[:1].upper() + t[1:] if t else ""
 
 
 venv_python = PS.venv_python
@@ -172,7 +196,8 @@ def extract_code(tar_path, dst, tmp_root):
 class Processor:
     def __init__(self, app):
         self.app = app
-        self.cfg, self.server = app.config, app.server
+        self.cfg, self.machine = app.config, app.machine
+        self.server = WorkServer(app.server, app.machine, app.config, app.session)
         self.root = ensure_dir(os.path.join(app.data_dir, "processing"))
         self.parts = ensure_dir(os.path.join(self.root, "parts"))
         self.logs = ensure_dir(os.path.join(self.root, "logs"))
@@ -187,9 +212,14 @@ class Processor:
         self._py_ok = {}                        # (python, mtime, version, mode) -> error text | None
         self.pipe = None
         self.st = {"state": "off", "message": None, "ev": None, "key": None, "pct": None, "stage": None,
-                   "done": 0, "failed": 0, "last": None, "since": None, "counts": None, "large": None}
+                   "done": 0, "failed": 0, "last": None, "since": None, "counts": None, "large": None, "paused": False}
         self.data = {"down": 0, "up": 0, "clips": 0}   # bytes this session (data cost on a metered link)
-        self.large_ok = False                   # "Allow large clips" pressed (this session)
+        self.job_mode = None                    # mode() when the job in progress was claimed
+        self.awake = KeepAwake()
+        self.busy_at = 0.0                      # last time it did something (kept awake for AWAKE_S after that)
+        self.checkin = CheckIn(self)
+        self.setup_fails, self.setup_retry_at = 0, 0.0
+        self.setup_lock = threading.Lock()
         self.setup_st = None                    # one-time setup progress {state, message, log[]}
         self.gpu_info = None                    # csclient/gpu.py detect(), once per run (POST .../gpu: again)
         self.gpu_lock = threading.Lock()
@@ -201,7 +231,7 @@ class Processor:
         perf = read_json(self.perf_p, []) or []
         self.perf = [x for x in perf if isinstance(x, dict)][-20:] if isinstance(perf, list) else []
         self.net = NetMeter()
-        self.clip_job = None                    # csclient/clipper.py ClipJob while Clip only records
+        self.clip_job = None                    # csclient/clipper.py ClipJob while it records
         self.clip_last = None
         self.installer = None                   # procsetup.Installer while Set up runs
         self.setup_cmd = None                   # tests: runs uv's commands instead
@@ -224,37 +254,138 @@ class Processor:
     def enabled(self):
         return bool(self.cfg.get("process"))
 
+    @property
+    def joined(self):
+        """This computer has its own machine token for the server in Settings."""
+        return self.machine.token(self.cfg["server"]) is not None
+
+    def identity(self):
+        """Who this computer works as: "machine" (its own token), "admin" (who is signed in), or None: may not help."""
+        if not self.cfg["server"]:
+            return None
+        if self.server.token():
+            return "machine"
+        return "admin" if (self.app.session.user or {}).get("role") == "admin" else None
+
+    def mode_setting(self):
+        m = self.cfg.get("process_mode")
+        return m if m in MODES else "auto"
+
+    def cant_track(self):
+        """Why this computer records instead of tracking when it picks by itself, or None."""
+        g, b = self.gpu_info, self.bench
+        if g and not g.get("ok"):
+            return g.get("why") or "no usable GPU"
+        if g and b and b.get("v") == BENCH_V and b.get("runtime") == g.get("runtime") and not b.get("ok") and b.get("why"):
+            return b["why"]
+        if self.slow() and not self.cfg.get("process_allow_slow"):
+            return f"it needs about {self.per_match_min()[0]:.0f} min per match, too slow to track"
+        return None
+
     def mode(self):
-        return "clip" if self.cfg.get("process_mode") == "clip" else "track"
+        m = self.mode_setting()
+        return m if m != "auto" else "clip" if self.cant_track() else "track"
 
     def start(self):
         threading.Thread(target=self.gpu, name="gpu-check", daemon=True).start()
         self.thread = threading.Thread(target=self.run, name="processor", daemon=True)
         self.thread.start()
+        self.checkin.start()
 
     def stop(self):
         self.stop_ev.set()
         self.wake.set()
+        self.checkin.kick()
         self._kill_child()
         cj = self.clip_job
-        if cj is not None:                      # Clip only: stop the recorder now (the next start resumes it)
+        if cj is not None:                      # recording: stop the recorder now (the next start resumes it)
             cj.stop_ev.set()
             cj._kill()
+
+    def join(self, timeout=12):
+        """After stop(): wait for the loop, so the match in progress is given back before the program ends (not held
+        until the next start, or until the server gives up on it)."""
+        if self.thread is not None and self.thread is not threading.current_thread():
+            self.thread.join(timeout)
+        self.awake.set(False)
 
     def set_enabled(self, on):
         self.cfg.update(process=bool(on))
         if not on:
             self._kill_child()                  # the job notices, releases its claim
         log.info("help process matches: %s", "on" if on else "off")
+        self.checkin.said_off = False
+        self.checkin.kick()
         self.wake.set()
 
     def set_mode(self, m):
-        if m == self.mode():
+        was = self.mode()
+        if m == self.mode_setting():
             return
         self.cfg.update(process_mode=m)
-        self._kill_child()                      # a tracking job in progress is given back
+        if self.mode() != was:
+            self._kill_child()                  # a tracking job in progress is given back
         log.info("help process matches: mode %s", m)
+        self.checkin.kick()
         self.wake.set()
+
+    def start_offer(self):
+        """What "Start helping" would do here, before anyone presses it: {ok, why, mode, download, disk, free,
+        per_match_bytes, reason (why it records)}."""
+        g = self.gpu_info
+        out = {"ok": False, "why": self.cant_start(), "mode": self.mode(), "reason": None, "download": None, "disk": None,
+               "free": None, "per_match_bytes": self.net.clip_bytes or CLIP_BYTES}
+        if g is None:
+            out["why"] = out["why"] or "still checking this computer"
+            return out
+        if out["mode"] == "clip" and self.mode_setting() == "auto":
+            out["reason"] = self.cant_track()
+        if self.cfg.get("process_python"):
+            out.update(ok=not out["why"], download=0, disk=0)
+            return out
+        try:
+            pl = self.plan()
+        except OSError as e:
+            out["why"] = out["why"] or f"can't use the data folder: {e}"
+            return out
+        out.update(download=pl["download"], disk=pl["disk"], free=pl["free"])
+        out["why"] = out["why"] or (None if pl["ok"] else pl["why"])
+        out["ok"] = not out["why"]
+        return out
+
+    def cant_start(self):
+        """Why this computer may not help at all, or None."""
+        if not self.cfg["server"]:
+            return "Set your team's server first: open Cyber-Scout on this computer, then Connect."
+        if self.joined and self.machine.refused and self.identity() != "admin":
+            return _cap(self.machine.refused) + "."
+        if self.identity():
+            return None
+        u = self.app.session.user
+        return ((f"Signed in as {u.get('display_name') or 'a user'} ({u.get('role') or 'no role'}), but only an admin can "
+                 "lend a computer. " if u else "Nobody is signed in on this computer. ")
+                + "Sign in as an admin, or ask an admin for this computer's install line (Machines page, Add a machine).")
+
+    def start_helping(self, mode="auto"):
+        """The one "Start helping" action: check, then switch on; the loop installs, measures, picks Tracking or
+        Recording only, and starts."""
+        self.gpu()
+        was = self.mode_setting()
+        self.cfg.update(process_mode=mode)
+        o = self.start_offer()
+        if not o["ok"]:
+            self.cfg.update(process_mode=was)
+            raise CantStart(o["why"])
+        self.cfg.update(process_autosetup=True)
+        self.setup_fails, self.setup_retry_at = 0, 0.0
+        self.skip = {}
+        self.set_enabled(True)
+
+    def leave(self):
+        """Give up this computer's machine token (an admin removes it on the Machines page too)."""
+        self.set_enabled(False)
+        self.machine.forget()
+        self.checkin.answer = None
 
     def allow_slow(self):
         self.cfg.update(process_allow_slow=True)
@@ -264,13 +395,13 @@ class Processor:
         self.wake.set()
 
     def allow_large(self):
-        self.large_ok = True
+        """"Download it anyway": stop asking, also after a restart (the limit can be set again under Details)."""
+        self.cfg.update(process_warn_mb=0)
         self._set(large=None)
         self.wake.set()
 
     def warn_mb(self):
-        v = self.cfg.get("process_warn_mb", WARN_MB)
-        return WARN_MB if v is None else int(v)
+        return int(self.cfg.get("process_warn_mb") or 0)
 
     def _count(self, k, n):
         with self.lock:
@@ -294,13 +425,37 @@ class Processor:
 
     def _set(self, **kv):
         with self.lock:
+            was = self.st["state"], self.st["key"]
             self.st.update(kv)
+            now = self.st["state"], self.st["key"]
+        if now != was:
+            self.checkin.kick()                 # the Machines page follows
+        self._stay_awake()
+
+    def _stay_awake(self):
+        """Asleep it can't help: awake while it works, and for a while after (the next match is on its way)."""
+        st, now = self.st["state"], time.time()
+        if st in WORKING:
+            self.busy_at = now
+        self.awake.set(not self.stop_ev.is_set() and self.enabled and
+                       (st in WORKING or st in ("idle", "waiting", "error") and now - self.busy_at < AWAKE_S))
 
     def _wait(self, s):
+        t0 = time.time()
         self.wake.wait(s)
         self.wake.clear()
         if self.stop_ev.is_set():
             raise Stopped()
+        if self.busy_at and time.time() - t0 > s + 120:       # it slept and someone woke it: on duty again
+            self.busy_at = time.time()
+
+    def _halt(self):
+        """Raises when the job in progress must stop: the program ends, helping was switched off, or this computer now
+        does the other kind of work.  None of these is a failed match."""
+        if self.stop_ev.is_set():
+            raise Stopped()
+        if not self.enabled or self.mode() != self.job_mode:
+            raise _Off()
 
     def _kill_child(self):
         c = self.child
@@ -351,8 +506,8 @@ class Processor:
 
     def _slow_text(self):
         m, how = self.per_match_min()
-        return (f"This computer needs about {m:.0f} min per match ({'real matches' if how == 'measured' else 'benchmark'}"
-                f"; the server needs about {SERVER_MIN:g}): tracking here would slow the event down. Clip only helps "
+        return (f"This computer needs about {m:.0f} min per match ({'measured' if how == 'measured' else 'benchmark estimate'}"
+                f"; the server needs about {SERVER_MIN:g}): tracking here would slow the event down. Recording only helps "
                 "more, or track anyway.")
 
     def notices(self, s):
@@ -360,7 +515,7 @@ class Processor:
         if self.mode() == "track":
             g = self.gpu_info
             if g and not g.get("ok"):
-                out.append({"kind": "no_gpu", "level": "bad", "text": f"Tracking needs a GPU: {g.get('why')}"})
+                out.append({"kind": "no_gpu", "level": "bad", "text": _cap(g.get("why"))})
             b = self.bench
             if g and g.get("ok") and b and b.get("v") == BENCH_V and not b.get("ok") and b.get("why") \
                     and b.get("runtime") == g.get("runtime"):
@@ -373,68 +528,85 @@ class Processor:
                         else "info", "text": n["notice"]})
         return out
 
-    def status(self):
+    def status(self, brief=False):
+        """brief: without what only this computer's own page shows (the check-in, twice a minute)."""
         with self.lock:
             s = dict(self.st)
             s["setup"] = dict(self.setup_st, log=list(self.setup_st.get("log") or [])[-12:],
                               progress=self.setup_progress()) if self.setup_st else None
             s["data"] = dict(self.data)
         mode = self.mode()
-        s.update(enabled=self.enabled, processor=self.pid, python=self.python(), warn_mb=self.warn_mb(),
-                 large_ok=self.large_ok, mode=mode, allow_slow=bool(self.cfg.get("process_allow_slow")),
-                 python_setting=self.cfg.get("process_python"), events=self.cfg.get("process_events"),
-                 pipeline=(self.pipe or {}).get("version"), match=_short(s.get("key")) or None,
-                 gpu=self.gpu_info)
+        if s["state"] == "installing":                      # the one progress line: what set-up is doing now
+            su = s["setup"] or {}
+            s["message"], s["pct"] = su.get("message"), (su.get("progress") or {}).get("pct")
+        elif s["state"] == "benchmarking" and (self.bench_st or {}).get("state") == "running":
+            s["message"], s["pct"] = self.bench_st.get("message"), self.bench_st.get("pct")
         m, how = self.per_match_min()
         b = dict(self.bench or {}) if self.bench else None
         g = self.gpu_info or {}
         typ = next(((mins, what) for rx, mins, what in TYPICAL if g.get("ok") and rx.match(g.get("name") or "")), None)
-        u = self.app.session.user if self.cfg["server"] else None
-        s["user"] = {"display_name": u.get("display_name"), "role": u.get("role")} if u else None    # (admin only)
+        s.update(enabled=self.enabled, processor=self.pid, mode=mode, mode_setting=self.mode_setting(),
+                 match=_short(s.get("key")) or None, label=match_label(s["key"]) if s.get("key") else None, gpu=self.gpu_info)
         s["speed"] = {"per_match_min": m, "from": how, "measured_min": self.measured_min(), "slow": self.slow(),
                       "typical_min": typ[0] if typ else None, "typical_of": typ[1] if typ else None,
                       "slow_min": SLOW_MIN, "server_min": SERVER_MIN, "bench": b, "running": self.bench_st,
                       "jobs": [{k: x.get(k) for k in ("key", "process_s", "download_s", "total_s", "at")}
                                for x in self.perf[-5:]]}
         cj = self.clip_job
+        s["line"] = self.line(s, cj)
+        if brief:
+            return s
+        s.update(python=self.python(), warn_mb=self.warn_mb(), allow_slow=bool(self.cfg.get("process_allow_slow")),
+                 python_setting=self.cfg.get("process_python"), events=self.cfg.get("process_events"),
+                 pipeline=(self.pipe or {}).get("version"), awake=self.awake.on, identity=self.identity())
+        u = self.app.session.user if self.cfg["server"] else None
+        s["user"] = {"display_name": u.get("display_name"), "role": u.get("role")} if u else None
+        ans = self.checkin.answer or {}
+        mi = self.machine.info(self.cfg["server"])
+        # this computer on the server's Machines page (None: the server doesn't know it (yet))
+        s["machine"] = {"id": ans.get("id") or (mi or {}).get("id"), "name": ans.get("name") or (mi or {}).get("name"),
+                        "joined": bool(mi), "refused": self.machine.refused, "paused": bool(ans.get("paused")),
+                        "server_paused": bool(ans.get("server_paused")), "why": ans.get("why"),
+                        "at": self.checkin.at} if mi or ans else None
         s["net"] = self.net.view(mode, self.warn_mb(), (cj.rec or {}).get("behind_s") if cj else None)
         s["notices"] = self.notices(s)
         s["clip"] = cj.status() if cj else self.clip_last
         try:
-            s["plan"] = PS.plan(self.root, self.pipe, self.gpu_info) if self.gpu_info else None
+            s["plan"] = self.plan() if self.gpu_info else None
         except OSError:
             s["plan"] = None
-        s["line"] = self.line(s, cj)
+        s["start"] = self.start_offer()
         return s
 
     @staticmethod
     def line(s, clip=None):
-        """One status line: "processing qm12 at 40%, done 3"."""
-        done = f"done {s.get('done') or 0}" + (f", failed {s['failed']}" if s.get("failed") else "")
-        st, m, pct = s.get("state"), _short(s.get("key")), s.get("pct")
+        """The one status line, in the app's words: "Tracking Q12, 40%. Done 3"."""
+        done = "".join((f". Done {s['done']}" if s.get("done") else "", f". Failed {s['failed']}" if s.get("failed") else ""))
+        st, pct, msg = s.get("state"), s.get("pct"), (s.get("message") or "").rstrip(".")
+        at = f", {pct}%" if pct is not None else ""
         if not s.get("enabled") and st in (None, "off"):
-            return "off"
+            return "Off"
         if st == "clip" and clip is not None:
             return clip.line()
-        if st in ("downloading", "processing", "uploading") and m:
-            at = f" at {pct}%" if pct is not None else ""
-            return f"{st} {m}{at}, {done}"
+        if s.get("key") and st in ("downloading", "processing", "uploading"):
+            m = match_label(s["key"])
+            return {"downloading": f"Getting the video of {m}", "processing": f"Tracking {m}{at}",
+                    "uploading": f"Sending the result of {m}"}[st] + done
         if st == "idle":
-            return f"idle, {done}" + (f": {s['message']}" if s.get("message") else "")
+            return (_cap(msg) if s.get("paused") else f"Ready: {msg}" if msg else "Ready") + done
         if st == "confirm" and s.get("large"):
             lg = s["large"]
-            return f"paused: the next clip ({_short(lg.get('key'))}) is {lg.get('mb')} MB, over {lg.get('warn_mb')} MB, {done}"
+            return f"Waits for you: the next clip ({match_label(lg.get('key'))}) is {lg.get('mb')} MB, over your " \
+                   f"{lg.get('warn_mb')} MB limit" + done
         if st == "no_gpu":
-            return "can't track here: no usable GPU (Clip only works)"
+            return "This computer can't track: no usable GPU. It can record instead"
         if st == "slow":
-            return "paused: too slow to track here; Clip only helps more"
-        if st == "benchmarking":
-            return "benchmarking this computer" + (f" ({s['message']})" if s.get("message") else "")
-        tail = f" ({done})" if s.get("done") or s.get("failed") else ""
-        if st == "waiting" and s.get("message"):           # the reason alone, not "waiting: ..." (CLIENT-16)
-            return s["message"] + tail
-        label = {"needs_setup": "set up needed", "checking": "checking this computer", "updating": "updating"}.get(st, st)
-        return f"{label}: {s.get('message') or ''}".rstrip(": ") + tail
+            return "Too slow to track here. It can record instead"
+        lead = {"installing": "Setting itself up (one time)", "benchmarking": "Measuring how fast this computer is",
+                "needs_setup": "Needs its one-time set-up", "checking": "Checking this computer",
+                "updating": "Updating", "error": "Problem", "waiting": ""}.get(st, _cap(st or ""))
+        return (f"{lead}: {msg}" if lead and msg else lead or _cap(msg) or "Waiting") \
+            + (at if st in ("installing", "benchmarking") else "") + done
 
     # ------------------------------------------------------------------------------------------------ loop
     def run(self):
@@ -445,20 +617,21 @@ class Processor:
                     self._set(state="off", message=None, key=None, ev=None, pct=None, stage=None)
                     self._wait(3600)
                     continue
-                u = self.app.session.user if self.cfg["server"] else None
-                if not u:
-                    self._set(state="waiting", message="sign in with an admin account to help process matches")
-                    self._wait(20)
-                    continue
-                if u.get("role") != "admin":
-                    self._set(state="waiting", message="processing needs an admin account (signed in as "
-                                                       f"{u.get('role') or 'a non-admin'})")
-                    self._wait(60)
+                if not self.identity():
+                    u = self.app.session.user if self.cfg["server"] else None
+                    lu = self.app.session.local_user
+                    self._set(state="waiting", key=None, ev=None, pct=None, stage=None, message=(
+                        "only an admin can lend a computer (signed in as " f"{u.get('role') or 'no role'})" if u else
+                        "the server signed this computer out: sign in again" if lu else
+                        "sign in as an admin to help process matches"))
+                    self._wait(60 if u else 20)
                     continue
                 if not self.app.engine.online:
                     self._set(state="waiting", message="offline: waiting for the server")
                     self._wait(15)
                     continue
+                self.busy_at = self.busy_at or time.time()
+                self.gpu()
                 mode = self.mode()
                 if mode == "track":
                     g = self.gpu()
@@ -468,7 +641,8 @@ class Processor:
                         while (self.mode(), self.enabled, self.gpu_info is g) == sig:
                             self._wait(3600)
                         continue
-                self._set(state="checking", message=None)
+                if self.st["state"] not in ("idle", "needs_setup"):    # (the line stays while it looks again)
+                    self._set(state="checking", message=None)
                 pipe = self.ensure_pipeline(model=mode == "track")
                 py = self.check_python(pipe, mode)
                 if self.net.due(up=mode == "clip"):
@@ -478,8 +652,11 @@ class Processor:
                     backoff = 0
                     continue
                 if self._bench_needed(py):
-                    self._set(state="benchmarking", message="measuring this computer once", key=None, pct=None)
+                    self._set(state="benchmarking", message="once", key=None, pct=None)
                     self.benchmark(pipe, py)
+                    if self.mode() != mode:                   # picks by itself: too slow, or the GPU didn't work
+                        log.info("recording instead of tracking: %s", self.cant_track())
+                        continue
                 b = self.bench
                 if b and b.get("v") == BENCH_V and not b.get("ok"):
                     self._set(state="no_gpu", message=b.get("why"))
@@ -495,9 +672,10 @@ class Processor:
                     continue
                 if self.leftovers:
                     self._release_leftovers()
-                job, why, counts = self.claim(pipe)
+                job, why, counts, paused = self.claim(pipe)
                 if job is None:
-                    self._set(state="idle", message=why, key=None, ev=None, pct=None, stage=None, counts=counts)
+                    self._set(state="idle", message=why, key=None, ev=None, pct=None, stage=None, counts=counts,
+                              paused=paused)
                     backoff = 0
                     self._wait(IDLE_S)
                     continue
@@ -511,14 +689,25 @@ class Processor:
             except Stopped:
                 break
             except NeedsSetup as e:
-                self._set(state="needs_setup", message=str(e), key=None, pct=None, stage=None)
+                try:
+                    if self._set_up_by_itself(e):
+                        continue
+                except Stopped:
+                    break
+                self._safe_wait(120)
+            except NotReady as e:
+                self._set(state="error", message=str(e), key=None, pct=None, stage=None)
                 self._safe_wait(120)
             except HTTPError as e:
                 msg = str(e)
                 if e.status == 401:
-                    msg = "signed out by the server: sign in again"
+                    if self.joined:
+                        msg = self.machine.refused or msg
+                    else:
+                        self._session_check()                 # (the page keeps this computer's copy open)
+                        msg = "the server signed this computer out: sign in again"
                 elif e.status == 403:
-                    msg = f"the server refused: {msg} (processing needs an admin account)"
+                    msg = f"the server refused: {msg}"
                 elif e.status == 503:
                     msg = f"the server can't hand out processing jobs: {msg}"
                 elif e.status == 409 and "pipeline changed" in msg:
@@ -533,9 +722,37 @@ class Processor:
                 self._safe_wait(5 * 2 ** (backoff - 1))
             except Exception as e:
                 log.exception("processor")
-                self._set(state="error", message=f"{e.__class__.__name__}: {e}"[:300], key=None, pct=None,
-                          stage=None)
+                self._set(state="error", key=None, pct=None, stage=None, message=(
+                    str(e) if isinstance(e, RuntimeError) else f"{e.__class__.__name__}: {e}")[:300])
                 self._safe_wait(60)
+
+    def _session_check(self):
+        try:
+            self.app.server.refresh_session()
+        except (NetError, HTTPError):
+            pass
+
+    def _set_up_by_itself(self, e):
+        """Something is missing on this computer.  After "Start helping" / --join it installs that itself, and tries again
+        later when that fails; else the page asks.  -> True: go on."""
+        if not self.cfg.get("process_autosetup") or self.cfg.get("process_python"):
+            self._set(state="needs_setup", message=str(e), key=None, pct=None, stage=None)
+            return False
+        if time.time() >= self.setup_retry_at:
+            self._set(state="installing", message=None, key=None, ev=None, pct=None, stage=None)
+            if self.start_setup(wait=True):
+                self.setup_fails, self.setup_retry_at = 0, 0.0
+                return True
+            if self.stop_ev.is_set():
+                raise Stopped()
+            if not self.enabled:                             # "Stop helping" while it installed
+                return True
+            self.setup_fails += 1
+            self.setup_retry_at = time.time() + min(3600, SETUP_RETRY_S * 2 ** (self.setup_fails - 1))
+        why = ((self.setup_st or {}).get("message") or str(e)).rstrip(".")
+        self._set(state="needs_setup", key=None, pct=None, stage=None,
+                  message=f"it didn't work: {why}. It tries again by itself")
+        return False
 
     def _slow_sig(self):
         return self.mode(), self.enabled, bool(self.cfg.get("process_allow_slow")), self.slow()
@@ -553,18 +770,17 @@ class Processor:
         return True
 
     def _large_sig(self):
-        return self.warn_mb(), self.large_ok, self.enabled
+        return self.warn_mb(), self.enabled, self.mode()
 
     def _too_large(self, job):
-        """A clip over the warning size (metered links): give the match back and ask the user first."""
+        """A clip over the limit someone set under Details (a hotspot): give the match back and ask first."""
         size = int((job.get("clip") or {}).get("size") or 0)
         warn = self.warn_mb()
-        if not warn or self.large_ok or size <= warn * 1048576:
+        if not warn or size <= warn * 1048576:
             return False
         mb = round(size / 1048576)
         self._release(job["ev"], job["key"], failed=False, reason="clip over the processor's size warning")
-        msg = (f"the next clip ({_short(job['key'])}) is {mb} MB, over your {warn} MB warning: allow large clips, "
-               "raise the warning, or turn processing off")
+        msg = f"The next clip ({match_label(job['key'])}) is {mb} MB, over the {warn} MB limit set on this computer."
         log.info("processing paused: %s", msg)
         self._set(state="confirm", message=msg, large={"key": job["key"], "mb": mb, "warn_mb": warn},
                   key=None, ev=None, pct=None, stage=None)
@@ -587,9 +803,10 @@ class Processor:
             raise HTTPError(r.status, d if d is not None else r.body)
         return d
 
-    def _download(self, url, dst, size, sha, what, progress=None):
+    def _download(self, url, dst, size, sha, what, progress=None, halt=None):
         """GET url -> dst, resumed with Range after a broken link (parts/ survive restarts), checked against
-        size + sha256, moved into place atomically."""
+        size + sha256, moved into place atomically.  halt(): raises when the match it is for must stop."""
+        halt = halt or (lambda: None)
         if not URL_RE.match(url or "") or ".." in url or not SHA_RE.match(sha or ""):
             raise HTTPError(502, None, f"{what}: bad download reference from the server")
         part = os.path.join(self.parts, f"{sha}.part")
@@ -597,6 +814,7 @@ class Processor:
         while True:
             if self.stop_ev.is_set():
                 raise Stopped()
+            halt()
             have = os.path.getsize(part) if os.path.exists(part) else 0
             if have > size:
                 os.remove(part)
@@ -625,8 +843,8 @@ class Processor:
                         with open(part, mode) as f:
                             while True:
                                 if self.stop_ev.is_set():
-                                    r.close(broken=True)
                                     raise Stopped()
+                                halt()
                                 b = r.read(256 * 1024)
                                 if not b:
                                     break
@@ -665,7 +883,7 @@ class Processor:
 
     def ensure_pipeline(self, model=True):
         """The server's pipeline version -> code dir + model file here (downloaded once per version; model=False:
-        Clip only, which needs no detector)."""
+        Recording only, which needs no detector)."""
         d = self._json("GET", API + "/pipeline")
         v = d.get("version") or ""
         if not VER_RE.match(v):
@@ -682,7 +900,7 @@ class Processor:
             log.info("processing code %s ready", v)
         m = d.get("model")
         if not m and model:
-            raise NeedsSetup("the server has no detector model yet (data/models/robot.onnx)")
+            raise NotReady("the server has no robot detector yet (an admin adds it: data/models/robot.onnx)")
         mp = os.path.join(self.root, "models", f"{(m or {}).get('sha256')}.onnx")
         if m and not SHA_RE.match(m.get("sha256") or ""):
             raise HTTPError(502, None, "the server sent a bad model checksum")
@@ -712,17 +930,27 @@ class Processor:
                 if n != keep and time.time() - os.path.getmtime(p) > 3600:
                     shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else _rm(p)
 
-    def _setup_hint(self):
+    def _setup_gpu(self):
+        """The GPU verdict set-up goes by.  Told to record only: no GPU runtime needed (every runtime has the tools)."""
         g = self.gpu_info or {}
-        sz = PS.SIZES.get(g.get("runtime") or "clip")
+        if self.mode_setting() != "clip":
+            return g
+        have = PS.marker(os.path.join(self.root, "venv")) or {}
+        return dict(g, runtime=have["runtime"] if have.get("runtime") in PS.SIZES else "clip")
+
+    def plan(self):
+        return PS.plan(self.root, self.pipe, self._setup_gpu())
+
+    def _setup_hint(self):
+        sz = PS.SIZES.get(self._setup_gpu().get("runtime") or "clip")
         dl = sz["download"] / PS.GB
-        return (f"Run Set up processing (it installs the {sz['label']}: about "
+        return (f"press Start helping, it installs the {sz['label']} (about "
                 + (f"{dl:.1f} GB" if dl >= 1 else f"{sz['download'] >> 20} MB") + " to download)")
 
     def check_python(self, pipe, mode="track"):
         py = self.python()
         if not py:
-            raise NeedsSetup(self._setup_hint() + ", or choose a Python that has the pipeline's packages")
+            raise NeedsSetup(self._setup_hint())
         if not os.path.isfile(py):
             raise NeedsSetup(f"processing Python not found: {py}")
         k = (py, os.path.getmtime(py), pipe["version"], mode)
@@ -742,8 +970,8 @@ class Processor:
             self._py_ok = {kk: v for kk, v in self._py_ok.items() if kk[3] != mode}
             self._py_ok[k] = err
         if self._py_ok[k]:
-            what = "track matches" if mode == "track" else "record and cut clips (Clip only)"
-            raise NeedsSetup(f"{py} can't {what}: {self._py_ok[k]}. {self._setup_hint()}")
+            what = "track matches" if mode == "track" else "record and cut clips (Recording only)"
+            raise NeedsSetup(f"{py} can't {what}: {self._py_ok[k]}; {self._setup_hint()}")
         return py
 
     # ------------------------------------------------------------------------------------------------ benchmark
@@ -876,7 +1104,7 @@ class Processor:
         finally:
             self.bench_lock.release()
 
-    # ------------------------------------------------------------------------------------------------ Clip only
+    # ------------------------------------------------------------------------------------------------ Recording only
     def run_clip(self, pipe, py):
         body = {"processor": self.pid}
         evs = self.cfg.get("process_events")
@@ -885,8 +1113,8 @@ class Processor:
         d = self._json("POST", API + "/streams/claim", body)
         a = d.get("assignment")
         if not a:
-            self._set(state="idle", message=f"no stream to record right now ({d.get('why') or 'nothing assigned'})",
-                      key=None, ev=None, pct=None, stage=None)
+            self._set(state="idle", key=None, ev=None, pct=None, stage=None, paused=bool(d.get("paused")),
+                      message=d.get("why") or "no livestream to record right now")
             self._wait(IDLE_S * 2)
             return
         job = ClipJob(self, a, pipe, py)
@@ -897,7 +1125,7 @@ class Processor:
             job.run()
             reason = "turned off" if not self.enabled else "switched to tracking" if self.mode() != "clip" else "stopped"
         except StreamLost as e:
-            log.warning("clip only: %s", e)
+            log.warning("recording: %s", e)
             reason = None
             self._set(state="idle", message=str(e))
         finally:
@@ -916,7 +1144,7 @@ class Processor:
         if evs is not None:
             body["events"] = list(evs)
         d = self._json("POST", API + "/claim", body)
-        return d.get("job"), d.get("why"), d.get("counts")
+        return d.get("job"), d.get("why"), d.get("counts"), bool(d.get("paused"))
 
     # ------------------------------------------------------------------------------------------------ one job
     def run_job(self, job, pipe, py):
@@ -928,6 +1156,7 @@ class Processor:
             log.warning("%s: already being processed here; not starting it twice", key)
             return
         t0 = time.time()
+        self.job_mode = self.mode()
         self.inflight[key] = {"ev": ev, "at": t0}
         self._save_inflight()
         self._set(state="downloading", key=key, ev=ev, pct=0, stage="downloading", message=None, since=t0,
@@ -942,13 +1171,13 @@ class Processor:
         try:
             clip = self._download(job["clip"]["url"], os.path.join(work, "clip.mp4"), int(job["clip"]["size"]),
                                   job["clip"]["sha256"], f"{key} clip",
-                                  progress=lambda f: self._set(pct=int(5 * f)))
+                                  progress=lambda f: self._set(pct=int(5 * f)), halt=self._halt)
             self._count("clips", 1)
             vref = None
             if job.get("view_ref"):
                 vr = job["view_ref"]
                 vref = self._download(vr["url"], os.path.join(work, "view.png"), int(vr["size"]), vr["sha256"],
-                                      f"{key} view reference")
+                                      f"{key} view reference", halt=self._halt)
             beat.check()
             t_dl = time.time() - t0
             self._set(state="processing", pct=5, stage="processing")
@@ -987,8 +1216,12 @@ class Processor:
             released = True
             log.info("%s: done in %.0f s (pipeline %.0f s), uploaded (%s)", key, secs, t_p,
                      ", ".join(d.get("files") or []))
+            md = d.get("media") or {}
+            if md and not md.get("ok"):
+                log.warning("%s: the server kept no video of it: %s", key, md.get("error"))
             self._set(done=self.st["done"] + 1, pct=100,
-                      last={"key": key, "ok": True, "at": time.time(), "seconds": secs})
+                      last={"key": key, "ok": True, "at": time.time(), "seconds": secs,
+                            "video_kept": bool(md.get("ok")) if md else None, "video_why": md.get("error")})
             self.perf = (self.perf + [{"key": key, "at": time.time(), "process_s": round(t_p, 1),
                                        "download_s": round(t_dl, 1), "total_s": secs,
                                        "clip_bytes": int(job["clip"]["size"])}])[-20:]
@@ -1002,7 +1235,7 @@ class Processor:
             self.skip[key] = time.time() + SKIP_S
             released = True
         except _Off:
-            log.info("%s: turned off; the match is given back", key)
+            log.info("%s: stopped helping with it; the match is given back", key)
         except Stopped:
             raise
         except (NetError, HTTPError) as e:
@@ -1012,7 +1245,9 @@ class Processor:
         finally:
             beat.stop()
             if not released:
-                self._release(ev, key, failed=False, reason="stopped" if not self.enabled else "error here")
+                self._release(ev, key, failed=False, reason=(
+                    "the Client was closed" if self.stop_ev.is_set() else "stopped" if not self.enabled else
+                    "switched to recording" if self.mode() != self.job_mode else "error here"))
             self._keep_log(work, key)
             shutil.rmtree(work, ignore_errors=True)
             self.inflight.pop(key, None)
@@ -1031,9 +1266,13 @@ class Processor:
         logf = open(os.path.join(work, "runner.log"), "w", encoding="utf-8", errors="replace")
         final = {}
         try:
+            self._halt()
             self.child = subprocess.Popen([py, "-u", os.path.join(pipe["dir"], "runner.py"), jp], cwd=work,
                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.PIPE,
-                                          env=child_env(), text=True, encoding="utf-8", errors="replace", bufsize=1)
+                                          env=child_env(), text=True, encoding="utf-8", errors="replace", bufsize=1,
+                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if self.stop_ev.is_set() or not self.enabled:      # switched off while it started
+                self._kill_child()
             killer = threading.Timer(JOB_TIMEOUT_S, self._kill_child)
             killer.daemon = True
             killer.start()
@@ -1064,8 +1303,7 @@ class Processor:
             self.child = None
         if beat.lost:
             raise Lost()
-        if not self.enabled:
-            raise Stopped() if self.stop_ev.is_set() else _Off()
+        self._halt()                                 # we stopped it: not a failure of the match
         final.setdefault("ok", False)
         if code != 0:
             final["ok"] = False
@@ -1125,15 +1363,33 @@ class Processor:
             pass
 
     # ------------------------------------------------------------------------------------------------ setup
-    def start_setup(self):
-        """One-time "Set up processing": a Python 3.12 venv with the pipeline's packages (uv), the code and model.
-        -> False if one is already running."""
-        with self.lock:
-            if self.setup_st and self.setup_st.get("state") == "running":
-                return False
-            self.setup_st = {"state": "running", "message": "starting", "log": [], "started": time.time()}
-        threading.Thread(target=self._setup, name="processing-setup", daemon=True).start()
+    def start_setup(self, wait=False):
+        """The one-time set-up: a Python 3.12 venv with the pipeline's packages (uv), the code and model.  -> False if
+        one is already running.  wait: run it in this thread (or wait for the one that runs) -> did it work?"""
+        if wait:
+            if not self.setup_lock.acquire(blocking=False):
+                with self.setup_lock:                # one runs already: wait for it, its result counts
+                    return self.setup_st.get("state") == "done"
+            try:
+                self._setup_begin()
+                return self._setup(stop=lambda: self.stop_ev.is_set() or not self.enabled)
+            finally:
+                self.setup_lock.release()
+        if not self.setup_lock.acquire(blocking=False):
+            return False
+        self._setup_begin()
+
+        def go():
+            try:
+                self._setup()
+            finally:
+                self.setup_lock.release()
+        threading.Thread(target=go, name="processing-setup", daemon=True).start()
         return True
+
+    def _setup_begin(self):
+        with self.lock:
+            self.setup_st = {"state": "running", "message": "starting", "log": [], "started": time.time()}
 
     def _setup_log(self, msg):
         log.info("setup: %s", msg)
@@ -1141,25 +1397,26 @@ class Processor:
             self.setup_st["message"] = msg
             self.setup_st["log"].append(msg)
 
-    def _setup(self):
+    def _setup(self, stop=None):
         try:
-            g = self.gpu()
-            self._setup_log("getting the processing code and model from the server")
-            pipe = self.ensure_pipeline()
-            pl = PS.plan(self.root, pipe, g)
+            self.gpu()
+            g, track = self._setup_gpu(), self.mode() == "track" and self.gpu_info.get("ok")
+            self._setup_log("getting the tracking code from the server")
+            pipe = self.ensure_pipeline(model=bool(track))
+            pl = self.plan()
             if not pl["ok"]:
                 raise RuntimeError(pl["why"])
             if not g.get("ok"):
-                self._setup_log(f"no usable GPU ({g.get('why')}): installing the Clip only tools")
+                self._setup_log(f"no usable GPU ({g.get('why')}): installing what recording needs")
             inst = PS.Installer(self.root, pipe, g, self._setup_log, PS.uv_env(self.root, child_env()),
-                                run_cmd=self.setup_cmd, stop=self.stop_ev)
+                                run_cmd=self.setup_cmd, stop=stop or self.stop_ev.is_set)
             self.installer = inst
             py, info = inst.install()
             self._py_ok = {}
             if self.cfg.get("process_python") and self.cfg["process_python"] != py:
                 self._setup_log(f"note: Settings still name {self.cfg['process_python']}; clear it to use the new one")
-            self.check_python(dict(pipe), "track" if g.get("ok") else "clip")
-            if g.get("ok"):
+            self.check_python(dict(pipe), "track" if track else "clip")
+            if track:
                 with self.lock:
                     self.setup_st.update(message="installed; measuring this computer (benchmark)")
                 try:
@@ -1172,10 +1429,12 @@ class Processor:
             with self.lock:
                 self.setup_st.update(state="done", message=f"ready: {py}", finished=time.time())
             self.wake.set()
-        except Exception as e:
+            return True
+        except (Exception, Stopped) as e:
             log.warning("setup failed: %s", e)
             with self.lock:
-                self.setup_st.update(state="error", message=str(e)[:500], finished=time.time())
+                self.setup_st.update(state="error", message=str(e)[:500] or "it was stopped", finished=time.time())
+            return False
         finally:
             self.installer = None
 

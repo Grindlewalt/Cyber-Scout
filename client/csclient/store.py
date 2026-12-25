@@ -1,4 +1,5 @@
 """Durable local state: config, server session (0600), outbox + GET cache (sqlite), per-event sync state."""
+import ipaddress
 import json
 import os
 import re
@@ -24,7 +25,7 @@ def _json_obj(b):
 
 
 def normalize_server(url) -> str:
-    """'scout.example.dev' -> 'https://scout.example.dev'; strips the path; rejects credentials / odd schemes."""
+    """'scout.example.org' -> 'https://scout.example.org'; strips the path; rejects credentials / odd schemes."""
     if not isinstance(url, str):
         raise ValueError("server address must be text")
     url = url.strip()
@@ -35,12 +36,12 @@ def normalize_server(url) -> str:
     u = urlsplit(url)
     if u.scheme not in ("http", "https"):
         raise ValueError("server address must start with http:// or https://")
-    if not u.hostname:
+    if not u.hostname or re.search(r"\s", u.netloc):
         raise ValueError("server address has no host name")
     if u.username or u.password:
         raise ValueError("server address must not contain a user name or password")
     if u.path not in ("", "/") or u.query or u.fragment:
-        raise ValueError("use just the server address (e.g. https://scout.example.dev), without a path")
+        raise ValueError("use just the server address (e.g. https://scout.example.org), without a path")
     try:
         port = u.port
     except ValueError:
@@ -49,13 +50,31 @@ def normalize_server(url) -> str:
     return f"{u.scheme}://{host}" + (f":{port}" if port else "")
 
 
+def guess_server(addr) -> str:
+    """normalize_server for an address out of a key: without a scheme a bare IP address (or localhost) means http
+    (a server on the team's network), a name https.  The web app's Connect page reads keys the same way."""
+    a = addr.strip() if isinstance(addr, str) else addr
+    if isinstance(a, str) and a and "://" not in a:
+        host = urlsplit("//" + a).hostname or ""
+        try:
+            ipaddress.ip_address(host)
+            local = True
+        except ValueError:
+            local = host == "localhost"
+        a = ("http://" if local else "https://") + a
+    return normalize_server(a)
+
+
 class Config:
     """config.json (0600): server, media mode, followed events, intervals, per-install secrets."""
     DEFAULTS = {"server": None, "media": "none", "events": None, "interval": 60, "probe_interval": 15,
                 "ca_file": None, "alt_servers": [],
+                "learned_servers": [],             # alt_servers the server told us about (sync.py learn_addresses)
                 # processor mode (csclient/processor.py): on/off, the processing Python, events, claim owner id
                 "process": False, "process_python": None, "process_events": None, "process_id": None,
-                "process_warn_mb": 100, "process_mode": "track", "process_allow_slow": False}
+                "process_warn_mb": 0, "process_mode": "auto", "process_allow_slow": False,
+                "process_autosetup": False}        # Start helping / --join: install what is missing by itself
+    VERSION = 2
 
     def __init__(self, data_dir: str):
         self.path = os.path.join(data_dir, "config.json")
@@ -63,13 +82,26 @@ class Config:
         d = read_json(self.path, {}) or {}
         self.data = dict(self.DEFAULTS)
         self.data.update({k: v for k, v in d.items()})
-        changed = False
+        changed = self._migrate(d)
         for k in ("token", "local_csrf"):          # per-install random secrets (control-API cookie, page CSRF)
             if not isinstance(self.data.get(k), str) or len(self.data[k]) < 32:
                 self.data[k] = secrets.token_urlsafe(32)
                 changed = True
         if changed or not os.path.exists(self.path):
             self.save()
+
+    def _migrate(self, d):
+        """save() writes every default, so an old default sits in config.json like a choice.  Version 2: "ask before a
+        clip over 100 MB" was one (every match clip is bigger, so a helper parked itself on its first match), and
+        "track" (now: automatic) where helping was never switched on."""
+        if self.data.get("v") == self.VERSION:
+            return False
+        if d.get("process_warn_mb") == 100:
+            self.data["process_warn_mb"] = 0
+        if d.get("process_mode") == "track" and not d.get("process"):
+            self.data["process_mode"] = "auto"
+        self.data["v"] = self.VERSION
+        return True
 
     def __getitem__(self, k):
         with self.lock:
@@ -94,7 +126,9 @@ class Config:
 
 
 class SessionStore:
-    """session.json (0600): the server's cookies + CSRF token + the last /session answer. Never sent to the page."""
+    """session.json (0600): the server's cookies + CSRF token + the last /session answer. Never sent to the page.
+    local_user: who was signed in when the server ended the session (it ran out).  This computer's copy stays theirs
+    to read, and what they change stays queued, until someone signs in or they sign out themselves."""
 
     def __init__(self, data_dir: str):
         self.path = os.path.join(data_dir, "session.json")
@@ -119,6 +153,10 @@ class SessionStore:
     def user(self):
         s = self.d.get("session") or {}
         return s.get("user")
+
+    @property
+    def local_user(self):
+        return None if self.user else self.d.get("local_user")
 
     @property
     def csrf(self) -> str:
@@ -167,7 +205,12 @@ class SessionStore:
             if gen is not None and gen != self.gen:
                 return
             self.gen += 1
+            was = self.user
             self.d["session"] = body
+            if body.get("user") or body.get("ended") == "disabled":      # (an account that is closed keeps nothing)
+                self.d.pop("local_user", None)
+            elif was:
+                self.d["local_user"] = {k: was.get(k) for k in ("id", "username", "display_name", "role")}
             if body.get("csrf"):
                 self.d["csrf"] = body["csrf"]
             self.save()

@@ -1,4 +1,4 @@
-"""Clip only ("light mode" of Help process matches): for a computer too slow to track, or without a GPU.  It records
+"""Recording only (mode "clip" of Help process matches): for a computer too slow to track, or without a GPU.  It records
 a livestream the server assigns (POST /app/v1/processing/streams/claim: a stream the server doesn't record itself,
 else a backup of the one it does), cuts every match out of the recording by TBA's start time and uploads the clips
 the server is missing (chunked, resumable).  The server registers each one as a livestream match record
@@ -100,26 +100,28 @@ class ClipJob:
                 "matches": rows, "grace_s": v.get("grace_s")}
 
     def line(self):
+        """The status line while it records: "Recording Main stream, 1.2 GB kept. 2 clips sent"."""
         r = self.rec or {}
         what = self.a.get("label") or self.a.get("source")
-        st = r.get("state") or "starting"
+        st, msg, n = r.get("state") or "starting", (r.get("msg") or "").rstrip("."), len(self.state["uploaded"])
         if self.upload:
-            return f"clip only: uploading {self.upload['key'].split('_', 1)[-1]} at {self.upload.get('pct', 0)}%"
+            from .processor import match_label
+            return f"Recording. Sending the clip of {match_label(self.upload['key'])}, {self.upload.get('pct', 0)}%"
         if st == "recording":
             mb = (r.get("bytes") or 0) / 2 ** 20
-            return (f"clip only: recording {what}" + (f", {mb / 1024:.1f} GB kept" if mb >= 1024 else f", {mb:.0f} MB kept")
-                    + f", {len(self.state['uploaded'])} uploaded")
+            return (f"Recording {what}" + (f", {mb / 1024:.1f} GB kept" if mb >= 1024 else f", {mb:.0f} MB kept")
+                    + f". {n} clip{'' if n == 1 else 's'} sent")
         if st == "waiting":
-            return f"clip only: waiting for {what}" + (f" ({r['msg']})" if r.get("msg") else "")
+            return f"Waiting for {what} to start" + (f" ({msg})" if msg else "")
         if st == "ended":
-            return f"clip only: {what} is over" + (f" ({r['msg']})" if r.get("msg") else "")
-        return f"clip only: starting the recorder for {what}"
+            return f"{what} is over" + (f" ({msg})" if msg else "")
+        return f"Starting to record {what}"
 
     # ------------------------------------------------------------------------------------------------ run
     def run(self):
         free = shutil.disk_usage(self.base).free
         if free < MIN_FREE:
-            raise RuntimeError(f"Clip only needs about {MIN_FREE >> 30} GB free for the recording; "
+            raise RuntimeError(f"recording needs about {MIN_FREE >> 30} GB free; "
                                f"{free / 2 ** 30:.1f} GB free")
         self._beat_once()                    # matches + want.json before the runner starts
         beat = threading.Thread(target=self._beats, name="stream-heartbeat", daemon=True)

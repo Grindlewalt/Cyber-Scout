@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the processing runtime the way the client's "Set up processing" does (csclient/procsetup.py: uv,
+"""Install the processing runtime the way the client's "Start helping" does (csclient/procsetup.py: uv,
 downloaded from its GitHub release when missing, a Python 3.12 venv, the runtime's packages) and check it works.
 For CI (.github/workflows/client.yml, job runtime) and for trying a machine by hand:
 
@@ -9,7 +9,7 @@ The pins come from server/routers/processing.py (REQUIREMENTS, CLIP_EXTRAS, PYTH
 fastapi needed); the per-runtime lists are made by procsetup.requirements() (the same rule the server's RUNTIMES
 uses).  Checks: the runtime's imports, onnxruntime's execution providers (CUDA for cuda, Core ML for coreml), the
 pipeline's own modules (live/worker.py, detector, livestream, liveingest) importing with these packages, and the
-Clip only tools (yt-dlp, deno, ffmpeg).  A machine without the GPU still installs and checks the cuda runtime (the
+recording tools (yt-dlp, deno, ffmpeg).  A machine without the GPU still installs and checks the cuda runtime (the
 provider is listed; it needs a GPU only to run).  Exit 0 = pass."""
 import argparse
 import ast
