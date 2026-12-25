@@ -45,7 +45,8 @@ while [ $# -gt 0 ]; do
 done
 ARG="${ARGS[0]:-}"
 if [ "${CMD:-help}" = help ]; then sed -n '2,/^set -euo/p' "$SELF" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0; fi
-[ -f "$DIR/docker-compose.yml" ] && [ -d "$DIR/data" ] || die "$DIR isn't a Cyber-Scout server (no docker-compose.yml and data/). Say which one: --dir DIR"
+NATIVE=0; if grep -qsx 'MODE=native' "$DIR/install.conf"; then NATIVE=1; fi          # (installed with --native: no Docker)
+{ [ "$NATIVE" = 1 ] || [ -f "$DIR/docker-compose.yml" ]; } && [ -d "$DIR/data" ] || die "$DIR isn't a Cyber-Scout server (no docker-compose.yml and data/). Say which one: --dir DIR"
 DATA="$DIR/data"
 
 # ---------------------------------------------------------------- helpers
@@ -102,6 +103,7 @@ NAME="$(basename "$0")"; [ "$NAME" != cyber-scout ] || [ -L "$0" ] || NAME="bash
 
 DOCKER=()
 docker_find() {  # docker, or sudo docker when this user isn't in its group
+  if [ "$NATIVE" = 1 ]; then XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user show-environment >/dev/null 2>&1; return; fi
   [ "${#DOCKER[@]}" = 0 ] || return 0
   have docker || return 1
   if docker info >/dev/null 2>&1; then DOCKER=(docker); return 0; fi
@@ -114,8 +116,11 @@ docker_find() {  # docker, or sudo docker when this user isn't in its group
   DOCKER=(sudo docker)
 }
 dk() { "${DOCKER[@]}" "$@"; }
-dc() { ( cd "$DIR" && dk compose "$@" ); }
-need_docker() { docker_find || die "can't reach Docker. Is it running (sudo systemctl start docker)? May you use it (sudo)?"; }
+dc() { if [ "$NATIVE" = 1 ]; then bash "$HERE/native/cs-native.sh" --dir "$DIR" "$@"; else ( cd "$DIR" && dk compose "$@" ); fi; }
+need_docker() {
+  if [ "$NATIVE" = 1 ]; then docker_find || die "can't reach the services of $(id -un). Are you the user this server belongs to ($(ls -ld "$DIR/data" | awk '{print $3}'))? If so: sudo loginctl enable-linger $(id -un)"; return; fi
+  docker_find || die "can't reach Docker. Is it running (sudo systemctl start docker)? May you use it (sudo)?"
+}
 recording() {  # the competition whose stream is being recorded right now (the recorder writes its status every ~10 s)
   local f
   for f in "$DATA"/events/*/livestream.json; do
@@ -145,8 +150,9 @@ check_all() {  # check_all quick|full
       case "$(printf '%s\n' "$st" | awk -v s="$s" '$1 == s {print $2; exit}')" in
         running) ok "$s is running";;
         "") bad "$s was never started" "$NAME restart $s";;
+        restarting) bad "$s keeps stopping and starting again" "$NAME logs $s shows why";;
         paused) bad "$s is paused in Docker" "cd $DIR && ${DOCKER[*]} compose unpause $s";;
-        *) err="$(dk inspect --format '{{.State.Error}}' "$PREFIX-$s" 2>/dev/null | head -n 1 | cut -c1-200 || true)"
+        *) err=""; [ "$NATIVE" = 1 ] || err="$(dk inspect --format '{{.State.Error}}' "$PREFIX-$s" 2>/dev/null | head -n 1 | cut -c1-200 || true)"
            bad "$s isn't running${err:+: $err}" "$NAME restart $s   (why it stopped: $NAME logs $s)";;
       esac
     done
@@ -154,6 +160,7 @@ check_all() {  # check_all quick|full
       want="$(env_get "PROCESSORS_GPU$s")"; case "$want" in [1-9]*) ;; *) continue;; esac
       case "$st" in *"processor-gpu$s running"*) ok "tracking on GPU $s is running";; *) bad "tracking on GPU $s isn't running" "$NAME logs processor-gpu$s shows why; the installer tests each card again";; esac
     done
+  elif [ "$NATIVE" = 1 ]; then bad "can't reach the services of $(id -un)" "run this as the user the server belongs to. If you are: sudo loginctl enable-linger $(id -un)"
   else bad "can't reach Docker, so nothing runs" "sudo systemctl start docker"; fi
   if grep -q '"ok": *true' < <(curl -fsS --max-time 5 "$BASE/app/v1/health" 2>/dev/null); then ok "the app answers on $BASE"
   else bad "the app doesn't answer on $BASE" "$NAME restart   (then: $NAME logs api)"; fi
@@ -176,7 +183,7 @@ check_all() {  # check_all quick|full
     else ok "$free GB free for video"; fi
   fi
   free="$(free_gb "$DIR")"
-  if [ "${free:-0}" -lt 1 ]; then bad "the disk of $DIR is full" "free some space (docker image ls shows images that nobody uses)"
+  if [ "${free:-0}" -lt 1 ]; then bad "the disk of $DIR is full" "free some space$([ "$NATIVE" = 1 ] || echo " (docker image ls shows images that nobody uses)")"
   elif [ "$free" -lt 8 ]; then note "only $free GB free where $DIR is" "an update needs about 5"
   else ok "$free GB free for the app"; fi
   if [ ! -e "$DATA/app.db" ]; then
@@ -193,9 +200,20 @@ check_all() {  # check_all quick|full
   # doctor only
   [ -z "$(find "$DIR/.env" -perm -004 2>/dev/null)" ] || note "every user of this machine can read $DIR/.env" "chmod 600 $DIR/.env"
   for f in docker-compose.yml docker-compose.cpu.yml; do
+    [ "$NATIVE" = 0 ] || continue
     cmp -s "$DIR/app/deploy/$f" "$DIR/$f" || note "$f isn't the one this version comes with" "bash $HERE/install.sh --dir $DIR   (it keeps the old one as .bak)"
   done
-  if [ "${#DOCKER[@]}" -gt 0 ] && [[ "$(env_get COMPOSE_FILE)" != *docker-compose.cpu.yml* ]]; then
+  if [ "$NATIVE" = 1 ]; then
+    if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || echo yes)" = no ]; then bad "the server stops when $(id -un) signs out, and doesn't start with the machine" "sudo loginctl enable-linger $(id -un)"; fi
+    if [ "$(env_get FORCE_CPU)" = 1 ] || [[ "$(env_get COMPOSE_FILE)" == *docker-compose.cpu.yml* ]]; then ok "no graphics card is used (CPU mode)"
+    else
+      for s in worker processor-gpu0 processor-gpu1; do
+        case "$st" in *"$s running"*) ;; *) continue;; esac
+        if err="$(dc card "$s" 2>&1 </dev/null)"; then ok "$s computes on its card: $(printf '%s\n' "$err" | tail -n 1)"
+        else bad "$s can't use its graphics card ($(printf '%s\n' "$err" | tail -n 1 | cut -c1-120))" "check nvidia-smi and the driver (580 or newer), then: $NAME restart $s"; fi
+      done
+    fi
+  elif [ "${#DOCKER[@]}" -gt 0 ] && [[ "$(env_get COMPOSE_FILE)" != *docker-compose.cpu.yml* ]]; then
     for s in worker processor-gpu0 processor-gpu1; do
       case "$st" in *"$s running"*) ;; *) continue;; esac
       if err="$(dc exec -T "$s" nvidia-smi -L 2>&1 </dev/null)"; then ok "$s sees its card: $(printf '%s\n' "$err" | head -n 1 | sed 's/ (UUID.*//')"
@@ -241,11 +259,12 @@ s = sqlite3.connect(sys.argv[1], timeout=30); d = sqlite3.connect(sys.argv[2])
 s.backup(d); ok = d.execute("PRAGMA quick_check").fetchone()[0]; d.close(); s.close()
 sys.exit(0 if ok == "ok" else "the copy is damaged: " + ok)'
 db_copy() {  # db_copy OUT: a clean copy of the database, safe while the server runs
-  local s=""; [ -w "$DATA/app.db" ] || s="$SUDO"
+  local s="" py=python3; [ -w "$DATA/app.db" ] || s="$SUDO"
+  [ "$NATIVE" = 0 ] || py="$DIR/native/venv/bin/python"
   # shellcheck disable=SC2086
-  if have python3 && ( umask 077; $s python3 -c "$SQL_COPY" "$DATA/app.db" "$1" ) 2>/dev/null; then
+  if have "$py" && ( umask 077; $s "$py" -c "$SQL_COPY" "$DATA/app.db" "$1" ) 2>/dev/null; then
     [ -z "$s" ] || as_root chown "$(id -u):$(id -g)" "$1"
-  elif docker_find && dc exec -T api sh -c 'mkdir -p /data/cache && exec python -c "$1" /data/app.db /data/cache/backup.tmp.db' sh "$SQL_COPY" </dev/null; then
+  elif [ "$NATIVE" = 0 ] && docker_find && dc exec -T api sh -c 'mkdir -p /data/cache && exec python -c "$1" /data/app.db /data/cache/backup.tmp.db' sh "$SQL_COPY" </dev/null; then
     ( umask 077; read_file "$DATA/cache/backup.tmp.db" > "$1" )
     dc exec -T api rm -f /data/cache/backup.tmp.db </dev/null || true
   else return 1; fi

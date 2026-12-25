@@ -121,14 +121,17 @@ def gpu_stats(now=None):
     _GPU["at"] = now
     exe = shutil.which("nvidia-smi")
     val = None
+    # without Docker (deploy/native) nvidia-smi shows every card: only this service's, numbered from 0 as in a container
+    own = [x for x in (os.environ.get("CS_CARDS") or "").split(",") if x.isdigit()]
     if exe:
         try:
-            r = subprocess.run([exe, "--query-gpu=index,name,utilization.gpu,memory.used,memory.total",
+            r = subprocess.run([exe, *(["-i", ",".join(own)] if own else []), "--query-gpu=index,name,utilization.gpu,memory.used,memory.total",
                                 "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=GPU_TIMEOUT_S)
             out = []
             for ln in (r.stdout if r.returncode == 0 else "").splitlines():
                 p = [x.strip() for x in ln.split(",")]
                 if len(p) != 5: continue
+                if own and p[0] in own: p[0] = own.index(p[0])
                 try: out.append(dict(index=int(p[0]), name=p[1][:60], util_pct=int(float(p[2])),
                                      mem_used_mb=int(float(p[3])), mem_total_mb=int(float(p[4]))))
                 except ValueError: continue

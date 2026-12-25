@@ -38,6 +38,9 @@
 #   --docker-group        add your user to the docker group without asking [CS_DOCKER_GROUP=1]. That lets it run docker
 #                         without sudo, which is as good as root on this machine. Never done without this or your yes.
 #   --install-docker      (Linux) allowed to install Docker Engine with Docker's get.docker.com script
+#   --native              (Linux) without Docker: normal services of your user, everything in the install folder. Needs
+#                         nginx and ffmpeg from your distribution (installed with sudo if missing) [CS_NATIVE=1]
+#   --docker              a server made with --native goes back to Docker; accounts, results and settings stay
 #   --yes, -y             no questions; use the defaults [CS_YES=1]. Stops where a default could be the wrong server.
 #   --dry-run             print what would be done; change nothing [CS_DRY_RUN=1]
 #   --uninstall           stop and remove the containers, network and images; keep app/, data/ and .env
@@ -69,6 +72,7 @@ CS_SITE="${CS_SITE:-}"; CS_SITE="${CS_SITE%/}"      # set by get.sh: the downloa
 CS_PUSH="${CS_PUSH:-}"                              # set by push.sh: the folder it uploaded (Client builds next to the code)
 MODE_CPU=""; [ "${CS_CPU:-0}" = "1" ] && MODE_CPU=cpu
 WORKER_IMAGE="${CS_WORKER_IMAGE:-}"; USE_IMAGES=0; INSTALL_DOCKER=0
+NATIVE="${CS_NATIVE:-0}"; [ "$NATIVE" = 1 ] || NATIVE=0; WANT_DOCKER=0
 UNINSTALL=0; PURGE=0; KEEP_IMAGES=0; REPLACE_APP=0; ALLOW_ROOT=0; CS_MODEL_SHA256="${CS_MODEL_SHA256:-}"
 need_arg() { if [ $# -lt 2 ] || [ -z "$2" ]; then printf 'option %s needs a value\n' "$1" >&2; exit 2; fi; }
 while [ $# -gt 0 ]; do
@@ -96,6 +100,8 @@ while [ $# -gt 0 ]; do
     --no-updater) CS_UPDATER=n; shift;;
     --docker-group) CS_DOCKER_GROUP=1; shift;;
     --install-docker) INSTALL_DOCKER=1; shift;;
+    --native|--no-docker) NATIVE=1; shift;;
+    --docker) WANT_DOCKER=1; NATIVE=0; shift;;
     --yes|-y) CS_YES=1; shift;;
     --dry-run) DRY=1; shift;;
     --uninstall) UNINSTALL=1; shift;;
@@ -108,6 +114,8 @@ while [ $# -gt 0 ]; do
     *) printf 'unknown option: %s (see --help)\n' "$1" >&2; exit 2;;
   esac
 done
+[ "$NATIVE" = 1 ] && [ "$OS" != Linux ] && { printf -- '--native is for Linux. A Mac without Docker: deploy/macos/README.md\n' >&2; exit 2; }
+[ "$NATIVE" = 1 ] && [ "$WANT_DOCKER$INSTALL_DOCKER$USE_IMAGES$CS_DOCKER_GROUP" != 0000 ] && { printf -- '--native goes without the Docker options\n' >&2; exit 2; }
 [ "$PURGE" = 1 ] && [ "$UNINSTALL" = 0 ] && { printf -- '--purge only goes with --uninstall\n' >&2; exit 2; }
 case "$CS_TRACK_GPUS" in ""|none|0|1|0,1|1,0) ;; *) printf -- '--track-gpus: 0,1 or none (%s)\n' "$CS_TRACK_GPUS" >&2; exit 2;; esac
 
@@ -283,6 +291,11 @@ if [ -z "$CS_DIR" ] && [ "${SELF%/app/deploy}" != "$SELF" ] && [ -f "${SELF%/app
 DIR_GIVEN=1; [ -n "$CS_DIR" ] || { DIR_GIVEN=0; CS_DIR="$DEFAULT_DIR"; }
 CS_DIR="$(expand "$CS_DIR")"
 
+is_native() { [ "$(val_in MODE "$(cat "$1/install.conf" 2>/dev/null || true)")" = native ]; }      # a server that runs without Docker
+is_ours() { is_native "$1" || grep -qs 'cyber-scout' "$1/docker-compose.yml"; }
+WAS_NATIVE=0; ! is_native "$CS_DIR" || WAS_NATIVE=1
+[ "$WAS_NATIVE" = 0 ] || [ "$WANT_DOCKER" = 1 ] || NATIVE=1
+
 bold "Cyber-Scout installer$([ "$DRY" = 1 ] && echo " (dry run: nothing is changed)")"
 info "$( [ "$OS" = Darwin ] && echo "macOS $(sw_vers -productVersion 2>/dev/null || true)" || echo "Linux$([ "$IS_WSL" = 1 ] && echo " (WSL)")" ), $ARCH, user $HOST_USER ($HOST_UID:$HOST_GID)"
 
@@ -302,7 +315,13 @@ docker_check() {
   fi
   return 2
 }
-set +e; docker_check; drc=$?; set -e
+can_native() { [ "$OS" = Linux ] && [ "$ARCH" = amd64 ] && have systemctl && [ -d "${CS_SYSTEMD_DIR:-/run/systemd/system}" ] && [ "$HOST_UID" != 0 ] && [ "$(id -u)" != 0 ]; }
+drc=0
+if [ "$NATIVE" = 0 ]; then set +e; docker_check; drc=$?; set -e; fi
+if [ "$drc" = 1 ] && [ "$UNINSTALL" = 0 ] && [ "$INSTALL_DOCKER" = 0 ] && can_native && asks; then
+  info "Docker isn't installed. Cyber-Scout also runs without it, as normal services of $HOST_USER."
+  if yes_no "Install it without Docker?" y; then NATIVE=1; drc=0; fi
+fi
 if [ "$drc" = 1 ]; then
   if [ "$OS" = Darwin ]; then
     warn "Docker isn't installed. On a Mac, Cyber-Scout runs in Docker Desktop:"
@@ -327,11 +346,13 @@ if [ "$drc" = 1 ]; then
       if [ "$DRY" = 0 ]; then set +e; docker_check; drc=$?; set -e; fi
     else
       info "Install it (e.g. curl -fsSL https://get.docker.com | sudo sh), or re-run with --install-docker."
+      ! can_native || info "Or go without it: re-run with --native."
       need "Docker is required"
     fi
   fi
 fi
-if [ "$DOCKER_OK" != 1 ] && have docker; then
+if [ "$NATIVE" = 1 ]; then :
+elif [ "$DOCKER_OK" != 1 ] && have docker; then
   if [ "$OS" = Darwin ]; then
     warn "Docker Desktop isn't running."
     if [ "$DRY" = 0 ] && have open && yes_no "Start Docker Desktop now?" y; then
@@ -351,8 +372,9 @@ if [ "$DOCKER_OK" = 1 ]; then
   [ "$(dk info --format '{{.OSType}}' 2>/dev/null || echo linux)" = linux ] || need "Docker is in Windows-containers mode; switch it to Linux containers"
 fi
 
-dc() {  # docker compose in the stack folder (GIT_SHA labels the build with the code version)
+dc() {  # docker compose in the stack folder (GIT_SHA labels the build with the code version), or what does its work without Docker
   local e=(env); [ -n "${GIT_SHA:-}" ] && e+=("GIT_SHA=$GIT_SHA")
+  if [ "$NATIVE" = 1 ]; then run "${e[@]}" bash "$CS_DIR/app/deploy/native/cs-native.sh" --dir "$CS_DIR" "$@"; return; fi
   (
     cd "$CS_DIR" 2>/dev/null || [ "$DRY" = 1 ] || die "no folder $CS_DIR"
     if [ "$DOCKER_SUDO" = 1 ]; then run sudo "${e[@]}" docker compose "$@"; else run "${e[@]}" docker compose "$@"; fi
@@ -363,7 +385,7 @@ dc() {  # docker compose in the stack folder (GIT_SHA labels the build with the 
 if [ "$UNINSTALL" = 1 ]; then
   load_env
   [ -n "$CS_PREFIX" ] || CS_PREFIX="$(env_get CS_PREFIX)"; CS_PREFIX="${CS_PREFIX:-cyber-scout}"
-  grep -qs 'cyber-scout' "$CS_DIR/docker-compose.yml" || need "$CS_DIR isn't a Cyber-Scout server (its docker-compose.yml is missing or belongs to something else). Nothing was touched. Say which one with --dir DIR."
+  is_ours "$CS_DIR" || need "$CS_DIR isn't a Cyber-Scout server (its docker-compose.yml is missing or belongs to something else). Nothing was touched. Say which one with --dir DIR."
   # the containers and the helper of another folder's server with the same name aren't this one's to remove
   HERE="$(real "$CS_DIR")"; OTHER="$(stack_dir)"; [ -n "$(real "$OTHER")" ] && [ "$(real "$OTHER")" != "$HERE" ] || OTHER=""
   UNIT="$(updater_unit)"
@@ -377,7 +399,10 @@ if [ "$UNINSTALL" = 1 ]; then
   elif [ -n "$UNIT" ]; then
     run bash "$UPD" --stack "$CS_DIR" --user --uninstall --yes || warn "couldn't remove the updater; later: $UPD --user --uninstall"
   fi
-  if [ -n "$OTHER" ]; then info "the containers and images named $CS_PREFIX belong to the server in $OTHER: left alone"
+  if [ "$NATIVE" = 1 ]; then
+    [ "$WAS_NATIVE" = 1 ] || need "$CS_DIR runs in Docker: leave out --native"
+    dc down || die "couldn't stop its services"
+  elif [ -n "$OTHER" ]; then info "the containers and images named $CS_PREFIX belong to the server in $OTHER: left alone"
   elif [ "$DOCKER_OK" = 1 ] && [ -f "$CS_DIR/docker-compose.yml" ]; then
     if [ "$KEEP_IMAGES" = 1 ]; then dc down --remove-orphans; else dc down --remove-orphans --rmi all || dc down --remove-orphans; fi
     if [ "$KEEP_IMAGES" = 0 ]; then  # also the updater's rollback tags; other tags (e.g. a backup someone made) stay
@@ -393,7 +418,7 @@ if [ "$UNINSTALL" = 1 ]; then
   if [ "$PURGE" = 1 ]; then
     md="$(env_get MEDIA_DIR)"
     OURS=()                                             # (only names that Cyber-Scout itself makes)
-    for p in "$CS_DIR"/{app,app.prev,app.bak-*,.app.new,.src.*,data,updater,.env,.env.{new,tmp,from-backup},.env.bak*,install.{conf,conf.new,log,log.1},docker-compose{,.cpu}.yml{,.new,.bak-*},.restore.*,before-restore-*}; do
+    for p in "$CS_DIR"/{app,app.prev,app.bak-*,.app.new,.src.*,data,native,updater,.env,.env.{new,tmp,from-backup},.env.bak*,install.{conf,conf.new,log,log.1},docker-compose{,.cpu}.yml{,.new,.bak-*},.restore.*,before-restore-*}; do
       if [ -e "$p" ] || [ -L "$p" ]; then OURS+=("${p##*/}"); fi
     done
     warn "--purge deletes the server in $CS_DIR: accounts, settings, scouting notes, processed matches and kept videos."
@@ -416,7 +441,7 @@ if [ "$UNINSTALL" = 1 ]; then
     case "$md" in ""|./*|"$CS_DIR"/*) ;; *) info "MEDIA_DIR was $md (outside the folder): left alone, delete it yourself if you want.";; esac
     bold "Removed."
   else
-    bold "$([ -n "$OTHER" ] && echo "Nothing was removed." || echo "Removed the containers$([ "$KEEP_IMAGES" = 0 ] && echo " and images").") Kept $CS_DIR (app/, data/, .env)."
+    bold "$([ -n "$OTHER" ] && echo "Nothing was removed." || { [ "$NATIVE" = 1 ] && echo "Removed the services."; } || echo "Removed the containers$([ "$KEEP_IMAGES" = 0 ] && echo " and images").") Kept $CS_DIR (app/, data/, .env)."
     info "Reinstall: run this installer again.   Delete everything: --uninstall --purge"
   fi
   return 0
@@ -481,14 +506,14 @@ find_installs() {  # FOUND = the folders with a Cyber-Scout compose file next to
   [ "${#roots[@]}" -gt 0 ] || return 0
   while IFS= read -r f; do
     d="$(cd "$(dirname "$f")" 2>/dev/null && pwd -P)" || continue
-    grep -qs 'cyber-scout' "$f" && [ -e "$d/data/app.db" ] || continue
+    is_ours "$d" && [ -e "$d/data/app.db" ] || continue
     if [ -n "$CS_PREFIX" ]; then p="$(env_of "$d" CS_PREFIX)"; [ "${p:-cyber-scout}" = "$CS_PREFIX" ] || continue; fi
     for p in "${FOUND[@]:-}"; do [ "$p" = "$d" ] && continue 2; done
     FOUND+=("$d")
   done < <(watch_find "${roots[@]}" -mindepth 1 -maxdepth 5 \
     \( -name node_modules -o -name .git -o -name lost+found \
        -o -name Library -o -name Documents -o -name Desktop -o -name Downloads -o -name Pictures -o -name Movies -o -name Music \) \
-    -prune -o -type f -name docker-compose.yml -print)
+    -prune -o -type f \( -name docker-compose.yml -o -name install.conf \) -print)
 }
 describe() {  # describe DIR: what is in it, in one or two lines
   local d="$1" n day md; n="$(n_matches "$d")"; day="$(used_on "$d")"; md="$(env_of "$d" MEDIA_DIR)"
@@ -542,7 +567,7 @@ fi
 # A new install into a folder that already holds something else: ask first (the containers would take over a data/
 # folder there, ownership included). Leftovers of an earlier Cyber-Scout attempt are fine.
 if [ "$EXISTING" = 0 ] && [ -d "$CS_DIR" ] && [ -n "$(find "$CS_DIR" -mindepth 1 -maxdepth 1 ! -name backups 2>/dev/null || true)" ] \
-   && [ ! -f "$CS_DIR/data/app.db" ] && ! grep -qs 'cyber-scout' "$CS_DIR/docker-compose.yml"; then
+   && [ ! -f "$CS_DIR/data/app.db" ] && ! is_ours "$CS_DIR"; then
   warn "$CS_DIR isn't empty and isn't a Cyber-Scout install. It holds:"
   find "$CS_DIR" -mindepth 1 -maxdepth 1 2>/dev/null | sed -n '1,8s#^.*/#    #p'
   info "Nothing there would be deleted, but app/, data/, docker-compose.yml and .env would be added or taken over."
@@ -551,6 +576,10 @@ if [ "$EXISTING" = 0 ] && [ -d "$CS_DIR" ] && [ -n "$(find "$CS_DIR" -mindepth 1
 fi
 load_env
 CONF_TEXT="$(cat "$CS_DIR/install.conf" 2>/dev/null || true)"
+LEAVE=""                                                       # docker | native: what this server ran with until now, when that changes
+if is_native "$CS_DIR"; then
+  WAS_NATIVE=1; if [ "$WANT_DOCKER" = 1 ]; then LEAVE=native; else NATIVE=1; fi
+elif [ "$NATIVE" = 1 ] && [ "$EXISTING" = 1 ] && [ -f "$CS_DIR/docker-compose.yml" ]; then LEAVE=docker; fi
 HAS_DATA=0; [ -e "$CS_DIR/data/app.db" ] && HAS_DATA=1
 # files of a user who isn't on this machine any more (the system was reinstalled): they go to the user running this
 NEW_OWNER=0
@@ -569,6 +598,12 @@ if [ "$EXISTING" = 1 ] && [ "$NEW_OWNER" = 0 ]; then
   p="$(env_get PUID)"; RUN_UID="${p:-1000}"; p="$(env_get PGID)"; RUN_GID="${p:-1000}"
 fi
 
+if [ "$NATIVE" = 1 ]; then
+  { [ "$HOST_UID" != 0 ] && [ "$(id -u)" != 0 ]; } || need "Without Docker it runs as a normal user: start this as that user, without sudo. It asks for the password itself where it must."
+  { have systemctl && [ -d "${CS_SYSTEMD_DIR:-/run/systemd/system}" ]; } || need "Without Docker this needs systemd, which isn't running here."
+  { [ -z "$THEIRS" ] && [ "$RUN_UID" = "$HOST_UID" ]; } || [ "$NEW_OWNER" = 1 ] || need "$CS_DIR belongs to another user of this machine. Without Docker it runs as that user, so that user has to run this."
+fi
+
 # what this run sets explicitly (everything else comes from an existing .env or the defaults)
 SET_PORT="$CS_PORT"; SET_BIND="$CS_BIND"; SET_PREFIX="$CS_PREFIX"; SET_GPU_IDS="$CS_GPU_IDS"
 [ -n "$CS_PREFIX" ] || CS_PREFIX="$(env_get CS_PREFIX)"; CS_PREFIX="${CS_PREFIX:-cyber-scout}"
@@ -578,9 +613,18 @@ SET_PORT="$CS_PORT"; SET_BIND="$CS_BIND"; SET_PREFIX="$CS_PREFIX"; SET_GPU_IDS="
 case "$CS_PORT" in ''|*[!0-9]*) die "bad port: $CS_PORT";; esac
 # Never take over another stack: compose project names are global, so the same prefix from another folder would
 # recreate *those* containers.
-SAME_STACK=0
+SAME_STACK=0; DOWN_FIRST=0
+if [ "$LEAVE" = docker ]; then                                 # its containers have to go before the services start: both would work on the same data
+  set +e; docker_check; drc=$?; set -e
+  if [ "$drc" = 2 ]; then need "This server ran in Docker until now, and Docker can't be reached to see whether it still does. Start Docker (or stop the containers), then run this again."; fi
+fi
 OTHER="$(stack_dir)"
-if [ -n "$OTHER" ]; then
+if [ "$NATIVE" = 1 ]; then
+  if [ -n "$OTHER" ] && [ "$(real "$OTHER")" = "$(real "$CS_DIR")" ]; then DOWN_FIRST=1; fi
+  f="$HOME/.config/systemd/user/$CS_PREFIX-api.service"; d="$(sed -n 's/^# server: //p' "$f" 2>/dev/null || true)"
+  if [ -n "$d" ] && [ "$d" = "$(real "$CS_DIR")" ]; then SAME_STACK=1
+  elif [ -n "$d" ] && [ -d "$d" ]; then need "A Cyber-Scout named '$CS_PREFIX' already runs from $d. Update that one (--dir $d), or install a second one next to it with --prefix NAME (and another --port)."; fi
+elif [ -n "$OTHER" ]; then
   if ! is_dir "$OTHER"; then
     need "The containers named '$CS_PREFIX' on this machine were started from $OTHER, and that folder isn't there any more. Was it moved or renamed? Then nothing is lost: remove the old containers (docker compose -p $CS_PREFIX down; that deletes no data) and run this again with --dir and the place where the folder is now. For a second, empty server next to it: --prefix NAME and another --port."
   elif [ -n "$(real "$OTHER")" ] && [ "$(real "$OTHER")" = "$(real "$CS_DIR")" ]; then SAME_STACK=1
@@ -732,6 +776,7 @@ gpu_pick_ok() {  # gpu_pick_ok IDS: 0 = usable as GPU_IDS (sets GPU_DRV); else G
     [ -n "${GPU_HOW[i]:-}" ] || { GPU_ERR="GPU $i doesn't work in containers here (${GPU_WHY[i]:-${GPU_CDI_WHY[i]:-?}})"; return 1; }
     [ "${GPU_HOW[i]}" = cdi ] && cdi_card="$i"
   done
+  if [ "$NATIVE" = 1 ]; then GPU_DRV=""; return 0; fi
   if [ "$n" = 1 ]; then GPU_DRV=""; [ -n "$cdi_card" ] && GPU_DRV=cdi; return 0; fi
   if gpu_try hook "$1"; then GPU_DRV=""; return 0; fi
   if [ -n "$cdi_card" ]; then
@@ -778,12 +823,24 @@ card_way() {  # card_way N: DRIVER + ID to write for card N, when compose would 
   if [ "$now_drv" != "$drv" ] || [ "$now_id" != "$id" ]; then echo "$drv $id"; fi
 }
 
+cpu_env() { [ "$(env_get FORCE_CPU)" = 1 ] || [[ "$(env_get COMPOSE_FILE)" == *docker-compose.cpu.yml* ]]; }      # .env says: no card
 if [ "$OS" = Darwin ]; then
   info "macOS: CPU mode (Docker Desktop on a Mac has no CUDA). Each match takes ~4x longer than on an NVIDIA GPU."
 elif [ "$MODE_CPU" = cpu ]; then
   info "CPU mode (asked for)"
-elif [ "$MODE_CPU" = "" ] && [[ "$(env_get COMPOSE_FILE)" == *docker-compose.cpu.yml* ]]; then
+elif [ "$MODE_CPU" = "" ] && cpu_env; then
   info "CPU mode (from .env; re-run with --gpu to switch to the GPU)"
+elif [ "$NATIVE" = 1 ] && have nvidia-smi && nvidia-smi -L >/dev/null 2>&1; then
+  while IFS= read -r l; do GPU_NAME+=("$l"); done < <(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null)
+  GPU_COUNT="${#GPU_NAME[@]}"; drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n 1 || true)"
+  if ver_ge "${drv:-0}" 580; then
+    GPU=1; GPU_TESTED=1
+    for ((i = 0; i < GPU_COUNT; i++)); do GPU_HOW[i]=native; info "GPU $i: ${GPU_NAME[i]}"; done
+  else
+    warn "The NVIDIA driver is version ${drv:-?}, and tracking on the card needs 580 or newer."
+    [ "$MODE_CPU" != gpu ] || need "--gpu was given, but the driver is too old"
+    yes_no "Continue without the card for now?" y || die "Nothing was changed. Update the driver, then run this again."
+  fi
 elif have nvidia-smi && nvidia-smi -L >/dev/null 2>&1; then
   while IFS= read -r l; do GPU_NAME+=("$l"); done < <(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null)
   GPU_COUNT="${#GPU_NAME[@]}"
@@ -877,7 +934,7 @@ elif [ "$DOCKER_OK" = 1 ] && [ -n "$CV" ] && ! ver_ge "$CV" 2.24.4; then
   need "CPU-only mode needs Docker Compose >= 2.24.4 (you have $CV). Update Docker."
 fi
 PLATFORM=""
-if [ "$ARCH" = arm64 ] && [ "$WITH_WORKER" = 1 ]; then
+if [ "$ARCH" = arm64 ] && [ "$WITH_WORKER" = 1 ] && [ "$NATIVE" = 0 ]; then
   PLATFORM="linux/amd64"
   info "ARM CPU: the worker's libraries (pupil-apriltags) only ship for x86-64, so the images are built for"
   info "linux/amd64 and run emulated (DOCKER_DEFAULT_PLATFORM in .env)."
@@ -887,7 +944,15 @@ fi
 
 # ---------------------------------------------------------------- disk + memory
 NEED_GB=20; [ "$WITH_WORKER" = 0 ] || [ -n "$WORKER_IMAGE" ] || [ "$USE_IMAGES" = 1 ] && NEED_GB=2
-if [ "$DOCKER_OK" = 1 ]; then
+if [ "$NATIVE" = 1 ]; then
+  NEED_GB=1; [ "$WITH_WORKER" = 0 ] || { NEED_GB=3; [ "$GPU" = 0 ] || NEED_GB=7; }; [ ! -d "$CS_DIR/native/venv" ] || NEED_GB=$(((NEED_GB + 1) / 2))
+  FREE="$(free_gb "$(near "$CS_DIR")")"
+  if [ "${FREE:-0}" -lt "$NEED_GB" ]; then
+    warn "Only ${FREE:-0} GB free where $CS_DIR is. This needs about $NEED_GB GB there."
+    yes_no "Continue anyway?" n || die "Nothing was changed. Free some space, or give a folder on another disk (--dir DIR)."
+  fi
+  [ "$WITH_WORKER" = 0 ] || [ "$ARCH" = amd64 ] || need "Tracking without Docker needs an x86-64 processor. Without tracking: --no-worker."
+elif [ "$DOCKER_OK" = 1 ]; then
   FREE=""
   if [ "$OS" = Linux ]; then
     DROOT="$(dk info --format '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)"
@@ -922,6 +987,8 @@ port_busy() {  # 0 = something listens on port $1 (or a container publishes it)
   return 1
 }
 our_port() {  # our own web container already publishes it (a re-run)
+  if [ "$NATIVE" = 1 ] && [ "$SAME_STACK" = 1 ]; then [ "$(env_get WEB_PORT)" = "$1" ] && systemctl --user is-active --quiet "$CS_PREFIX-web.service"; return; fi
+  if [ "$DOWN_FIRST" = 1 ] || [ "$LEAVE" = native ]; then [ "$(env_get WEB_PORT)" = "$1" ]; return; fi
   [ "$SAME_STACK" = 1 ] && grep -q ":$1\$" < <(dk port "$CS_PREFIX-web" 80 2>/dev/null)
 }
 if port_busy "$CS_PORT" && ! our_port "$CS_PORT"; then
@@ -952,7 +1019,8 @@ fi
 
 # ---------------------------------------------------------------- one-click updates (optional host updater, Linux)
 WANT_UPDATER=0; UPDATER_HAVE=0; UPDATER_NO=""; UNIT="$(updater_unit)"; UNIT_OF="$(unit_dir "$UNIT")"
-if [ "$OS" = Darwin ]; then UPDATER_NO="run this installer again (updating from the web app needs Linux with systemd)"
+if [ "$NATIVE" = 1 ]; then UPDATER_NO="cyber-scout update, on this machine (from the web app only with Docker)"
+elif [ "$OS" = Darwin ]; then UPDATER_NO="run this installer again (updating from the web app needs Linux with systemd)"
 elif [ "$IS_WSL" = 1 ] || ! have systemctl || [ ! -d "${CS_SYSTEMD_DIR:-/run/systemd/system}" ]; then UPDATER_NO="run this installer again (no systemd here, so not from the web app)"
 elif [ -n "$UNIT" ] && [ "$UNIT_OF" = "$(real "$CS_DIR")" ]; then UPDATER_HAVE=1
 elif [ "$CS_UPDATER" = n ]; then UPDATER_NO="cyber-scout update, on this machine"
@@ -1037,6 +1105,19 @@ if [ "$OS" = Linux ]; then
   else case "$MEDIA" in "$CS_DIR"/*) ;; *) [ -w "$(near "$MEDIA")" ] || TAKE_MEDIA=1;; esac; fi
 fi
 if [ "$DOCKER_SUDO" = 1 ]; then need_root "Docker"; fi
+PKG=(); PKG_TEXT=""; LINGER=0
+if [ "$NATIVE" = 1 ]; then
+  { have nginx || [ -x /usr/sbin/nginx ]; } || PKG+=(nginx)
+  if [ "$WITH_WORKER" = 1 ] && ! { have ffmpeg && have ffprobe; }; then if have dnf; then PKG+=(ffmpeg-free); else PKG+=(ffmpeg); fi; fi
+  if [ "${#PKG[@]}" -gt 0 ]; then
+    PKG_TEXT="${PKG[*]}"; PKG_TEXT="${PKG_TEXT/ / and }"
+    have apt-get || have pacman || have dnf || have zypper || need "This needs $PKG_TEXT. Install that with this system's package manager, then run this again."
+    need_root "installing $PKG_TEXT"
+  fi
+  if [ "$(loginctl show-user "$HOST_USER" -p Linger --value 2>/dev/null || true)" != yes ] && [ ! -e "/var/lib/systemd/linger/$HOST_USER" ]; then
+    LINGER=1; need_root "letting it run while nobody is signed in"
+  fi
+fi
 if [ -n "$THEIRS" ]; then
   # shellcheck disable=SC2012
   need_root "changing the files of $(ls -ld "$CS_DIR" | awk '{print $3}'), whose server this is (they stay theirs)"
@@ -1095,6 +1176,9 @@ else prose "Folder" "$CS_DIR (new), $(free_gb "$(near "$CS_DIR")") GB free"; fi
 prose "Match video" "$MEDIA$([ -n "$MEDIA_FREE" ] && echo ", $MEDIA_FREE GB free")$({ [ "$EXISTING" = 1 ] && [ -z "$SET_MEDIA" ]; } || is_dir "$MEDIA" || echo " (new folder)")"
 [ -z "$MEDIA_NOTE" ] || prose "" "$MEDIA_NOTE"
 row "Address" "$SRV"
+if [ "$NATIVE" = 1 ]; then prose "Runs" "without Docker, as services of $HOST_USER that start with the machine$([ "$DOWN_FIRST" = 0 ] || echo ". Its Docker containers are removed; what is in data/ stays")"
+elif [ "$LEAVE" = native ]; then prose "Runs" "in Docker from now on; its services are removed, what is in data/ stays"; fi
+[ -z "$PKG_TEXT" ] || row "Installs" "$PKG_TEXT, from this system's packages"
 prose "Tracking" "$(gpu_text)"
 if [ -s "$MODEL" ]; then row "Detector" "there already"
 elif [ -n "$MODEL_FROM" ]; then prose "Detector" "from $MODEL_FROM"
@@ -1119,7 +1203,7 @@ if REC="$(recording)"; then
 fi
 echo
 if asks; then
-  yes_no "Go? This is the last question$([ "$WITH_WORKER" = 1 ] && [ -z "$WORKER_IMAGE" ] && [ "$USE_IMAGES" = 0 ] && echo "; the first build takes 5-20 minutes")" "$GO" \
+  yes_no "Go? This is the last question$([ "$WITH_WORKER" = 1 ] && [ -z "$WORKER_IMAGE" ] && [ "$USE_IMAGES" = 0 ] && { [ "$NATIVE" = 1 ] && echo "; the first download takes a few minutes" || echo "; the first build takes 5-20 minutes"; })" "$GO" \
     || { info "Nothing was changed."; exit 1; }
 fi
 
@@ -1129,6 +1213,22 @@ if [ "$JOIN_GROUP" = 1 ]; then
   if run $SUDO usermod -aG docker "$HOST_USER"; then
     info "$HOST_USER is in the docker group now. Your own terminals notice after you sign out and in again; this run keeps using sudo."
   else warn "couldn't add $HOST_USER to the docker group: going on with sudo"; WANT_UPDATER=0; UPDATER_NO="cyber-scout update, on this machine"; fi
+fi
+native_packages() {
+  local own=0
+  if have apt-get; then
+    # Debian and Ubuntu start nginx right after installing it, on port 80. This server starts its own, so theirs stays off.
+    case " ${PKG[*]} " in *" nginx "*) own=1; run $SUDO systemctl mask nginx.service || own=0;; esac
+    run $SUDO apt-get update -q || true
+    run $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "${PKG[@]}" || { [ "$own" = 0 ] || run $SUDO systemctl unmask nginx.service; return 1; }
+    if [ "$own" = 1 ]; then run $SUDO systemctl unmask nginx.service; run $SUDO systemctl disable nginx.service || true; fi
+  elif have pacman; then run $SUDO pacman -S --needed --noconfirm "${PKG[@]}"
+  elif have dnf; then run $SUDO dnf install -y "${PKG[@]}"
+  else run $SUDO zypper --non-interactive install "${PKG[@]}"; fi
+}
+if [ "$LINGER" = 1 ]; then
+  run $SUDO loginctl enable-linger "$HOST_USER" || die "couldn't let the services of $HOST_USER run without a sign-in: sudo loginctl enable-linger $HOST_USER"
+  if [ "$DRY" = 0 ]; then for _ in $(seq 1 20); do [ -S "/run/user/$HOST_UID/systemd/private" ] && break; sleep 0.5; done; fi
 fi
 if [ "$TAKE_DIR$TAKE_APP$ENV_TAKE" != 000 ] && [ -z "$SUDO" ] && [ "$(id -u)" -ne 0 ]; then
   die "$HOST_USER may not write to $CS_DIR, and there is no sudo here. Use --dir with a folder you can write."
@@ -1152,6 +1252,10 @@ if [ "$DRY" = 0 ]; then
   LOG="$CS_DIR/install.log"
   [ -f "$LOG" ] && [ "$(wc -c <"$LOG" | tr -d ' ')" -gt 5000000 ] && mv -f "$LOG" "$LOG.1"
   { printf '\n######## %s  install.sh\n' "$(date '+%Y-%m-%d %H:%M:%S')"; [ -z "$GPU_NOTES" ] || printf '%s\n' "$GPU_NOTES"; } >>"$LOG"
+fi
+
+if [ "${#PKG[@]}" -gt 0 ]; then
+  step "installing $PKG_TEXT" native_packages || { log_tail 12; die "couldn't install $PKG_TEXT (full output: $LOG). Install that yourself, then run this again."; }
 fi
 
 # ---------------------------------------------------------------- code
@@ -1260,6 +1364,7 @@ fi
 [ -n "$GIT_SHA" ] && info "code version $GIT_SHA"
 if [ "$DRY" = 0 ] && [ ! -f "$CS_DIR/app/deploy/docker-compose.yml" ]; then die "$CS_DIR/app has no deploy/docker-compose.yml"; fi
 for f in docker-compose.yml docker-compose.cpu.yml; do
+  [ "$NATIVE" = 0 ] || continue
   if [ "$DRY" = 1 ]; then run cp "$CS_DIR/app/deploy/$f" "$CS_DIR/$f"; continue; fi
   if [ -f "$CS_DIR/$f" ] && ! cmp -s "$CS_DIR/app/deploy/$f" "$CS_DIR/$f"; then
     bak="$f.bak-$(stamp)"; cp -p "$CS_DIR/$f" "$CS_DIR/$bak"; info "previous $f saved as $bak"
@@ -1271,6 +1376,7 @@ done
 case "$CODE" in fetch|clone) src=git;; tarball) src=tarball; [ -z "$CS_SITE" ] || src=site; [ -z "$CS_PUSH" ] || src=push;; keep) src="$FROM";; *) src="$CODE";; esac
 conf="# How this Cyber-Scout was installed (written by install.sh). 'cyber-scout update' gets new code from the same place.
 SOURCE=$src
+MODE=$([ "$NATIVE" = 1 ] && echo native || echo docker)
 SITE=$([ "$src" = site ] && echo "$CS_SITE")
 REPO=$([ "$src" = git ] && echo "$CS_REPO")
 BRANCH=$([ "$src" = git ] && echo "$CS_BRANCH")
@@ -1323,6 +1429,7 @@ if [ "$EXISTING" = 0 ]; then
         echo "# this card works in containers only through CDI here (the NVIDIA hook fails): pass GPUs by CDI name"
         echo "GPU_DRIVER=cdi"
       fi
+    elif [ "$NATIVE" = 1 ]; then echo "# no usable NVIDIA GPU: track on the CPU"; echo "FORCE_CPU=1"
     else echo "# no usable NVIDIA GPU: CPU-only override"; echo "COMPOSE_FILE=$CPU_FILES"; fi
     [ -n "$PLATFORM" ] && echo "DOCKER_DEFAULT_PLATFORM=$PLATFORM"
     true
@@ -1341,10 +1448,12 @@ else
       if [ "$GPU_DRV" = cdi ]; then set_env GPU_DRIVER cdi; info "GPU_DRIVER=cdi in .env (the card works only through CDI here)"
       else del_env GPU_DRIVER; info "removed GPU_DRIVER from .env (the card works without CDI)"; fi
     fi
-    if grep -q docker-compose.cpu.yml < <(env_get COMPOSE_FILE); then
-      if [ "$MODE_CPU" = gpu ]; then del_env COMPOSE_FILE; info "switched .env to GPU mode"
+    if cpu_env; then
+      if [ "$MODE_CPU" = gpu ]; then del_env COMPOSE_FILE; del_env FORCE_CPU; info "switched .env to GPU mode"
       else info "GPU available, but .env is CPU-only; re-run with --gpu to switch"; fi
     fi
+  elif [ "$NATIVE" = 1 ]; then
+    cpu_env || { set_env FORCE_CPU 1; info "no card is used: FORCE_CPU=1 in .env"; }
   elif ! grep -q docker-compose.cpu.yml < <(env_get COMPOSE_FILE); then
     set_env COMPOSE_FILE "$CPU_FILES"; info "added the CPU-only override to .env"
   fi
@@ -1353,7 +1462,7 @@ else
   if [ "$NEW_OWNER" = 1 ]; then set_env PUID "$HOST_UID"; set_env PGID "$HOST_GID"; fi
 fi
 # the cards: how each one has to be passed (so the extra jobs also work when they are switched on in the app later)
-if [ "$GPU_TESTED" = 1 ] && [ "$GPU" = 1 ]; then
+if [ "$GPU_TESTED" = 1 ] && [ "$GPU" = 1 ] && [ "$NATIVE" = 0 ]; then
   for i in 0 1; do
     way="$(card_way "$i")"
     if [ -n "$way" ]; then set_env "PROCESSOR_GPU${i}_DRIVER" "${way% *}"; set_env "PROCESSOR_GPU${i}_ID" "${way#* }"; fi
@@ -1477,8 +1586,9 @@ if [ -n "$BUILD" ]; then
   for s in $BUILD; do [ "$s" = recorder ] && s=worker; case " $B_LIST " in *" $s "*) ;; *) B_LIST="$B_LIST $s";; esac; done
   echo
   bold "Building"
-  info "The first build takes a few minutes$([ "$WITH_WORKER" = 1 ] && [ -z "$WORKER_IMAGE" ] && echo " (the worker image is ~3.5 GB)"). Its output goes to $LOG."
-  if [ "$DRY" = 0 ] && ! dk buildx version >/dev/null 2>&1; then
+  if [ "$NATIVE" = 1 ]; then info "Python and its packages go into $CS_DIR/native$([ "$GPU" = 0 ] || [ "$WITH_WORKER" = 0 ] || echo " (about 1.8 GB to download the first time)"). The output goes to $LOG."
+  else info "The first build takes a few minutes$([ "$WITH_WORKER" = 1 ] && [ -z "$WORKER_IMAGE" ] && echo " (the worker image is ~3.5 GB)"). Its output goes to $LOG."; fi
+  if [ "$DRY" = 0 ] && [ "$NATIVE" = 0 ] && ! dk buildx version >/dev/null 2>&1; then
     info "${D}(Docker's buildx plugin isn't installed, so Docker uses its classic builder: it works, just slower."
     info " For faster builds install docker-buildx / docker-buildx-plugin from your distribution.)$N"
   fi
@@ -1491,7 +1601,7 @@ fi
 if [ -n "$CS_RESTORE" ]; then
   if [ "$DRY" = 1 ]; then run bash "$CS_DIR/app/deploy/cyber-scout" --dir "$CS_DIR" restore "$CS_RESTORE" --yes --no-start
   else
-    if [ "$DOCKER_OK" = 1 ] && [ "$SAME_STACK" = 1 ]; then HALTED=1; step "stopping the server for the restore" dc stop || die "couldn't stop the server, so the backup wasn't put in"; fi
+    if [ "$DOCKER_OK$NATIVE" != 00 ] && [ "$SAME_STACK" = 1 ]; then HALTED=1; step "stopping the server for the restore" dc stop || die "couldn't stop the server, so the backup wasn't put in"; fi
     bash "$CS_DIR/app/deploy/cyber-scout" --dir "$CS_DIR" restore "$CS_RESTORE" --yes --no-start \
       || die "the backup wasn't put in (see above)$([ "$HALTED" = 1 ] && echo ": the server goes on with what it had" || echo "; nothing was started")"
   fi
@@ -1514,7 +1624,7 @@ up_why() {  # WHY + FIX for a failed `compose up`, from the last step's output i
     *"could not select device driver"*)
       WHY="Docker has no NVIDIA runtime, so it can't pass the GPU."
       FIX="sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker, then re-run (or --cpu)";;
-    *"port is already allocated"*|*"address already in use"*)
+    *"port is already allocated"*|*"ddress already in use"*)
       WHY="Port $CS_PORT is taken by something else."; FIX="Re-run with --port N.";;
     *"is already in use by container"*)
       WHY="A container with one of these names already exists (another install?). It was left alone."
@@ -1527,12 +1637,24 @@ up_why() {  # WHY + FIX for a failed `compose up`, from the last step's output i
 }
 not_running() {  # the asked-for services that aren't running, "a, b"
   local up s out=""
-  up=" $( (cd "$CS_DIR" && dk compose ps --status running --format '{{.Service}}' 2>/dev/null) | tr '\n' ' ' || true) "
+  up=" $(dc ps --status running --format '{{.Service}}' 2>/dev/null | tr '\n' ' ' || true) "
   for s in ${SERVICES:-$ALL}; do case "$up" in *" $s "*) ;; *) out="$out${out:+, }$s";; esac; done
   echo "$out"
 }
+if [ "$DOWN_FIRST" = 1 ]; then                                  # Docker until now: its containers (and its update helper) go, data/ stays
+  if [ "$UNIT_OF" = "$(real "$CS_DIR")" ]; then
+    up=(bash "$CS_DIR/app/deploy/updater/install-updater.sh" --stack "$CS_DIR" --uninstall --yes)
+    if [ "${UNIT#"$HOME"/}" = "$UNIT" ]; then run $SUDO "${up[@]}" >>"$LOG" 2>&1 || warn "couldn't remove the update helper"; else run "${up[@]}" --user >>"$LOG" 2>&1 || warn "couldn't remove the update helper"; fi
+  fi
+  ( NATIVE=0; step "removing its Docker containers" dc down --remove-orphans ) || die "couldn't remove the Docker containers, so nothing else was started: both would work on the same data"
+elif [ "$LEAVE" = native ]; then
+  ( NATIVE=1; step "removing its services" dc down ) || die "couldn't stop the services that run without Docker, so nothing else was started: both would work on the same data"
+fi
+if [ "$NATIVE" = 1 ] && [ "$DRY" = 0 ]; then
+  for f in docker-compose.yml docker-compose.cpu.yml; do [ ! -f "$CS_DIR/$f" ] || mv "$CS_DIR/$f" "$CS_DIR/$f.bak-$(stamp)"; done      # (nobody starts them by mistake)
+fi
 # shellcheck disable=SC2086
-step "starting the containers" dc up -d --no-build $SERVICES || UP_FAIL=1
+step "starting the $([ "$NATIVE" = 1 ] && echo services || echo containers)" dc up -d --no-build $SERVICES || UP_FAIL=1
 HALTED=0
 if [ "$UP_FAIL" = 1 ]; then
   up_why
@@ -1561,6 +1683,12 @@ else
        if [ "$OK" = 1 ]; then printf '  the app answers on %s %sdone%s\n' "$BASE" "$G" "$N"
        else warn "the app didn't answer on $BASE within 3 minutes"; fi;;
   esac
+fi
+if [ "$NATIVE" = 1 ] && [ "$GPU" = 1 ] && [ "$WITH_WORKER" = 1 ] && [ "$OK" = 1 ] && [ "$DRY" = 0 ]; then
+  for s in $([ "$TRACK" = 0,1 ] && echo processor-gpu0 processor-gpu1 || echo worker); do
+    if w="$(dc card "$s" 2>&1)"; then info "tried the graphics card: $w"
+    else warn "The graphics card doesn't work for tracking, so matches would be tracked on the CPU: $(tail -n 1 <<<"$w" | cut -c1-200)"; fi
+  done
 fi
 # the previous code (app.prev) goes only once everything runs
 [ "$OK" = 1 ] && [ "$UP_FAIL" = 0 ] && run rm -rf "$CS_DIR/app.prev"
@@ -1628,7 +1756,7 @@ elif [ "$OK" = 1 ]; then printf '  %s%s! Cyber-Scout is running, but %s didn'"'"
 else printf '  %s%sx Cyber-Scout didn'"'"'t come up%s\n' "$R" "$B" "$N"; fi
 if [ "$UP_FAIL" = 1 ]; then
   echo
-  prose "Problem" "${WHY:-docker compose up failed}"
+  prose "Problem" "${WHY:-not everything started}"
   prose "Fix" "$FIX"
 fi
 if [ "$OK" = 0 ] && [ "$DRY" = 0 ]; then

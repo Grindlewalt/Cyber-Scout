@@ -2,16 +2,18 @@
 #   Linux, macOS   deploy/tests/test-installers.sh: syntax, shellcheck, dry runs, then install.sh, push.sh, cyber-scout and
 #                  client-downloads.sh for real against a pretend server (stand-ins for docker, sudo, disks, cards) in a
 #                  temporary folder; and tests/test_get_client.py: the one-line Client install in a throwaway home
+#   Linux          deploy/tests/test-native.sh: the install without Docker for real (services, nginx, the tracker's packages, every
+#                  cyber-scout command), and a server that goes from Docker to --native and back
 #   Windows        parses install.ps1 and get-client.ps1 with PowerShell 5.1 and 7, dry runs, and what they say about bad
 #                  input (client.yml installs a real build with get-client.ps1)
 name: installers
 
 on:
   push:
-    paths: ["deploy/**", "site/tools/**", "web/nginx.conf", "live/entrypoint.sh", "tests/test_get_client.py",
+    paths: ["deploy/**", "site/tools/**", "web/nginx.conf", "live/entrypoint.sh", "server/requirements.txt", "server/routers/processing.py", "tests/test_get_client.py",
             "server/tests/test_deploy_files.py", ".github/workflows/installers.yml"]
   pull_request:
-    paths: ["deploy/**", "site/tools/**", "web/nginx.conf", "live/entrypoint.sh", "tests/test_get_client.py",
+    paths: ["deploy/**", "site/tools/**", "web/nginx.conf", "live/entrypoint.sh", "server/requirements.txt", "server/routers/processing.py", "tests/test_get_client.py",
             "server/tests/test_deploy_files.py", ".github/workflows/installers.yml"]
   workflow_dispatch:
 
@@ -43,6 +45,21 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check -q -r server/requirements-dev.txt
           python -m pytest -v --durations=8 -o faulthandler_timeout=120 tests/test_get_client.py server/tests/test_deploy_files.py
+
+  native:
+    name: "without Docker: ${{ matrix.part }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [fresh, switch]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: "A machine without nginx and ffmpeg, so the installer has to bring them"
+        run: sudo apt-get remove -y -q 'nginx*' ffmpeg libnginx-mod-* >/dev/null 2>&1 || true
+      - name: "Install, use, update, remove"
+        run: bash deploy/tests/test-native.sh ${{ matrix.part }}
 
   install-ps1:
     runs-on: windows-latest
