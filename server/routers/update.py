@@ -1,4 +1,4 @@
-"""Admin -> Updates and Admin -> Server: one-click update of the whole stack and a few .env settings, both done by a
+"""One-click update of the whole stack (Admin -> Status) and a few .env settings (Admin -> Settings), both done by a
 HOST-side updater (deploy/updater/).
 
 The api never runs git or docker, has no docker socket and can't read .env. It only
@@ -32,7 +32,7 @@ PENDING_STALE = 900            # the updater ignores requests older than this
 MAX_STATUS_BYTES = 512 * 1024
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 NONCE_RE = re.compile(r"^[0-9a-f]{32}$")
-# Admin -> Server: value formats, the same regexes as ENV_FORMATS in deploy/updater/cs-updater.py (test_server_env)
+# Admin -> Settings: value formats, the same regexes as ENV_FORMATS in deploy/updater/cs-updater.py (test_server_env)
 ENV_FORMATS = {
     "gpus": r"\A\d{1,2}(?:,\d{1,2}){0,7}\Z",
     "mem": r"\A[1-9]\d{0,5}[mg]\Z",
@@ -145,7 +145,7 @@ def explain(c):
         return {"why": "Docker can't pass the GPU into it: the NVIDIA container hook can't add its device rules on "
                        "this kernel (this tends to start after a kernel, driver or NVIDIA Container Toolkit update, "
                        "once the server reboots). Often only some cards are affected.",
-                "fix": "Set GPU_IDS to a single card that works (Admin → Server; try 0), or re-run the installer: it "
+                "fix": "Set GPU_IDS to a single card that works (Admin → Settings, This server's own settings; try 0), or re-run the installer: it "
                        "tests every card and uses CDI for the ones the hook can't pass. No working card: the CPU "
                        "override (COMPOSE_FILE=docker-compose.yml:docker-compose.cpu.yml in .env) is slower but runs."}
     if "failed to stat CDI host device" in t:
@@ -171,7 +171,7 @@ def explain(c):
                 "fix": "Free some space (docker image ls / docker image rm <unused>, old videos), then " + start + "."}
     if c.get("oom") or (st in ("exited", "restarting") and c.get("exit_code") == 137):
         return {"why": "It ran out of memory and the system stopped it.",
-                "fix": "Raise its memory limit (Admin → Server, e.g. WORKER_MEM_LIMIT) or free memory on the server; "
+                "fix": "Raise its memory limit (Admin → Settings, This server's own settings: WORKER_MEM_LIMIT) or free memory on the server; "
                        "then " + start + "."}
     if st == "restarting" or ((c.get("restarts") or 0) >= 3 and st != "created"):
         return {"why": f"It keeps crashing and restarting ({c.get('restarts') or 0} restarts so far).",
@@ -353,7 +353,7 @@ def post_rollback(request: Request, user: User = Depends(require_role("admin")),
     return _request(request, user, db, "rollback")
 
 
-# ---------------------------------------------------------------- Admin -> Server (.env settings)
+# ---------------------------------------------------------------- Admin -> Settings (.env settings)
 def env_check(spec, key, v):
     """Value for `key` (spec from the updater's schema) -> normalized (None = back to the default). Same rules as
     env_check in cs-updater.py, which checks the request again."""

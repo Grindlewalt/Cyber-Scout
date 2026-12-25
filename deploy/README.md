@@ -89,7 +89,7 @@ hashes and your TBA key: keep it private. A new server from a backup: `install.s
 
 ## Updates
 
-* **From the web app** (Linux): Admin -> Updates -> Check for updates -> Update now. A small service on the server does it: it
+* **From the web app** (Linux): Admin -> Status -> Check for updates -> Update now. A small service on the server does it: it
   backs up the database, rebuilds, checks that everything is healthy and goes back by itself if not. The installer offers to
   set it up; it needs your user in the docker group. Details and security: [`updater/README.md`](updater/README.md).
 * **On the server**: `cyber-scout update`. It gets the code from where the server was installed from (`install.conf`): GitHub,
@@ -101,7 +101,7 @@ hashes and your TBA key: keep it private. A new server from a backup: `install.s
 | | what you need | the one thing to do | a match takes about |
 |---|---|---|---|
 | the server | an NVIDIA card | nothing | 3.5 min (fixed wide camera), 7.5-9.5 min (moving program feed) |
-| its second card | a card that works in containers | say yes in the installer, or Admin -> Server -> extra tracking jobs | the same, two at once; 8-10 CPU cores each |
+| its second card | a card that works in containers | say yes in the installer, or Admin -> Settings -> This server's own settings -> Matches at once on graphics card 1 | the same, two at once; 8-10 CPU cores each |
 | a laptop or PC, tracking | NVIDIA (GTX 16xx or newer) or Apple silicon | Machines -> Add a machine | like the server, by card; 5-6 min on an M2 |
 | a laptop, clips only | any computer with a good connection | Machines -> Add a machine | it cuts clips; another machine tracks them |
 | a Mac as the server | Apple silicon | [`macos/README.md`](macos/README.md) | 5-6 min on an M2 |
@@ -145,10 +145,10 @@ App settings (key, team, competitions, recorder, tracking) live in **Admin**, no
 
 ## Common questions
 
-* **A robot has the wrong team:** a scout reports it in the app; it waits under identity fixes for a strategist and then
+* **A robot has the wrong team:** a scout reports it in the app; it waits in Check robots for a strategist and then
   changes that match.
 * **Track a match again:** delete `data/events/<event>/matches/<match>.json`; it goes back into the queue.
-* **A new venue:** Video page -> Auto-calibrate, or the wizard. Training the detector:
+* **A new venue:** Video setup: the stream's camera sets itself up, or press Set it up by hand. Training the detector:
   [`live/train/README.md`](../live/train/README.md).
 
 ## Live streams: results without waiting for YouTube
@@ -158,7 +158,7 @@ cuts every match out of it about 20 s after the final buzzer, with teams, score,
 off the broadcast overlay. The final score comes from the results screen, so it includes penalties. The worker
 uses these clips right away. It does not wait for the per-match YouTube uploads or for TBA to post the result.
 
-* **Which stream:** the event's livestream source on the **Video page**. TBA webcasts are discovered as
+* **Which stream:** the event's livestream source on the **Video setup page**. TBA webcasts are discovered as
   livestream sources. If there are several, the recorder uses the one marked primary or *wide*, then the
   webcast dated today, then one you added. One stream is recorded per event.
 * **Fast results (always):** each match row on the site gets `live` data: stream teams, score, start/end time,
@@ -168,7 +168,7 @@ uses these clips right away. It does not wait for the per-match YouTube uploads 
 * **Robot tracking from the stream** works only when the stream shows a **fixed field view the tracker is
   calibrated for**. That needs both of these:
   1. a **field** (or **overhead**, if it is an inset) box on the livestream source in the layout editor, and
-  2. a calibration of that camera: the Video page's Auto-calibrate or its wizard, run on the livestream source.
+  2. a calibration of that camera: it sets itself up from the first minutes recorded, or by hand in Video setup, on the livestream source.
 
   Most event streams are a switching program feed with no fixed overhead camera. Those get **fast results
   only**, and each match is tracked from its per-match upload once that appears, as before. When the stream *is* trackable, a match is tracked as soon as its clip
@@ -239,7 +239,7 @@ from `server/config.py`, so nothing else in `.env` (a legacy `TBA_KEY`, worker o
 | `COOKIE_SECURE` | `auto` | `1` / `0` / `auto` (Secure when the proxy sends `X-Forwarded-Proto: https`) |
 | `TZ`, `PUID`, `PGID` | `UTC`, `1000`, `1000` | as for the other services |
 
-Change one in `.env` (several are in Admin -> Server too), then `cyber-scout restart api`. A new api setting must be added to
+Change one in `.env` (several are in Admin -> Settings too), then `cyber-scout restart api`. A new api setting must be added to
 the api service's `environment:` in `docker-compose.yml`.
 
 ## Hardening options (.env)

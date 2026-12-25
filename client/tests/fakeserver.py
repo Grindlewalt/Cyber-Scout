@@ -1,8 +1,8 @@
 """A fake Cyber-Scout server implementing the part-1 endpoints of docs/SYNC.md (info, session/login/logout with the
 real cookie + double-submit CSRF rules, key-login with a connection key, sync/events, sync/manifest with
 since/deleted, sync/bundle with Range, sync/media, /api + /media files with Range, notes POST with Idempotency-Key
-replay, picklist PUT with base_version 409, machines/join + checkin with Bearer tokens, addresses), plus knobs to simulate failures: `down`, `cut_bundle_after`,
-`drop_response_once`, `latency`, `key_limited`."""
+replay, picklist PUT with base_version (late saves merged, or 409), machines/join + checkin with Bearer tokens,
+addresses), plus knobs to simulate failures: `down`, `cut_bundle_after`, `drop_response_once`, `latency`, `key_limited`."""
 import gzip
 import hashlib
 import http.server
@@ -30,6 +30,20 @@ WEB = {
 }
 
 
+def pl_merge(base, mine, cur):
+    """server/routers/scouting.py merge_picklist in short: a late save keeps the list of whoever changed it, None when both
+    did (409); taken marks are put together"""
+    own = lambda d: (set((d or {}).get("stars") or []), d and d.get("order") or [], d and d.get("weights") or {})
+    if own(mine) in (own(base), own(cur)):
+        out = dict(cur)
+    elif base is not None and own(cur) == own(base):
+        out = dict(mine)
+    else:
+        return None
+    b, m, c = ((d or {}).get("taken") or [] for d in (base, mine, cur))
+    return {**out, "taken": [t for t in c if t in m or t not in b] + [t for t in m if t not in b and t not in c]}
+
+
 class State:
     def __init__(self):
         self.lock = threading.RLock()
@@ -52,7 +66,8 @@ class State:
         self.idem = {}           # key -> (status, body)
         self.notes = []
         self.applied = 0
-        self.picklist = {"version": 1, "teams": ["frc1"]}
+        self.picklist = {"version": 1, "data": {"stars": ["frc1"]}}
+        self.pl_hist = {}        # version -> data, what the server merges a late save against
         self.down = False
         self.cut_bundle_after = None
         self.drop_response_once = set()
@@ -362,12 +377,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if key and key in st.idem:
                     code, out = st.idem[key]
                     return self.send(code, out)
+                st.pl_hist[st.picklist["version"]] = st.picklist["data"]
+                data = d["data"]
                 if d.get("base_version") is not None and d["base_version"] != st.picklist["version"]:
+                    data = pl_merge(st.pl_hist.get(d["base_version"]), data, st.picklist["data"])
+                if data is None:
                     out = {"detail": {"message": "changed by someone else", "current": st.picklist}}
                     if key:
                         st.idem[key] = (409, out)
                     return self.send(409, out)
-                st.picklist = {"version": st.picklist["version"] + 1, "teams": d.get("teams") or []}
+                st.picklist = {"version": st.picklist["version"] + 1, "data": data}
                 st.applied += 1
                 if key:
                     st.idem[key] = (200, st.picklist)

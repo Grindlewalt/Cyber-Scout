@@ -1219,47 +1219,49 @@ def summaries(eps, base, specs):
     return targets, defenders
 
 
+HOW_SAID = {"pin": "Pin (holding it in place)", "contact": "Contact (pushing)", "shadow": "Shadow (following it closely)",
+            "zone-denial": "Zone-denial (blocking its shooting spot)"}      # (web/defense.js picks the sentences by their first word)
+
+
 def _advice(team, lst, bm, bz, bs, B, sp):
-    """Short plain-language 'how to defend X' bullets; every claim carries its sample size."""
+    """Short 'how to defend X' sentences in plain words; every claim says how often it was seen."""
     out = []
-    n = team[3:]
+    times = lambda n: "once" if n == 1 else f"{n} times"
     if B.pts_rate is not None:
-        out.append(f"Undefended, {n} scores {B.pts_rate * 60:.0f} points per active-hub minute "
-                   f"({B.act_s:.0f} s of free active time tracked).")
+        v = f"{B.pts_rate * 60:.0f}"
+        out.append(f"Undefended, {team[3:]} scores {v} point{'s' if v != '1' else ''} a minute while its hub is on ({B.act_s:.0f} s on video).")
     lanes = (sp.get("lanes") or {}).get("own") or {}
     if lanes.get("n"):
         top = max(lanes["counts"].items(), key=lambda kv: kv[1])
         lane, side = top[0].split("_")
         often = "mostly" if top[1] * 2 > lanes["n"] else "most often"        # 8 of 23 is not "mostly"
-        out.append(f"Returns to its zone {often} via the {lane} on the driver's {'left' if side == 'L' else 'right'} "
-                   f"({top[1]}/{lanes['n']} own-side crossings) - a place to meet it.")
-    ap = sp.get("approach") or {}
+        out.append(f"Returns to its zone {often} through the {lane} on the driver's {'left' if side == 'L' else 'right'} "
+                   f"({top[1]} of {times(lanes['n'])}): a place to meet it.")
     fs = sp.get("first_shot") or {}
     if fs.get("moving") is not None and fs.get("n", 0) >= 4:
-        out.append(f"Starts {'most volleys on the move' if fs['moving'] >= 0.5 else 'most volleys from a stop'} "
-                   f"({fs['moving'] * 100:.0f}% moving, n={fs['n']}).")
+        out.append(f"Starts most volleys {'on the move' if fs['moving'] >= 0.5 else 'from a stop'} "
+                   f"({fs['moving'] * 100:.0f}% of {fs['n']} were on the move).")
     tested = [(m, p) for m, p in bm.items() if p["tested"] >= 1]
     if not lst:
-        out.append("Never defended in the tracked matches - no evidence either way.")
+        out.append("Never defended in the tracked matches, so nothing shows yet how to stop it.")
         return out
     good = sorted([(m, p) for m, p in tested if p["ratio"] is not None and p["ratio"] < 0.7],
                   key=lambda x: x[1]["ratio"])
     bad = [(m, p) for m, p in tested if p["ratio"] is not None and p["ratio"] >= 0.9]
     for m, p in good[:2]:
-        strength = "significant" if p["sig"] else ("suggestive" if p["succ"] else "not significant")
-        out.append(f"{m.capitalize()} cut it to {p['ratio'] * 100:.0f}% of baseline "
-                   f"({p['tested']} episode{'s' if p['tested'] != 1 else ''}, {p['succ']} clear, {strength}).")
+        sure = "more than chance" if p["sig"] else "a hint, no proof" if p["succ"] else "could be chance"
+        seen = times(p["tested"]) + (f", {p['succ']} of them clearly" if p["succ"] and p["tested"] > 1 else "")
+        out.append(f"{HOW_SAID[m]} cut its scoring to {p['ratio'] * 100:.0f}% of usual ({seen}; {sure}).")
     for m, p in bad[:2]:
-        out.append(f"{m.capitalize()} did not slow it ({p['ratio'] * 100:.0f}% of baseline, {p['tested']} episode"
-                   f"{'s' if p['tested'] != 1 else ''}).")
+        out.append(f"{HOW_SAID[m]} did not slow it ({p['ratio'] * 100:.0f}% of its usual scoring, {times(p['tested'])}).")
     a, i = bs["active"], bs["inactive"]
     if i["n"] and not a["n"]:
-        out.append("All defense it faced came during its inactive shift - no points were at stake.")
+        out.append("All the defense it faced came while its own hub was off, so no points were at stake.")
     zz = sorted([(k, p) for k, p in bz.items() if p["ratio"] is not None and p["tested"] >= 1], key=lambda x: x[1]["ratio"])
     if zz and zz[0][1]["ratio"] < 0.7:
-        out.append(f"Most effective spot: {zz[0][0]} ({zz[0][1]['ratio'] * 100:.0f}% of baseline, n={zz[0][1]['tested']}).")
+        out.append(f"Most effective spot: {zz[0][0]} ({zz[0][1]['ratio'] * 100:.0f}% of its usual scoring, {times(zz[0][1]['tested'])}).")
     if not good and tested:
-        out.append("No defense style clearly reduced its scoring yet (small samples).")
+        out.append("No way of defending it has clearly cut its scoring yet (too few tries to say).")
     return out
 
 
@@ -1664,7 +1666,7 @@ def build_truth(api_ev, ev, matches, specs, teams_meta, data_root=None, log=prin
                 if mod >= 12 and au_raw <= 0.3 * mod:
                     auto_bad = {"video": au_raw, "model": mod}
                     row["flags"].append({"k": "auto_not_tracked",
-                                         "text": f"auto not tracked: video credited {au_raw:.0f} auto FUEL/match, TBA-based model says ~{mod:.0f}"})
+                                         "text": f"The video credited it only {au_raw:.0f} FUEL a match in auto, its official scores say about {mod:.0f}"})
             row["video"] = {
                 "made_pm": (_sv(shr, raw_pm, nf, over=over or None, gates=gates,
                                per_match=[{"m": x["m"], "made": x["made"], "scaled": x["scaled"], "gate": x["gate"],
@@ -1694,16 +1696,17 @@ def build_truth(api_ev, ev, matches, specs, teams_meta, data_root=None, log=prin
             if ep.get("total") is not None and raw_pm is not None:      # vs the TBA-only EPA (the blend already has this video)
                 mfuel = (ep.get("auto") or 0) + (ep.get("teleop") or 0)
                 if nf >= 2 and raw_pm >= 25 and raw_pm >= VH_MULT * mfuel + VH_ADD:
-                    row["flags"].append({"k": "video_higher", "text": f"video higher: {raw_pm:.0f} FUEL/match credited in "
-                                         f"{nf} reconciled matches vs EPA {mfuel:.0f}"})
+                    row["flags"].append({"k": "video_higher", "text": f"The video credited it {raw_pm:.0f} FUEL a match, EPA says {mfuel:.0f} "
+                                         f"({nf} matches where the video agrees with the official count)"})
                 elif nf >= COV.SHOW_N and not over and raw_pm <= 0.6 * mfuel - 10:
-                    row["flags"].append({"k": "video_lower", "text": f"video lower ({raw_pm:.0f} vs {mfuel:.0f}) in {nf} reconciled "
-                                         "matches: check the replays -- low video counts were attribution loss every time at 2026wasam"})
+                    row["flags"].append({"k": "video_lower", "text": f"The video credited it {raw_pm:.0f} FUEL a match, EPA says {mfuel:.0f} "
+                                         f"({nf} matches). Look at the replays: at 2026wasam every low count was shots the video couldn't credit"})
             if n and not nf:
+                k_ = floor["n"] if floor else n
+                where = f"all {k_} matches on video" if k_ > 1 else "its one match on video"
                 row["flags"].append({"k": "no_reconciled", "text": (
-                    f"the video missed or couldn't credit more than 20% of the official FUEL in all {floor['n']} verified matches: "
-                    "FUEL is a minimum") if floor else f"none of {n} verified matches agrees with the official FUEL count within 20%: "
-                    "no video FUEL numbers"})
+                    f"The video missed or couldn't credit more than 20% of the official FUEL in {where}: its FUEL is a minimum") if floor
+                    else f"The FUEL count is more than 20% off the official one in {where}: no FUEL numbers from video"})
         teams.append(row)
     out = {"schema": "cyber-scout/scout@1", "event": ev, "generated": int(time.time()),
            "verified_matches": [M.key for M in sorted(matches, key=lambda M: COV.match_order(M.key))],

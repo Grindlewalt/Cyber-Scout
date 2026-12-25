@@ -1152,7 +1152,7 @@ function Write-Rule {   # a horizontal rule (a heavy line where the console show
 Write-Host ''
 Write-Bold 'Handy commands'
 Write-Row 'Logs' "cd `"$Dir`"; docker compose logs -f worker"
-Write-Row 'Update' 'run this installer again (the one-click updater in Admin -> Updates needs a Linux server)'
+Write-Row 'Update' 'run this installer again (the one-click updater in Admin -> Status needs a Linux server)'
 Write-Row 'Backup' "stop it (docker compose stop), copy $Dir, start it (docker compose start)"
 Write-Row 'Phones' 'open the address in the browser and add it to the home screen'
 Write-Row 'Uninstall' "powershell -ExecutionPolicy Bypass -File `"$App\deploy\install.ps1`" -Uninstall -Dir `"$Dir`"  (-Purge deletes the data too)"

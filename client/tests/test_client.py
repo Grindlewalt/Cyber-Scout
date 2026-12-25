@@ -397,9 +397,9 @@ class TestOutbox(Base):
         self.login()
         self.fs.state.down = True
         self.app.engine.set_online(False, "test")
-        code, d = self.c.req("PUT", f"/app/v1/events/{EV}/picklists/main", {"base_version": 1, "teams": ["frc2"]})
+        code, d = self.c.req("PUT", f"/app/v1/events/{EV}/picklists/main", {"base_version": 1, "data": {"stars": ["frc2"]}})
         self.assertEqual(code, 202)
-        self.fs.state.picklist = {"version": 5, "teams": ["frc9"]}   # someone else changed it meanwhile
+        self.fs.state.picklist = {"version": 5, "data": {"stars": ["frc9"]}}   # someone else changed it meanwhile
         self.fs.state.down = False
         self.c.req("POST", "/client/v1/sync", {})
         self.wait(lambda: self.app.db.count("conflict") == 1, "conflict")
@@ -414,8 +414,8 @@ class TestOutbox(Base):
         self.assertEqual(code, 204)
         self.assertEqual([e for e in self.status()["errors"] if e["kind"] == "conflict"], [])
 
-    def pl_put(self, teams, base=1):
-        return self.c.req("PUT", f"/app/v1/events/{EV}/picklists/main", {"base_version": base, "teams": teams})
+    def pl_put(self, stars, base=1, **data):
+        return self.c.req("PUT", f"/app/v1/events/{EV}/picklists/main", {"base_version": base, "data": {"stars": stars, **data}})
 
     def test_offline_picklist_saves_are_merged(self):
         """Two picklist clicks offline (both based on version 1): one change to send, no conflict with ourselves."""
@@ -429,13 +429,13 @@ class TestOutbox(Base):
         self.assertEqual(d2["id"], d1["id"])                     # merged into the first, still-unsent save
         _, items = self.c.req("GET", "/client/v1/outbox")
         self.assertEqual(len(items), 1)
-        self.assertEqual(items[0]["body"]["teams"], ["frc1", "frc2", "frc3"])
+        self.assertEqual(items[0]["body"]["data"]["stars"], ["frc1", "frc2", "frc3"])
         self.assertEqual(items[0]["key"], d2["key"])
         self.assertEqual(self.status()["outbox"], 1)
         self.fs.state.down = False
         self.c.req("POST", "/client/v1/sync", {})
         self.wait(lambda: self.app.db.pending() == 0 and self.app.engine.online, "flush")
-        self.assertEqual(self.fs.state.picklist, {"version": 2, "teams": ["frc1", "frc2", "frc3"]})
+        self.assertEqual(self.fs.state.picklist, {"version": 2, "data": {"stars": ["frc1", "frc2", "frc3"]}})
         self.assertEqual(self.app.db.count("conflict"), 0)
         self.assertEqual([e for e in self.status()["errors"] if e["kind"] == "conflict"], [])
 
@@ -457,7 +457,36 @@ class TestOutbox(Base):
         self.c.req("POST", "/client/v1/sync", {})
         self.wait(lambda: self.app.db.pending() == 0 and self.app.engine.online, "flush")
         self.assertEqual(self.app.db.count("conflict"), 0, self.app.db.items())
-        self.assertEqual(self.fs.state.picklist, {"version": 3, "teams": ["frc1", "frc2", "frc3", "frc4"]})
+        self.assertEqual(self.fs.state.picklist, {"version": 3, "data": {"stars": ["frc1", "frc2", "frc3", "frc4"]}})
+
+    def tried_then(self, first, theirs, second):
+        """`first` was tried when the connection dropped, a teammate saved `theirs` meanwhile, `second` waits behind `first`;
+        then the connection is back"""
+        self.login()
+        self.settle()
+        self.fs.state.down = True
+        _, d1 = self.pl_put(**first)
+        self.wait(lambda: not self.app.engine.online, "offline after the failed send")
+        self.assertEqual(self.app.db.get(d1["id"])["attempts"], 1)
+        self.fs.state.pl_hist[1] = self.fs.state.picklist["data"]
+        self.fs.state.picklist = {"version": 2, "data": theirs}
+        self.pl_put(**second)
+        self.assertEqual(len(self.app.db.items()), 2)
+        self.fs.state.down = False
+        self.c.req("POST", "/client/v1/sync", {})
+        self.wait(lambda: self.app.db.pending() == 0 and self.app.engine.online, "flush")
+
+    def test_a_teammates_list_survives_two_late_saves(self):
+        """The server put the first save (only a taken mark) together with a teammate's new list. The second one, made
+        without knowing that list, must not go out as if it were built on it: that would put the old stars back."""
+        self.tried_then(dict(stars=["frc1"], taken=["frc7"]), {"stars": ["frc1", "frc9"]}, dict(stars=["frc1"], taken=["frc7", "frc8"]))
+        self.assertEqual(self.fs.state.picklist["data"]["stars"], ["frc1", "frc9"])
+        self.assertEqual(self.app.db.count("conflict"), 0, self.app.db.items())
+
+    def test_two_different_lists_are_a_question_not_an_overwrite(self):
+        self.tried_then(dict(stars=["frc1"], taken=["frc7"]), {"stars": ["frc1", "frc9"]}, dict(stars=["frc1", "frc5"], taken=["frc7"]))
+        self.assertEqual(self.fs.state.picklist["data"]["stars"], ["frc1", "frc9"])
+        self.assertEqual(self.app.db.count("conflict"), 1, self.app.db.items())
 
     def test_later_save_on_a_newer_base_is_not_rebased(self):
         """A queued save made after the page saw a newer version (another base) is left alone: a real conflict stays
@@ -473,7 +502,7 @@ class TestOutbox(Base):
         self.c.req("POST", "/client/v1/sync", {})
         self.wait(lambda: self.app.db.pending() == 0, "flush")
         self.assertEqual(self.app.db.count("conflict"), 1)
-        self.assertEqual(self.fs.state.picklist["teams"], ["frc2"])
+        self.assertEqual(self.fs.state.picklist["data"]["stars"], ["frc2"])
 
     def test_queued_changes_stay_with_their_server(self):
         """Pointing the client at another server never sends the old server's queued changes there (CLIENT-24)."""
@@ -506,7 +535,7 @@ class TestOutbox(Base):
 
     def test_online_conflict_answered_directly(self):
         self.login()
-        code, d = self.c.req("PUT", f"/app/v1/events/{EV}/picklists/main", {"base_version": 0, "teams": []})
+        code, d = self.c.req("PUT", f"/app/v1/events/{EV}/picklists/main", {"base_version": 0, "data": {"stars": ["frc2"]}})
         self.assertEqual(code, 409)
         self.assertEqual(d["detail"]["current"]["version"], 1)
         self.assertEqual(self.app.db.items(), [])

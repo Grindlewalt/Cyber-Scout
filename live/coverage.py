@@ -160,6 +160,53 @@ def id_low(match):
     return round(float(min(c)), 2) if c else None
 
 
+# ------------------------------------------------------------------------------------------------- shots credited
+def credited(match, k):
+    """What the robot on track k did with its shots, counting only the ones credited to it (we knew who it was at launch:
+    `team` set, not `unattributed`) -> {"made", "missed", "attempts", "passes", "accuracy", "points", "by_period": {period:
+    {"a", "m"}}}.  None when the match's shots were not tracked.  analytics.scoring counts every shot of the track, also those
+    of a moment when it could have been another robot, so its numbers can be far higher; reconcile() and scout.json use
+    the same credited shots as this."""
+    if match.get("shots") is None:
+        return None
+    t = match["tracks"][k]
+    idx, hub = t.get("idx", k), f"{t.get('alliance')}_hub"
+    made = missed = passes = points = 0
+    by = {}
+    for s in match["shots"]:
+        sh = s.get("shooter") or {}
+        if sh.get("kind", "robot") != "robot" or sh.get("track_idx") != idx or not s.get("team") or s.get("unattributed"):
+            continue
+        o = s.get("outcome")
+        if o == "pass" or (o == "missed" and s.get("target") not in (None, hub)):      # (a "miss" at the other hub clears FUEL)
+            passes += 1
+        elif o in ("made", "missed"):
+            made += o == "made"
+            missed += o == "missed"
+            points += o == "made" and s.get("hub_active") is not False
+            if s.get("period"):
+                d = by.setdefault(s["period"], {"a": 0, "m": 0})
+                d["a"] += 1
+                d["m"] += o == "made"
+    n = made + missed
+    return {"made": made, "missed": missed, "attempts": n, "passes": passes, "accuracy": round(made / n, 3) if n >= 3 else None,
+            "points": points, "by_period": by or None}
+
+
+def apply_credited(match):
+    """Put credited() into every track's analytics.scoring of a site match, next to the counts of all its shots.
+    -> True when something changed."""
+    changed = False
+    for k in range(len(match.get("tracks") or [])):
+        an = match.get("analytics") or []
+        sc = ((an[k] if k < len(an) else None) or {}).get("scoring")
+        c = credited(match, k) if sc else None
+        if c is not None and sc.get("credited") != c:
+            sc["credited"] = c
+            changed = True
+    return changed
+
+
 # ------------------------------------------------------------------------------------------------- stops
 def _clock(t, match):
     """replay seconds from the start of auto -> match clock (the pause before teleop does not count)."""

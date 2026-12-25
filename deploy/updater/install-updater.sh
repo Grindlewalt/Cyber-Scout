@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install / remove the Cyber-Scout host updater behind Admin -> Updates (see README.md next to this file).
+# Install / remove the Cyber-Scout host updater behind Admin -> Status (see README.md next to this file).
 #
 #   sudo ./app/deploy/updater/install-updater.sh              systemd system units, run as the stack folder's owner
 #   ./app/deploy/updater/install-updater.sh --user            systemd --user units instead (no sudo; needs linger)
@@ -70,7 +70,7 @@ if [ "$UNINSTALL" = 1 ]; then
   SC stop "$NAME.service" 2>/dev/null || true
   rm -f "$UNIT_DIR/$NAME.service" "$UNIT_DIR/$NAME.path" "$UNIT_DIR/$NAME.timer"
   SC daemon-reload
-  info "Done. Admin -> Updates now shows 'updater not installed' (after ~3 minutes)."
+  info "Done. Admin -> Status now shows 'updater not installed' (after ~3 minutes)."
   info "Its state, log, database backups and deploy key are kept in $STACK/updater/ (rm -rf it to remove them)."
   exit 0
 fi
@@ -157,7 +157,7 @@ fi
 REMOTE_NOW="$(grep -E '^REMOTE=' "$U/updater.conf" | tail -1 | cut -d= -f2-)"
 KEY_NOW="$(grep -E '^SSH_KEY=' "$U/updater.conf" | tail -1 | cut -d= -f2-)"
 echo
-bold "Done. Admin -> Updates shows the version within a minute."
+bold "Done. Admin -> Status shows the version within a minute."
 case "$REMOTE_NOW" in
   git@*|ssh://*) [ -n "$KEY_NOW" ] || warn "REMOTE is ssh but SSH_KEY is empty in $U/updater.conf: see README.md, 'Private repo'";;
 esac

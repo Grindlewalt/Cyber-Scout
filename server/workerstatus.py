@@ -26,7 +26,7 @@ WHY = {
     "paused": "Processing is paused on the server: no new schedules, results, rankings or tracked matches until an "
               "admin turns it back on (Admin → Settings → Processing).",
     "no_key": "The server has no TBA key yet, so nothing is processed: an admin sets it in Admin → Settings.",
-    "no_events": "No competition is followed, so the worker is idle.",
+    "no_events": "No competition is followed yet, so there is nothing to track.",
 }
 
 

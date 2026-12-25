@@ -1,6 +1,6 @@
 """Per-match processing claims and the processing order: one processor per match, shared by live/worker.py (the
 server's own worker), tools/helper.py (ssh helper) and the api (server/routers/processing.py: Cyber-Scout Client
-"Help process matches").  Stdlib only: the api image has no numpy.
+"Help with this computer").  Stdlib only: the api image has no numpy.
 
   events/<ev>/claims/<key>.json   {"by": <processor id>, "at": <unix s>, "since": <unix s>}, created with O_EXCL,
                                   changed under claims/.lock.  "at" is refreshed by a processor working on a long job

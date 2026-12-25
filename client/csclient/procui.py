@@ -1,4 +1,4 @@
-"""The Client's own "Help process matches" page: http://127.0.0.1:7600/client/processing (served by web.py).
+"""The Client's own "Help with this computer" page: http://127.0.0.1:7600/client/processing (served by web.py).
 
 One button, "Start helping" (POST /client/v1/processing/start), with what it will do and what it costs next to it; then
 one line that says what the computer is doing, and "Stop helping".  Whatever needs a person shows under that line with
@@ -12,7 +12,7 @@ PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Help process matches</title>
+<title>Help with this computer</title>
 <script src="/theme.js"></script>
 <link rel="stylesheet" href="/fonts.css"><link rel="stylesheet" href="/themes.css">
 <style>
@@ -53,7 +53,7 @@ button:disabled{opacity:.55;cursor:default}
 .nums b{color:var(--ink);font-variant-numeric:tabular-nums}
 .keep{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);color:var(--ink-2);font-size:15px}
 .note{border:1px solid var(--line);border-left:4px solid var(--caution);background:var(--surface);border-radius:var(--r-s);
-padding:12px 14px;margin-top:14px}.note.bad{border-left-color:var(--bad)}.note.info{border-left-color:var(--line-strong)}
+padding:12px 14px;margin-top:14px}.note.info{border-left-color:var(--line-strong)}
 .note .btns{margin-top:10px}
 details.card{margin-top:14px;padding:0}summary{cursor:pointer;font-weight:650;padding:0 18px;min-height:52px;display:flex;
 align-items:center;list-style:none}summary::-webkit-details-marker{display:none}
@@ -80,7 +80,7 @@ border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);f
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body><main>
 <a class="back" href="/" id="back">&lsaquo;&nbsp;Cyber-Scout</a>
-<h1>Help process matches</h1>
+<h1>Help with this computer</h1>
 
 <div class="card">
  <span class="chip" id="chip"><i aria-hidden="true"></i><span id="chipt">Checking this computer</span></span>

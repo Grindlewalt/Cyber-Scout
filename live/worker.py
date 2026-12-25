@@ -23,7 +23,7 @@ in $MEDIA/live/<ev>/*/matches/ give fast results (site rows "live": teams, score
 when the stream's layout has a field box and its camera is calibrated (camera_<source>.json) -- the match is
 tracked from the stream clip at once (process_match live=...), reconciled with TBA when it posts.
 
-Video mode "livestream" (sources.json video_mode; Video page "Livestream only"): offseason events without
+Video mode "livestream" (sources.json video_mode; Video setup page "Livestream only"): offseason events without
 per-match uploads.  TBA gives the match list (+ lineups, results); no upload is ever looked up (no video plan,
 channel scan, TBA match videos or YouTube search).  Each match is tracked from its livestream clip; a match the
 stream analyser missed is cut from the recording by TBA's actual_time (liveingest.tba_cut).  Matches without a
@@ -79,12 +79,12 @@ def gpu_oom(errors):
 
 
 def log(*a):
-    print(time.strftime("%H:%M:%S"), *a, flush=True)       # (live/runlog.py tees stdout: Admin → Worker shows it too)
+    print(time.strftime("%H:%M:%S"), *a, flush=True)       # (live/runlog.py tees stdout: the Machines log shows it too)
 
 
 def _run_logged(cmd, timeout):
     """subprocess.run(cmd, cwd=REPO, timeout=timeout, check=False), its output line by line through stdout (so docker logs
-    and the Admin → Worker log both have it).  A timeout kills it, as subprocess.run does."""
+    and the Machines log both have it).  A timeout kills it, as subprocess.run does."""
     import subprocess
     p = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
     t = threading.Timer(timeout, p.kill); t.start()
@@ -114,7 +114,7 @@ def ev_dir(ev): return os.path.join(DATA, "events", ev)
 
 
 # ------------------------------------------------------------------ order + claims (several processors per event)
-# live/claims.py: the same rules for this worker, tools/helper.py and the api (Client "Help process matches")
+# live/claims.py: the same rules for this worker, tools/helper.py and the api (Client "Help with this computer")
 import claims as CL
 PROCESS_ONLY = os.environ.get("PROCESS_ONLY") == "1"      # (or --process-only, see main)
 WORKER_ID = os.environ.get("WORKER_ID") or (
@@ -401,7 +401,7 @@ def process_match(ev, m, cfg, status, meta_cache, live=None):
                 if fp[rp] >= 2:                        # this clip twice: next the TBA-time cut / another record
                     st["live_skip"] = sorted(set(st.get("live_skip") or []) | {rp})
                 if n_f >= LIVE_ONLY_FAILS:
-                    st.update(state="failed", note=f"livestream clip could not be tracked ({n_f} tries); see the worker log")
+                    st.update(state="failed", note=f"livestream clip could not be tracked ({n_f} tries): its log says why (Machines, This server)")
                     log(f"{m['key']}: livestream clip failed {n_f} times -> failed ({err[-200:]})")
                 else:
                     st.update(state="waiting_live", note=f"livestream clip failed (try {n_f} of {LIVE_ONLY_FAILS}); retrying")
@@ -552,7 +552,7 @@ _PROXY_SEEN = {}                                       # (ev, key) -> kept video
 
 def backfill_proxies(ev):
     """Preview proxies (live/proxies.py) for kept videos of tracked matches that have none: processors (process-only,
-    tools/helper.py, the Client's "Help process matches") keep the clip without making one.  Main worker only; one
+    tools/helper.py, the Client's "Help with this computer") keep the clip without making one.  Main worker only; one
     check per video version, encodes on proxies' background thread.  -> number queued."""
     if PROCESS_ONLY or not (KEEP_VIDEO and os.path.isdir(MEDIA)):
         return 0
@@ -624,7 +624,7 @@ def _any_camera(ev):
 
 # ------------------------------------------------------------------ site JSON
 GRID = 0.5   # heatmap cell, metres
-SETUP_NOTE = "waiting for video setup (camera calibration on the Video page)"
+SETUP_NOTE = "waiting for video setup (the camera isn't set yet)"
 
 
 NOT_TRACKABLE = "stream not trackable: "            # liveingest wait_reason: the stream's own setup is missing
@@ -645,7 +645,7 @@ def row_wait(state, st, m, played, setup, live_ready, only_live, have_model, upl
     if sst == "waiting_live" and live_ready and note and not note.startswith(STILL_TRUE):
         note = None                                    # written before the clip was there
     if sst == "failed":
-        return "failed", note or f"tracking failed after {st.get('attempts') or MAX_ATTEMPTS} tries; see the worker log"
+        return "failed", note or f"tracking failed after {st.get('attempts') or MAX_ATTEMPTS} tries: its log says why (Machines, This server)"
     if not played: return "not_played", None
     if only_live and not live_ready:                   # the reason the livestream-only loop wrote (note_wait)
         if note and note.startswith(NOT_TRACKABLE):
@@ -865,7 +865,7 @@ def build_site(ev, tba):
                 breakdown={a: {kk: vv for kk, vv in (sb.get(a) or {}).items() if not isinstance(vv, dict)}
                            for a in ("red", "blue")},
                 tracks=tracks, identity=r.get("identity"))
-            COV.apply_stops(site_m)          # before the first write: sitev2.verified_team_files needn't write it again
+            COV.apply_stops(site_m); COV.apply_credited(site_m)     # before the first write: sitev2.verified_team_files needn't write it again
             jsave(os.path.join(out_dir, "m", f"{k}.json"), site_m)
         match_rows.append(row)
 
@@ -1211,7 +1211,7 @@ def upload_layout(ev, v):
 
 
 def event_cfg(ev):
-    """The event's video config: event.json + the admin-configured video sources (Video page) -> which uploads to
+    """The event's video config: event.json + the admin-configured video sources (Video setup page) -> which uploads to
     use, video_mode."""
     cfg = jload(ev_file(ev, "event.json"), {}) or {}
     try:
@@ -1600,7 +1600,7 @@ def load_config():
     PAUSED[:] = [bool(o["paused"]), "app"] if o.get("paused") is not None else \
         [os.environ.get("PAUSE_PROCESSING") == "1", "env"]
     key = c.get("tba_key") or _ENV0["TBA_KEY"] or ""
-    runlog.add_secret(key)                   # never in Admin → Worker's log
+    runlog.add_secret(key)                   # never in the Machines log
     events = c.get("events")
     if events is None:
         events = [e.strip() for e in os.environ.get("EVENTS", "").split(",") if e.strip()]
@@ -1707,12 +1707,12 @@ def main():
         return liveingest.Service(DATA, log=lambda *a: log("recorder:", *a)).run()
     if PROCESS_ONLY or "--process-only" in sys.argv[1:]:   # compose processor-gpu*, deploy/macos CS_PROCESSORS
         return process_only()
-    runlog.start(DATA, "worker")                       # DATA/logs/worker.json: Admin → Worker
-    try:                                               # Video page jobs: frame grabs, layout suggestions, calibration fits
+    runlog.start(DATA, "worker")                       # DATA/logs/worker.json: the Machines log
+    try:                                               # Video setup page jobs: frame grabs, layout suggestions, calibration fits
         import threading, sources
         _run_job = sources.run_job
 
-        def run_job(data, j, log=print):               # (run_pending looks run_job up here) -> "also doing" in Admin → Worker
+        def run_job(data, j, log=print):               # (run_pending looks run_job up here) -> "also doing" in the Machines log
             kind = j.get("kind")
             runlog.doing(f"auto set-up of {(j.get('params') or {}).get('source') or 'a source'} ({j.get('ev')})" if kind == "auto_setup"
                          else f"Video-page job {kind} ({j.get('ev')})", key="job")

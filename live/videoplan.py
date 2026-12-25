@@ -20,7 +20,7 @@ per match, a disabled source = an excluded family) are the exception.
 
 Files
   DATA/cache/vclass.json                  {yt id: classification}  (global: a video is classified once)
-  DATA/events/<ev>/video_plan.json        the plan (built by the worker every poll, by the Video page's
+  DATA/events/<ev>/video_plan.json        the plan (built by the worker every poll, by the Video setup page's
                                           "Check videos" job, or `python live/videoplan.py build DATA EV`)
     {"version": 1, "event", "built_at", "videos": {id: {title, channel, duration, height, type, conf, why,
        dup_of, title_key, matches: [...], families: [...]}},
@@ -520,7 +520,7 @@ def load_cache(data):
 def save_cache(data, cache):
     with _CLOCK:
         cur = _jload(cache_path(data), {}) or {}
-        cur.update(cache)                          # several writers (worker poll + Video page job): merge
+        cur.update(cache)                          # several writers (worker poll + Video setup page job): merge
         _jsave(cache_path(data), cur)
         cache.update(cur)
 

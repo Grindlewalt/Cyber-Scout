@@ -1,4 +1,4 @@
-"""The guided setup flow: find an event on TBA (GET /events/search) and follow it; on the Video page add links in
+"""The guided setup flow: find an event on TBA (GET /events/search) and follow it; on the Video setup page add links in
 plain words (main / station cams, live or recording), replace a link in place, remove a TBA source for good
 (dismissed: discovery keeps it off, restore with PATCH), and the suggested match video mode."""
 import json

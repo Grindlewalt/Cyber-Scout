@@ -101,7 +101,8 @@ def extract(m):
                 cx, cy = canon(p[0] / 100.0, p[1] / 100.0, al)
                 pts.append((i / hz - t0, cx, cy))
         an = (m.get("analytics") or [None] * (k + 1))[k] if k < len(m.get("analytics") or []) else None
-        bp = ((an or {}).get("scoring") or {}).get("by_period") or {}
+        sc = (an or {}).get("scoring") or {}
+        bp = (sc.get("credited") or sc).get("by_period") or {}       # only shots credited to it (coverage.apply_credited)
         rec = dict(key=m["key"], team=team, alliance=al, station=teams.index(team) + 1, track=k,
                    partners=[t for t in teams if t != team], pts=len(pts), shots_ok=seen,
                    role=(an or {}).get("role"),

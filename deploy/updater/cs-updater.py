@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cyber-Scout host-side updater: the only thing that touches git and docker for Admin -> Updates.
+"""Cyber-Scout host-side updater: the only thing that touches git and docker for Admin -> Status.
 
 Runs on the HOST as the stack's owner (a normal user in the `docker` group), started by systemd
 (<name>.path when the web app drops a request, <name>.timer every minute for the heartbeat). Never runs in a
@@ -8,7 +8,7 @@ data/config/update-request.json with this fixed schema (anything else is ignored
 
     {"v": 1, "action": "check" | "apply" | "rollback" | "env", "nonce": "<32 hex>", "at": <unix s>,
      "by": {"id": <int>, "name": "<display name>"}, "ytdlp": <bool, apply only>,
-     "env": {"<KEY>": "<value>" | null, ...}  <- action "env" only (Admin -> Server)}
+     "env": {"<KEY>": "<value>" | null, ...}  <- action "env" only (Admin -> Settings)}
 
 There are no commands, URLs, refs, paths or arguments in a request. "env" may only name keys from ENV_KEYS below
 (infrastructure knobs, never secrets, ports, paths or ids), each value checked against its kind; the updater writes
@@ -18,7 +18,7 @@ set in updater/updater.conf on the host (outside data/, invisible to the contain
 
     cs-updater.py --stack DIR run                  systemd: heartbeat, handle a pending request, daily check
     cs-updater.py --stack DIR check | apply [--ytdlp] | rollback | status      the same, from a shell
-    cs-updater.py --stack DIR env KEY=VALUE ... | KEY=                          Admin -> Server, from a shell
+    cs-updater.py --stack DIR env KEY=VALUE ... | KEY=                          Admin -> Settings, from a shell
     cs-updater.py --stack DIR services                 each container's state and Docker's error (read-only)
 
 Python 3.8+ standard library only. See deploy/updater/README.md.
@@ -71,7 +71,7 @@ NUMERIC = ("MIN_FREE_GB", "HEAVY_BUILD_GB", "LIGHT_BUILD_GB", "HEALTH_TIMEOUT", 
 WORKER_PATHS = ("Dockerfile", "live/", "src/", "events/", ".dockerignore")
 API_PATHS = ("server/", "live/sources.py", "live/layout.py", ".dockerignore")
 WEB_PATHS = ("web/", ".dockerignore")
-# Admin -> Server: the only .env keys the web app may read or change. kind: bool "0"/"1" | int (min..max) | choice |
+# Admin -> Settings: the only .env keys the web app may read or change. kind: bool "0"/"1" | int (min..max) | choice |
 # a text format from ENV_FORMATS (server/routers/update.py has the same regexes; a test keeps them equal). api: the
 # key also reaches the api container. Every .env key reaches the env_file services (worker, recorder, processors), so
 # `docker compose up -d` recreates those on any change (and the api for api keys). Pausing is not here: it's a live
@@ -105,7 +105,8 @@ ENV_KEYS = {
 }
 TRACK_SERVICES = {"PROCESSORS_GPU0": "processor-gpu0", "PROCESSORS_GPU1": "processor-gpu1"}      # key -> what it scales
 ENV_LINE_RE = re.compile(r"\A\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)\Z")
-ENV_MARK = "# Set in Admin -> Server (cs-updater)"
+ENV_MARK = "# Set in Admin -> Settings (cs-updater)"
+ENV_MARK_OLD = "# Set in Admin -> Server (cs-updater)"      # what it wrote when that page had its own tab
 ENV_BACKUPS_KEEP = 10
 COMPOSE_NAME_RE = re.compile(r"\Adocker-compose(?:\.[a-z0-9-]+)?\.yml\Z")
 IMAGE_RE = re.compile(r"\A[a-z0-9][a-z0-9._/-]{0,200}(?::[A-Za-z0-9._-]{1,128})?(?:@sha256:[0-9a-f]{64})?\Z")
@@ -916,7 +917,7 @@ class Updater:
 
     def services(self):
         """Every container of this stack as Docker sees it: [{service, name, state, exit_code, error, oom, restarts,
-        started_at, finished_at[, log]}], for Admin -> Server and the "the worker isn't running" notice. A container
+        started_at, finished_at[, log]}], for Admin -> Settings and the notice that the tracker isn't running. A container
         that can't start (a GPU passthrough error, say) never writes anything itself: only Docker knows why.
         Read-only (docker compose ps + docker inspect); `log` = its last lines when it stopped with an error."""
         try:
@@ -995,7 +996,7 @@ class Updater:
         self.git("commit", "--quiet", "--no-verify", "-m", msg, env=_bot_env())
 
     # ------------------------------------------------------------------ keep the installed copy of this script current
-    # ------------------------------------------------------------------ .env (Admin -> Server)
+    # ------------------------------------------------------------------ .env (Admin -> Settings)
     def _env_path(self):
         return os.path.join(self.stack, ".env")
 
@@ -1168,7 +1169,7 @@ class Updater:
         if not self.lock():
             return 0                                   # another run is busy and keeps the heartbeat itself
         if self.state.get("state") in ("checking", "applying") and self.state.get("action") == "env":
-            self._env_finish(False, "The settings change was interrupted (server restart?). Check Admin -> Server: "
+            self._env_finish(False, "The settings change was interrupted (server restart?). Check Admin -> Settings, This server's own settings: "
                                     ".env may already have the new values.")
         elif self.state.get("state") in ("checking", "applying"):
             # a previous run died mid-way (reboot, kill): say so instead of showing "applying" forever
@@ -1236,7 +1237,7 @@ def validate_request(raw, t_now, seen_nonces=()):
 
 
 def env_check(key, v):
-    """One Admin -> Server value -> its normalized form (None = remove from .env: the default). Raises ValueError."""
+    """One Admin -> Settings value -> its normalized form (None = remove from .env: the default). Raises ValueError."""
     spec = ENV_KEYS.get(key) if isinstance(key, str) else None
     if spec is None:
         raise ValueError(f"{clean(key, 40)!r} can't be changed from the web app")
@@ -1281,7 +1282,7 @@ def env_edit(text, changes):
     """.env text with `changes` applied: a key's last assignment is replaced (earlier duplicates dropped), a None value
     removes the key (back to the compose default), a new key is appended under ENV_MARK (dropped again once nothing is
     left under it). Comments and every other line stay as they are."""
-    lines = text.splitlines()
+    lines = [ENV_MARK if line == ENV_MARK_OLD else line for line in text.splitlines()]
     where = {}
     for i, line in enumerate(lines):
         m = ENV_LINE_RE.match(line)

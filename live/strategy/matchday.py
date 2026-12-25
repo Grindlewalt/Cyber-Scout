@@ -698,24 +698,24 @@ def queue_card(nm, P, raw, X, cov, epa_wp, auto_bias, V, team):
         if d and d["n"]:
             opp.append({"team": t, "n_video": d["n"], "n_defended": len(d["def"]), "matches": d["def"],
                         "avg_defense_s": _r(np.mean(d["secs"]), 0), "tier": c.get("tier"),
-                        "label": f"defended in {len(d['def'])} of {d['n']} verified matches"
+                        "label": f"defended in {len(d['def'])} of {d['n']} match{'es' if d['n'] != 1 else ''} on video"
                                  + (f" ({', '.join(d['def'])})" if d["def"] else "")})
         else:
             opp.append({"team": t, "n_video": 0, "n_defended": None, "matches": [], "avg_defense_s": None,
-                        "tier": "none", "label": "no verified video"})
+                        "tier": "none", "label": "no match on video"})
     likely = [o for o in opp if o["n_defended"] and o["n_defended"] >= 0.5 * o["n_video"]]
     likely.sort(key=lambda o: (-(o["n_defended"] / o["n_video"]), -(o["avg_defense_s"] or 0)))
     some = [o for o in opp if o["n_defended"] and o not in likely]
     if likely:
-        txt = ("Expect defense from " + ", ".join(f"{_num(o['team'])} ({o['n_defended']}/{o['n_video']} verified matches)"
+        txt = ("Expect defense from " + ", ".join(f"{_num(o['team'])} ({o['n_defended']} of {o['n_video']} matches on video)"
                                                   for o in likely) + ".")
     elif some:
-        txt = ("Occasional defense: " + ", ".join(f"{_num(o['team'])} ({o['n_defended']}/{o['n_video']})" for o in some) + ".")
+        txt = ("Occasional defense: " + ", ".join(f"{_num(o['team'])} ({o['n_defended']} of {o['n_video']} matches on video)" for o in some) + ".")
     elif all(o["n_video"] == 0 for o in opp):
-        txt = "Unknown who defends — none of them has verified video yet."
+        txt = "Unknown who defends: none of them has a match on video yet."
     else:
-        txt = "None of them has defended in verified video (" + ", ".join(
-            f"{_num(o['team'])} n={o['n_video']}" for o in opp) + ")."
+        txt = "None of them has been seen defending (matches on video: " + ", ".join(
+            f"{_num(o['team'])} {o['n_video'] or 'none'}" for o in opp) + ")."
     defenders = {"teams": opp, "likely": [o["team"] for o in likely], "effect": eff, "text": txt}
     if likely and raw is not None:
         # the simulator has no defense: show what a dedicated defender on our top scorer would do to the win %

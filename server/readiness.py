@@ -46,6 +46,35 @@ def _json(p):
         return None
 
 
+# what tools and Python say (yt-dlp, ffmpeg, a traceback's last line) -> one plain sentence.  First match wins: "could not
+# resolve ...: The channel is not currently live" is "not live", not "unreachable".  The Video setup page has the same list
+# (web/sources.js PLAIN) for the raw texts it shows itself.
+PLAIN = [
+    (r"not (currently )?live|is offline|is_upcoming|will begin in|premieres in|live event will begin|this live event has ended|stream (is )?over",
+     "The stream isn't live right now."),
+    (r"no space left|disk (is )?full|errno 28", "The server's disk is full."),
+    (r"\b(404|410)\b|not found|HTTP Error 4\d\d|Server returned 4\d\d|does not exist",
+     "Its address answers “not found”. Check the link."),
+    (r"not a bot", "YouTube is refusing the server's downloads for now (its bot check)."),
+    (r"private video|sign in to confirm|members-only|age-restricted|requires (a )?log ?in|HTTP Error 403|Server returned 403",
+     "The video can't be read without a sign-in (private, members-only or age-restricted)."),
+    (r"unsupported url|no video formats|unable to extract|is not a valid url|invalid data found|could not find codec",
+     "Cyber-Scout can't read this link as a video."),
+    (r"cannot resolve|name or service not known|name resolution|getaddrinfo|timed? ?out|connection (refused|reset)|unreachable|network is",
+     "The server couldn't reach the video. Check the link and the server's internet connection."),
+    (r"frame grabs? failed|could not read enough frames|could not grab|no frames?\b", "No picture could be read from the video."),
+]
+TECH = re.compile(r"ERROR:|\[[\w#:@ .-]+\]|Traceback|Errno|0x[0-9a-f]{6,}|\bffmpeg\b|yt-dlp|HTTP Error|\w(Error|Exception)\b|NoneType|'\w+' object|[/\\]\w+[/\\]", re.I)
+
+
+def plain_error(t, other=""):
+    """A raw error as a sentence for the pages: the known ones in plain words, `other` for more tool output, and a text that
+    is already plain as it is."""
+    t = str(t or "").strip()
+    hit = next((s for r, s in PLAIN if re.search(r, t, re.I)), None)
+    return hit or (other if not t or TECH.search(t) else _sentence(t))
+
+
 def _evd(ev): return os.path.join(cfg.DATA, "events", ev)
 def live_root(): return os.environ.get("LIVE_DIR") or os.path.join(cfg.MEDIA, "live")
 
@@ -91,7 +120,7 @@ LIVE_STALE_S = 60      # the recorder service rewrites the status every ~10 s
 LIVE_BUSY_MAX_S = 300  # ... or says it's busy (a stream-link check, expect_next_s) for up to this long
 LIVE_FIRST_S = 90      # no heartbeat this long after the api started (a fresh stack still starting) = not running
 API_STARTED = time.time()
-NOT_RUNNING = "The recorder service isn't running: start the recorder container (docker compose up -d recorder)."
+NOT_RUNNING = "The recorder isn't running. On the server, in a terminal, this starts it: cyber-scout restart recorder"
 
 
 def _live_limit(st):
@@ -135,7 +164,7 @@ def recorder_status(ev):
     if not isinstance(st, dict) or not st:
         if not configured:
             return dict(event=ev, state="no_source", configured_url=None, stale=True,
-                        message="no enabled livestream source (add one on the Video page)")
+                        message="No livestream is added yet: add one in Video setup.")
         out = dict(event=ev, configured_url=configured, stale=False, recorder_seen=seen)
         evs = hb.get("events") if hb_ok else None
         try:
@@ -151,13 +180,13 @@ def recorder_status(ev):
                                                    "isn't followed.")
         if hb_ok and hb.get("error"):
             return dict(out, state="error", updated=seen, age_s=round(now - seen, 1),
-                        message=f"The recorder service is running but failing ({str(hb['error'])[:160]}): see "
-                                "docker compose logs recorder.")
+                        message=" ".join(filter(None, ["The recorder is running, but something in it keeps failing.",
+                                                       plain_error(hb["error"]), "Its log says more: cyber-scout logs recorder"])))
         if hb_ok:
             return dict(out, state="starting", updated=seen, age_s=round(now - seen, 1),
                         message="The recorder picks up this stream within a few seconds.")
         if hb is None and now - API_STARTED < LIVE_FIRST_S:
-            return dict(out, state="starting", message="The recorder service is starting.")
+            return dict(out, state="starting", message="The recorder is starting.")
         return dict(out, state="not_running", stale=True, message=NOT_RUNNING)
     age = now - float(st.get("updated") or 0)
     st.update(event=ev, configured_url=configured, age_s=round(age, 1), stale=age > _live_limit(st), recorder_seen=seen)
@@ -165,11 +194,11 @@ def recorder_status(ev):
         # the service stopped cleanly (its last word for this stream): it isn't recording anything now
         st.update(state="not_running", service_state="stopped", stale=True, message=NOT_RUNNING)
     elif st["stale"] and st.get("state") in ("recording", "waiting", "starting"):
-        err = f" (its last error: {str(hb['error'])[:120]})" if hb_ok and hb.get("error") else ""
-        st["message"] = (f"the recorder service is running but hasn't reported this stream for {_ago(age)}{err}: see "
-                         "docker compose logs recorder" if hb_ok else
-                         f"recorder service not reporting for {_ago(age)}: start the recorder container "
-                         "(docker compose up -d recorder)")
+        err = plain_error(hb.get("error")) if hb_ok else ""
+        st["message"] = (f"The recorder is running but hasn't reported this stream for {_ago(age)}. {err + ' ' if err else ''}Its log says "
+                         "more: cyber-scout logs recorder" if hb_ok else
+                         f"The recorder hasn't reported for {_ago(age)}. On the server, in a terminal, this starts it: cyber-scout "
+                         "restart recorder")
     return st
 
 
@@ -226,7 +255,7 @@ def _worker_check(C, ws):
     st = {"running": "ok", "starting": "waiting"}.get(w["state"], "bad")
     paused = w["state"] == "paused"
     C.add("worker", "Tracking on the server", st, f"{w['line']} {more}".strip(),
-          "#/admin/settings" if paused else "#/admin/worker" if st == "bad" else None,
+          "#/admin/settings" if paused else "#/machines/log/worker" if st == "bad" else None,
           "Resume tracking" if paused else "See why" if st == "bad" else None,
           "turn tracking back on" if paused else "start the server's tracker", wait=w["line"])
 
@@ -316,12 +345,14 @@ def _stream_camera(ev, s, on_now, rec, after, href):
                     "The camera was found. Check that the field lines match the picture, then accept it.",
                     todo="check the camera picture and accept it")
     if a.get("status") == "no_camera" and (a.get("media_kind") != "sample" or after):
-        return dict(by_hand, detail=f"No camera that shows the whole field was found: {str(a.get('message') or '').rstrip('.') or 'the view keeps changing'}.")
+        why = plain_error(a.get("message")).rstrip(".") or "the view keeps changing"
+        return dict(by_hand, detail=f"No camera that shows the whole field was found: {why[:1].lower() + why[1:]}.")
     if a.get("status") == "error" or a.get("last_error"):
         e = a.get("last_error") or a
         left = max(0, SRC.AUTO_RETRY_S - (time.time() - (e.get("at") or 0)))
-        return dict(by_hand, detail=f"The automatic set-up didn't work ({str(e.get('message') or 'unknown error')[:160].rstrip('.')}). "
-                    + (f"It tries again by itself in about {max(1, round(left / 60))} min." if not after else ""))
+        return dict(by_hand, detail=" ".join(filter(None, [
+            "The automatic set-up didn't work.", plain_error(e.get("message"), "Something went wrong reading the video."),
+            "" if after else f"It tries again by itself in about {max(1, round(left / 60))} min."])))
     if after:
         return dict(by_hand, detail="The camera of this stream was never set up, so its matches aren't tracked.")
     if a.get("status") == "no_camera":
@@ -376,14 +407,14 @@ def _today_streams(ev, doc, today, info):
 
 
 def stream_now(ev, doc, row=None):
-    """The livestream source the recorder is on or tries first today, or None (Video page `stream_source`)."""
+    """The livestream source the recorder is on or tries first today, or None (Video setup page `stream_source`)."""
     info = event_info(ev, row)
     ls = _today_streams(ev, doc, LI.today_dates(info), info)
     return ls[0] if ls else None
 
 
 def source_setup(ev, doc, s, row=None):
-    """One stream's camera set-up for its card on the Video page: {state, detail, href, action, needed}.  needed: False
+    """One stream's camera set-up for its card on the Video setup page: {state, detail, href, action, needed}.  needed: False
     when its matches are tracked from another video anyway (the uploads, or another set-up stream of the same day)."""
     info = event_info(ev, row)
     _, phase, _ = _phase(info)
@@ -397,11 +428,19 @@ def source_setup(ev, doc, s, row=None):
     return {k: c.get(k) for k in ("state", "detail", "href", "action")} | {"needed": not other}
 
 
+def _recorder_error(m):
+    """The recorder's own words for a recording that stopped (live/liveingest.py run()) as a sentence."""
+    m = str(m or "")
+    if m.startswith("recorder exited"): return "The recording stopped with an error."
+    if m.startswith("could not start"): return " ".join(filter(None, ["The recording couldn't start.", plain_error(m[16:])]))
+    return plain_error(m, "The recording stopped with an error.")
+
+
 def _recorder_check(C, db, ev, s, phase, first, needed):
     st = recorder_status(ev)
     state = st.get("state")
     label = "Recorder"
-    see = dict(href="#/admin/worker", action="See why", todo="start the recorder")
+    see = dict(href="#/machines/log/recorder", action="See why", todo="start the recorder")
     helper = _helper_records(db, ev)
     if helper and state != "recording":
         C.add("recorder", label, "ok", f"{helper} records this stream.")
@@ -415,12 +454,12 @@ def _recorder_check(C, db, ev, s, phase, first, needed):
               + (f", {b:.0f} s behind live" if isinstance(b, (int, float)) and b < 3600 else "") + "."
               + (f" The video disk is almost full ({dk['free_gb']:.0f} GB free): old recordings are deleted." if low else ""))
     elif state == "disabled":
-        C.add("recorder", label, "bad" if needed else "warn", _sentence(st.get("message")), "#/admin/server", "Server settings",
+        C.add("recorder", label, "bad" if needed else "warn", "Recording livestreams is switched off in this server's own settings.", "#/admin/server", "Server settings",
               "turn recording back on")
     elif state == "error":
         n = st.get("restarts") or 0
         C.add("recorder", label, "bad" if needed and n >= 3 else "warn",
-              _sentence(st.get("message")) + (f" It failed {n} times in a row." if n >= 3 else " It starts again by itself."),
+              _recorder_error(st.get("message")) + (f" It failed {n} times in a row." if n >= 3 else " It starts again by itself."),
               see["href"], see["action"], "find out why the recording keeps stopping")
     elif phase == "before" and first:
         C.add("recorder", label, "waiting", f"Starts recording by itself on {_day(first)}, the day before the event.", block=False)
@@ -430,7 +469,8 @@ def _recorder_check(C, db, ev, s, phase, first, needed):
         m = str(st.get("message") or "")
         quiet = re.search(r"not (currently )?live|will begin|offline|premiere|not live yet", re.sub(r"^not live: ", "", m), re.I) or "not live:" not in m
         C.add("recorder", label, "waiting", "Watching for the stream: it isn't live yet. Recording starts by itself." if quiet else
-              f"The stream link doesn't answer yet ({m.replace('not live: ', '')[:160]}). It is checked again every 2 minutes.", block=False)
+              " ".join(filter(None, ["The stream link doesn't answer yet.", plain_error(m.replace("not live: ", "")),
+                                     "It is checked again every 2 minutes."])), block=False)
     else:                                              # starting, idle, no_source (picked up on its next loop)
         C.add("recorder", label, "waiting", _sentence(st.get("message") if state in ("starting", "idle") else "")
               or "The recorder picks up this stream within a minute.", block=False)
@@ -611,13 +651,14 @@ def health(db):
         if phase == "on" or (phase == "before" and first and (first - datetime.date.today()).days <= SOON_DAYS): evs.append((r, phase))
     hb, hb_ok = recorder_beat(now)
     if hb_ok:
-        C.add("recorder", "Recorder", "warn" if hb.get("error") else "ok", f"Running, but failing ({str(hb['error'])[:160]})." if hb.get("error") else
-              "Running. It records the streams of followed competitions by itself.", *(("#/admin/worker", "See why", "look at the recorder's error")
+        C.add("recorder", "Recorder", "warn" if hb.get("error") else "ok", " ".join(filter(None, ["Running, but something in it keeps failing.",
+              plain_error(hb["error"]), "Its log says more."])) if hb.get("error") else
+              "Running. It records the streams of followed competitions by itself.", *(("#/machines/log/recorder", "See why", "look at the recorder's error")
               if hb.get("error") else ()))
     elif hb is None and now - API_STARTED < LIVE_FIRST_S:
         C.add("recorder", "Recorder", "waiting", "Starting: it hasn't reported yet.", wait="The recorder is starting.")
     else:
-        C.add("recorder", "Recorder", "bad" if evs else "warn", NOT_RUNNING, "#/admin/worker", "See why", "start the recorder")
+        C.add("recorder", "Recorder", "bad" if evs else "warn", NOT_RUNNING, "#/machines/log/recorder", "See why", "start the recorder")
     _machines_check(C, db)
     _updater_check(C)
     if not rows:

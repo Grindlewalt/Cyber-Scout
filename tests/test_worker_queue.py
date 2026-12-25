@@ -27,7 +27,7 @@ def test_row_wait_reasons():
     assert rw("done") == (None, None) and rw("processing") == (None, None)
     assert rw(played=False, mm=m(1)) == ("not_played", None)
     assert rw(setup=True) == ("setup", W.SETUP_NOTE)
-    assert W.SETUP_NOTE == "waiting for video setup (camera calibration on the Video page)"
+    assert W.SETUP_NOTE == "waiting for video setup (the camera isn't set yet)"
     assert rw(st={"state": "no_video"}) == ("video", "no match video yet: checked again every 5 min")
     assert rw() == ("queued", "queued: tracked in match order")
     assert rw(model=False) == ("model", "robot tracking waits for the detector model")
@@ -45,7 +45,7 @@ def test_row_wait_reasons():
     assert rw("waiting_live", st=st, only_live=True, setup=True) == ("setup", W.SETUP_NOTE)
     st = {"state": "waiting_live", "note": "stream not trackable: the stream's layout has no field/overhead box"}
     assert rw("waiting_live", st=st, only_live=True) == ("setup", "waiting for video setup (the stream's layout has no field/overhead box)")
-    st = {"state": "failed", "note": "livestream clip could not be tracked (3 tries); see the worker log"}
+    st = {"state": "failed", "note": "livestream clip could not be tracked (3 tries): its log says why (Machines, This server)"}
     assert rw("failed", st=st, only_live=True) == ("failed", st["note"])
 
 

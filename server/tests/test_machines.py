@@ -399,6 +399,26 @@ def test_page_shows_every_machine_in_any_state(team, admin, app, setup, bot):
     assert bot.post(f"{P}/{EV}/{k}/heartbeat", {"processor": "lap1"}).status_code == 409
 
 
+def test_a_computer_switched_off_on_purpose_is_not_missing(admin, setup, bot):
+    """its last check-in says so; an hour later that is still why it is silent"""
+    checkin(bot, state="off", line="Off")
+    c = DB.connect(); c.execute("UPDATE machines SET last_seen=? WHERE id=1", (time.time() - 3600,)); c.close()
+    m = machine(admin, "m1")
+    assert (m["state"], m["line"]) == ("paused", "Helping is switched off on that computer") and time.time() - m["last_seen"] > 3500
+    k = bclaim(bot)["job"]["key"]                                        # switched on again, its first check-in still to come
+    m = machine(admin, "m1")
+    assert m["state"] == "working" and m["now"][0]["match"] == k
+
+
+def test_admins_read_what_a_computer_says_it_is_doing(team, admin, bot):
+    checkin(bot, state="updating", line="Updating: downloading the detector model (12 MB)")
+    assert machine(admin, "m1")["line"] == "Updating: downloading the detector model (12 MB)"
+    seen = next(x for x in team["viewer"].get("/machines").json()["machines"] if x["id"] == "m1")
+    assert seen["line"] == "Updating itself" and "report_line" not in seen
+    checkin(bot, state="processing", line="Processing Q3, 10%")          # these words are the page's own
+    assert machine(admin, "m1")["line"] == M.STATE_LINE["processing"]
+
+
 def test_a_laptop_that_wakes_up_keeps_its_match(setup, bot):
     k = bclaim(bot)["job"]["key"]
     cp = setup["evd"] / "claims" / f"{k}.json"

@@ -280,7 +280,7 @@ class App:
             "server_info": {k: info.get(k) for k in ("name", "version", "api", "latency_ms")} if info else None,
             "web_version": self.mirror.version,
             "storage": self.storage(),
-            "processing": self.processor.status(),       # processor mode ("Help process matches")
+            "processing": self.processor.status(),       # processor mode ("Help with this computer")
             "install": self.install.info(),              # {frozen, program, autostart, can_uninstall, data_dir}
         }
 
@@ -309,7 +309,7 @@ def main(argv=None):
                     "makes it on the Machines page), say how it went and exit. The next normal start sets itself up")
     ap.add_argument("--join-process", choices=MODES, default="auto", help="with --join: track matches on the GPU, clip "
                     "= record livestreams only, auto = pick what this computer can do (default)")
-    ap.add_argument("--process", choices=("on", "off"), help="Help process matches on this computer (saved)")
+    ap.add_argument("--process", choices=("on", "off"), help="help the server with this computer (saved)")
     ap.add_argument("--process-python", metavar="PATH", help="the processing Python (one with onnxruntime, av, "
                     "opencv, numpy, scipy, pupil-apriltags; saved; '' = the one the set-up made)")
     ap.add_argument("--log-level", default=os.environ.get("CYBERSCOUT_LOG", "INFO"))
@@ -358,7 +358,7 @@ def main(argv=None):
         raise KeyboardInterrupt()               # processing children, gives claims back)
     _on_signal(on_term)
     print(f"\n  Cyber-Scout Client is running: {app.url}\n  Data: {data}\n"
-          f"  Help process matches: {app.url}client/processing\n  Press Ctrl+C to stop.\n", flush=True)
+          f"  Help with this computer: {app.url}client/processing\n  Press Ctrl+C to stop.\n", flush=True)
     try:
         while not app.quit_ev.is_set():          # (a short sleep: Ctrl+C interrupts it on Windows too)
             time.sleep(0.5)
@@ -385,7 +385,7 @@ def join_main(data, a):
     try:
         lock = DirLock(data).acquire()
     except DataDirInUse:
-        return say("The Cyber-Scout Client is running on this computer. Stop it first (Settings, Stop), then join again: "
+        return say("The Cyber-Scout Client is running on this computer. Stop it first (This device, Stop), then join again: "
                    "the key wasn't used.", 3)
     try:
         cfg = Config(data)

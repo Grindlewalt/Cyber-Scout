@@ -77,10 +77,6 @@ def venv_python(venv):
     return os.path.join(venv, "Scripts", "python.exe") if os.name == "nt" else os.path.join(venv, "bin", "python")
 
 
-def venv_bin(venv):
-    return os.path.join(venv, "Scripts" if os.name == "nt" else "bin")
-
-
 def find_uv():
     cands = [shutil.which("uv")]
     home = os.path.expanduser("~")

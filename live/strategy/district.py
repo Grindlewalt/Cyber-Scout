@@ -251,18 +251,6 @@ def standings(D, upto=None):
     return season_totals(per, order, rookie, adj, dc), per
 
 
-def dcmp_qualifiers(D, per_event_awards=None):
-    """Award pre-qualifiers: recipients of Impact / EI / RAS at district (non-DCMP) events."""
-    q = set()
-    for ev in D["events"]:
-        if ev["dcmp"]:
-            continue
-        for a in ev.get("awards") or []:
-            if a.get("award_type") in PREQUAL_AWARDS:
-                q.update(r["team_key"] for r in a.get("recipient_list") or [] if r.get("team_key"))
-    return q
-
-
 # ------------------------------------------------------------------------------------------------- validation
 def validate(D, log=print):
     """Compare event_points() with TBA /event/{k}/district_points and standings with /district/{k}/rankings."""

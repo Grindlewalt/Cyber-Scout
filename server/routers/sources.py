@@ -186,7 +186,7 @@ _SUGGEST = {}                                                # ev -> (time, (mod
 
 
 def _suggest_mode(ev, db):
-    """Default for the Video page: livestream only for an offseason / preseason event whose matches have no videos
+    """Default for the Video setup page: livestream only for an offseason / preseason event whose matches have no videos
     on TBA, else uploads + livestream.  (None, why) when TBA can't be asked (no key, TBA down)."""
     c = _SUGGEST.get(ev)
     if c and time.time() - c[0] < 300:
@@ -220,7 +220,7 @@ def get_video_mode(ev: str = Depends(valid_event), user: User = Depends(require_
     """video_mode: auto (per-match uploads, plus the livestream clip when the stream is trackable) or livestream
     (offseason: TBA gives the match list; every match is tracked from the recorded livestream, never an upload).
     checks: GET .../readiness checks.
-    suggested / suggested_why: the default the Video page offers (livestream for an offseason event without
+    suggested / suggested_why: the default the Video setup page offers (livestream for an offseason event without
     match videos on TBA); chosen: an admin has set the mode (else the event runs on the default, auto)."""
     S, _ = _mods()
     doc = _doc(ev)
@@ -260,7 +260,7 @@ def discover(ev: str = Depends(valid_event), user: User = Depends(require_role("
                                  "_matches": slim, "full": True}, user)
 
 
-@router.get("/events/{ev}/sources/webcasts", summary="The event's webcasts listed on TBA, to add on the Video page (admin)")
+@router.get("/events/{ev}/sources/webcasts", summary="The event's webcasts listed on TBA, to add on the Video setup page (admin)")
 def tba_webcasts(ev: str = Depends(valid_event), user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
     """webcasts: TBA's YouTube / Twitch streams for the event, with `source` = the id of the source that already has
     that link (null: not added yet) and `dismissed`.  No TBA key or TBA unreachable: an empty list and a `note`
@@ -408,7 +408,7 @@ def _auto_source(ev, sid):
     if s is None:
         raise HTTPException(404, "no such source")
     if s.get("kind") not in S.AUTO_KINDS:
-        raise HTTPException(422, "automatic set-up works on live streams (recorded) and files: use Auto-calibrate")
+        raise HTTPException(422, "The automatic set-up works on recorded streams and files: set this video's camera up by hand.")
     return s
 
 
@@ -894,5 +894,5 @@ def job(jid: str, ev: str = Depends(valid_event), user: User = Depends(require_r
         raise HTTPException(404, "no such job")
     j.pop("params", None)
     if j.get("state") == "queued" and time.time() - j.get("created", 0) > 20 and not S.vision_available():
-        j["hint"] = "waiting for the worker's video job runner (sources.job_loop)"
+        j["hint"] = "waiting for this server's tracker to pick it up (Admin → Status says if it runs)"
     return j

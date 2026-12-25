@@ -1031,7 +1031,7 @@ else prose "Detector" "MISSING: robot.onnx, the file that finds the robots in th
 prose "Code" "$CODE_TEXT"
 [ -z "$CS_RESTORE" ] || prose "Restore" "$CS_RESTORE goes into $CS_DIR/data$([ "$HAS_DATA" = 1 ] && echo "; what is there now is kept next to it, not deleted")"
 if [ "$UPDATER_HAVE" = 1 ]; then row "Updates" "from the web app, as now"
-elif [ "$WANT_UPDATER" = 1 ]; then row "Updates" "from the web app (Admin -> Updates)"
+elif [ "$WANT_UPDATER" = 1 ]; then row "Updates" "from the web app (Admin -> Status)"
 else prose "Updates" "$UPDATER_NO"; fi
 [ "$JOIN_GROUP" = 0 ] || prose "Docker group" "$HOST_USER joins it (as good as root on this machine)"
 [ -z "$ROOT_FOR" ] || prose "Uses sudo for" "$ROOT_FOR"
@@ -1507,7 +1507,7 @@ if [ "$WANT_UPDATER" = 1 ]; then
   elif [ "$(id -u)" -eq 0 ] || [ -n "$SUDO" ]; then
     $SUDO "${pre[@]}" "${u[@]}" >>"$LOG" 2>&1 && ok=1
   else "${pre[@]}" "${u[@]}" --user >>"$LOG" 2>&1 && ok=1; fi
-  if [ "$ok" = 1 ]; then UPDATER_HAVE=1; info "updating from the web app is ready (Admin -> Updates)"
+  if [ "$ok" = 1 ]; then UPDATER_HAVE=1; info "updating from the web app is ready (Admin -> Status)"
   else
     warn "the update helper wasn't installed: $(sed $'s/\033\\[[0-9;]*m//g' "$LOG" | sed -n 's/^x //p' | tail -n 1)"
     info "later: sudo $UPD --stack $CS_DIR   (until then: $CMD update)"
@@ -1524,7 +1524,7 @@ echo
 bold "Good to know"
 row "Is it well?" "$CMD status     (what is wrong and how to fix it: $CMD doctor)"
 row "Backup" "$CMD backup     (accounts, notes, results in one file; before every competition)"
-if [ "$UPDATER_HAVE" = 1 ]; then row "Update" "Admin -> Updates in the web app, or $CMD update"
+if [ "$UPDATER_HAVE" = 1 ]; then row "Update" "Admin -> Status in the web app, or $CMD update"
 elif [ "$src" = push ]; then row "Update" "on the laptop: bash deploy/push.sh $HOST_USER@${IP:-this-server}"
 else row "Update" "$CMD update"; fi
 row "Logs" "$CMD logs worker"

@@ -157,6 +157,39 @@ def test_stream_not_live_yet_is_ready_once_the_camera_is_set(st):
     assert rec["state"] == "waiting" and "ERROR" not in rec["detail"]
 
 
+@pytest.mark.parametrize("raw,said", [
+    ("not live: ERROR: [generic] Unable to download webpage: HTTP Error 404: Not Found (caused by <HTTPError 404>)", "Check the link."),
+    ("not live: ERROR: [youtube] abc: Sign in to confirm you're not a bot. Use --cookies-from-browser", "its bot check"),
+    ("not live: ERROR: [youtube] abc: Private video. Sign in if you've been granted access", "without a sign-in"),
+    ("not live: could not resolve: <urlopen error [Errno -3] Temporary failure in name resolution>", "internet connection"),
+    ("not live: ERROR: [weird] KeyError('formats')", "The stream link doesn't answer yet. It is checked again")])
+def test_a_link_that_does_not_answer_is_said_in_plain_words(st, raw, said):
+    st.live("waiting", message=raw)
+    d = st.checks()["recorder"]["detail"]
+    assert d.startswith("The stream link doesn't answer yet.") and said in d and d.endswith("It is checked again every 2 minutes.")
+    assert not any(x in d for x in ("ERROR", "HTTP", "Errno", "KeyError", "[", "--"))
+
+
+def test_no_tool_output_in_the_checks(st):
+    st.live("error", message="recorder exited with code 1; restart in 120s", restarts=3)
+    c = st.checks()["recorder"]
+    assert c["detail"] == "The recording stopped with an error. It failed 3 times in a row." and c["href"] == "#/machines/log/recorder"
+    st.live("error", message="could not start: OSError(28, 'No space left on device')")
+    assert st.checks()["recorder"]["detail"].startswith("The recording couldn't start. The server's disk is full.")
+    st.live(); st.auto(status="error", fixed=None, message="'NoneType' object has no attribute 'shape'")
+    d = st.checks()["camera"]["detail"]
+    assert d.startswith("The automatic set-up didn't work. Something went wrong reading the video. It tries again") and "NoneType" not in d
+    wj(st.data / "recorder-status.json", dict(at=time.time(), events=[EV], error="OSError(28, 'No space left on device')"))
+    h = {c["key"]: c for c in st.admin.get("/admin/health").json()["checks"]}
+    assert h["recorder"]["detail"] == "Running, but something in it keeps failing. The server's disk is full. Its log says more."
+
+
+def test_plain_text_stays_and_unknown_tool_output_goes():
+    assert RD.plain_error("the cameras pan") == "The cameras pan."
+    assert RD.plain_error("Traceback (most recent call last)") == "" and RD.plain_error(None, "x") == "x"
+    assert RD.plain_error("cannot open /data/events/x/clip.mp4", "It failed.") == "It failed."          # no server paths on a page
+
+
 def test_recorder_that_stopped_is_the_one_thing(st):
     st.camera(); st.live(updated=time.time() - 900)
     wj(st.data / "recorder-status.json", dict(at=time.time() - 900, events=[EV]))

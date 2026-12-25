@@ -278,18 +278,6 @@ MAX_DRO = 1.5           # px, allowed increase of the overhead rms ...
 MAX_RO = 4.0            # px, ... or overhead rms up to this
 
 
-def _fit_trim(tL, oobs, scam, ts, uv, th0, prior):
-    keep = np.ones(len(ts), bool)
-    while True:
-        th, (ro, rs) = joint_fit(tL, [oobs, (scam, ts[keep], uv[keep], SIG_ST)], th0, prior_p=prior)
-        r = resid(scam, th, tL, ts, uv)
-        bad = np.where(keep & (r > TRIM_PX))[0]
-        if not len(bad) or keep.sum() <= MIN_IN:
-            break
-        keep[bad[np.argmax(r[bad])]] = False
-    return th, ro, rs, keep, r
-
-
 def match_shot(s, w, det, scam, ocam, T, UV, tho, ro0, er=None):
     """The shot's ball in one station view, by arc-guided association on the per-frame detections
     (no 2D tracker: dense volleys and 60 Hz motion break tracklets).  The shot's own arc (tho, the

@@ -1,4 +1,4 @@
-# Cyber-Scout host updater: one run = heartbeat + the pending Admin -> Updates request (if any).
+# Cyber-Scout host updater: one run = heartbeat + the pending Admin -> Status request (if any).
 # Installed by install-updater.sh as @NAME@.service (placeholders filled in); started by @NAME@.path / .timer.
 [Unit]
 Description=Cyber-Scout updater (@STACK@)

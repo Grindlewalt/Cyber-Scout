@@ -137,13 +137,5 @@ def setup_logging(log_dir: str, level: str = "INFO", console: bool = True):
     return root
 
 
-def human_bytes(n: float) -> str:
-    for u in ("B", "KB", "MB", "GB"):
-        if abs(n) < 1024 or u == "GB":
-            return f"{n:.0f} {u}" if u == "B" else f"{n:.1f} {u}"
-        n /= 1024.0
-    return str(n)
-
-
 def now() -> float:
     return time.time()

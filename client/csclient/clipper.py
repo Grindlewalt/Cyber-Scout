@@ -1,4 +1,4 @@
-"""Recording only (mode "clip" of Help process matches): for a computer too slow to track, or without a GPU.  It records
+"""Recording only (mode "clip" of Help with this computer): for a computer too slow to track, or without a GPU.  It records
 a livestream the server assigns (POST /app/v1/processing/streams/claim: a stream the server doesn't record itself,
 else a backup of the one it does), cuts every match out of the recording by TBA's start time and uploads the clips
 the server is missing (chunked, resumable).  The server registers each one as a livestream match record

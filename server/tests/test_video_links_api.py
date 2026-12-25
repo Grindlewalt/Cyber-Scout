@@ -1,4 +1,4 @@
-"""Video page links (UX audit SETUP-6 / 12 / 32): only YouTube / Twitch links, direct video addresses and server files
+"""Video setup page links (UX audit SETUP-6 / 12 / 32): only YouTube / Twitch links, direct video addresses and server files
 are accepted, with sentences an admin can act on; a dead direct link is refused before it is saved; adding a link
 never changes the match video mode; TBA's webcasts are offered (named by their channel)."""
 import pytest

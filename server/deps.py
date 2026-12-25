@@ -182,10 +182,6 @@ def check_csrf(request: Request, user: User | None):
         raise HTTPException(403, "missing or bad CSRF token (send the cs_csrf cookie value as X-CSRF-Token)")
 
 
-def optional_user(request: Request, db=Depends(DB.get_db)) -> User | None:
-    return load_session(db, request)
-
-
 # writes that stay allowed for everyone during a lockdown (your own password)
 LOCKDOWN_EXEMPT = {PREFIX + "/auth/password"}
 

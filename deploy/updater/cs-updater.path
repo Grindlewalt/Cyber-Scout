@@ -1,6 +1,6 @@
-# Starts @NAME@.service as soon as the web app writes an update request (Admin -> Updates).
+# Starts @NAME@.service as soon as the web app writes an update request (Admin -> Status).
 [Unit]
-Description=Cyber-Scout updater: watch for requests from Admin -> Updates (@STACK@)
+Description=Cyber-Scout updater: watch for requests from Admin -> Status (@STACK@)
 
 [Path]
 PathModified=@STACK@/data/config/update-request.json

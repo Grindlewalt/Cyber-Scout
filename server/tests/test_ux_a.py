@@ -2,7 +2,7 @@
 not-found messages, the worker's status file."""
 import json, os, sys, time
 
-from server import workerstatus
+from server import db as DB, workerstatus
 
 from .conftest import GOOD_KEY
 
@@ -144,9 +144,12 @@ def test_audit_changes_filter_and_dry_run(team):
     assert admin.post("/events", {"key": "2026wasam"}).status_code == 201
     r = strat.put("/events/2026wasam/picklists/main", {"data": {"stars": ["frc4911"]}})
     assert r.status_code == 200, r.text
+    c = DB.connect()                                               # a match a machine took: its own work, not somebody's change
+    c.execute("INSERT INTO audit_log(at,action,target) VALUES(?,'processing.claim','2026wasam/2026wasam_qm1')", (time.time(),)); c.close()
     acts = [e["action"] for e in admin.get("/audit?changes=true").json()["entries"]]
-    assert "picklist.save" in acts and not any(a in ("auth.login", "auth.login_failed", "auth.logout") or a.startswith("http.")
+    assert "picklist.save" in acts and not any(a in ("auth.login", "auth.login_failed", "auth.logout") or a.startswith(("http.", "processing."))
                                                for a in acts)
+    assert "processing.claim" in [e["action"] for e in admin.get("/audit").json()["entries"]]
     assert "auth.login" in [e["action"] for e in admin.get("/audit").json()["entries"]]
     uid = [u for u in admin.get("/users").json() if u["username"] == "strategist1"][0]["id"]
     d = admin.post("/audit/revert-user", {"user_id": uid, "since": 0, "dry_run": True}).json()

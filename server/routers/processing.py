@@ -1,4 +1,4 @@
-"""Distributed match processing: any computer running the Cyber-Scout Client can "Help process matches" (client
+"""Distributed match processing: any computer running the Cyber-Scout Client can "Help with this computer" (client
 processor mode, client/csclient/processor.py).  Mounted under /app/v1.  For machines only (machines.require_processor:
 a machine token, or an admin's session on that computer): a processor's uploads become the event's tracking data.  A
 machine token reaches only what it holds: its own claims, streams and uploads.
@@ -1261,10 +1261,6 @@ def _assignment(ev, aid, who, processor, live=False):
     if live and a.get("released"):
         raise HTTPException(409, "this stream assignment was released; claim again")
     return a, by
-
-
-def _mid(m):
-    return "tba-" + m["key"].split("_", 1)[1]
 
 
 def _match_brief(m):

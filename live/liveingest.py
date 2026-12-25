@@ -8,7 +8,7 @@ it for every followed event and hands its match records to the worker.
 SERVICE  (compose service `recorder`, worker image: `python live/worker.py --recorder`; or
           `python live/liveingest.py serve`)
   Every LIVE_POLL s: for each followed event (DATA/config/worker.json "events", else $EVENTS) that has an
-  enabled livestream source in events/<ev>/sources.json (Video page; TBA webcasts are discovered as
+  enabled livestream source in events/<ev>/sources.json (Video setup page; TBA webcasts are discovered as
   livestream sources) and whose dates include today (TBA; LIVE_ANY_DATE=1 skips the check), resolve the URL
   (yt-dlp: video id + live status) and keep ONE `live/livestream.py URL --event EV --source SID` process
   (recorder + analyser) running with its output in
@@ -561,7 +561,7 @@ def live_sources(doc, today=None, event=None):
     multi-day event usually has a new stream per day), unless no source is dated today.  Order: marked
     primary / wide, then dated today, then admin-added, then the rest; the same URL once.  With no livestream
     source in sources.json at all, the event's TBA webcasts (event: TBA /event) are used directly, so a
-    followed event is recorded before anyone opens the Video page."""
+    followed event is recorded before anyone opens the Video setup page."""
     ls = [s for s in doc.get("sources", []) if s.get("kind") == "livestream" and s.get("url")]
     if not ls and event:
         import sources as SRC
@@ -727,7 +727,7 @@ class Service:
         key, events, opts = worker_config(self.data)
         out = {}
         if os.environ.get("LIVESTREAM", "1") == "0":
-            return out, "livestream recording disabled (LIVESTREAM=0)", opts, key
+            return out, "recording livestreams is switched off (LIVESTREAM=0)", opts, key
         import sources as SRC
         for ev in events:
             doc = SRC.load(os.path.join(self.data, "events", ev))
@@ -937,7 +937,7 @@ class Service:
                 es.update(state="stopped", message="recorder service stopped")
             elif ev not in want:
                 es.update(state="disabled" if why_off else "no_source",
-                          message=why_off or "no enabled livestream source in sources.json")
+                          message=why_off or "no livestream is added or switched on")
             st = dict(event=ev, updated=time.time(), service="recorder", live_dir=live_dir(), expect_next_s=expect_next_s, **{
                 k: es.get(k) for k in ("state", "message", "source", "video_id", "live_status", "pid", "restarts",
                                        "last_exit", "candidates", "checking")})
@@ -1015,7 +1015,7 @@ class Service:
         poll = _env_f("LIVE_POLL", "10")
         self.beat()
         try:
-            import runlog                                 # Admin → Worker: what the recorder is doing (live/runlog.py)
+            import runlog                                 # the Machines log: what the recorder is doing (live/runlog.py)
             doing = runlog.doing
         except Exception:
             doing = lambda *a, **k: None

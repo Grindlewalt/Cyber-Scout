@@ -29,7 +29,7 @@ or live at `/app/v1/openapi.json` (admins only; there is no Swagger UI).
   without a password are `net_locked` and stop working from the internet (and everywhere under `never`).
 * **Troll-proofing**: every change is in the append-only `audit_log` (who, role, IP, lan/public, browser, before /
   after); admins list it and undo one change or everything an account did since a time. Picklists keep every
-  version; notes are soft-deleted / hidden; scouts' identity fixes wait for approval (`scout_overrides=review`,
+  version; notes are soft-deleted / hidden; scouts' robot corrections wait for approval (`scout_overrides=review`,
   default). Per-account write budgets (security.py `WriteLimiter`, 429). Lockdown: non-admin writes -> 423.
   Notes are plain text (no tags / entities / `javascript:`, no control / zero-width / bidi characters); display names
   1-40 chars, no staff words for self-chosen names, not look-alike to another account's name. Other users only
@@ -49,8 +49,8 @@ or live at `/app/v1/openapi.json` (admins only; there is no Swagger UI).
 | read picklists, notes, overrides | ✓ | ✓ | ✓ | ✓ |
 | change own password | ✓ | ✓ | ✓ | ✓ |
 | add notes; edit/delete (soft) **own** notes; own display name | | ✓ | ✓ | ✓ |
-| propose identity fixes (queued; applied directly when `scout_overrides=direct`) | | ✓ | ✓ | ✓ |
-| identity fixes applied directly; approve / reject proposed ones | | | ✓ | ✓ |
+| propose robot corrections (queued; applied directly when `scout_overrides=direct`) | | ✓ | ✓ | ✓ |
+| robot corrections applied directly; approve / reject proposed ones | | | ✓ | ✓ |
 | write/delete/restore picklists; edit / hide / restore **anyone's** notes | | | ✓ | ✓ |
 | users + roles, TBA key, team/goal/options, followed events, `/tba/*` | | | | ✓ |
 | audit log + undo, lockdown, sign-in policy, sign everyone out, OpenAPI schema | | | | ✓ |

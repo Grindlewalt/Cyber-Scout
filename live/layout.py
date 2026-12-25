@@ -215,16 +215,6 @@ def find(event_dir=None, cam_path=None, video_path=None, cam=None, ev=None):
     return None
 
 
-def save_doc(event_dir, doc):
-    os.makedirs(event_dir, exist_ok=True)
-    p = os.path.join(event_dir, "layout.json")
-    tmp = p + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(doc, f, indent=1)
-    os.replace(tmp, p)
-    return p
-
-
 # ---------------------------------------------------------------- pipeline accessors
 def clock_box(L, W=REF_W, H=REF_H, default=CLOCK_BOX):
     s = L.processing() if L else None

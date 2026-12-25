@@ -124,7 +124,7 @@ services:
               device_ids: ["${PROCESSOR_GPU1_ID:-${GPU_DRIVER:+nvidia.com/gpu=}1}"]
               capabilities: [gpu]
 
-  # Live-stream recorder (same image as the worker): records each followed event's livestream (Video page
+  # Live-stream recorder (same image as the worker): records each followed event's livestream (Video setup page
   # source, or the TBA webcast) during the event's dates, cuts every match out of it with teams/scores read off
   # the broadcast overlay, and the worker picks the clips up without waiting for YouTube uploads / TBA.
   # Recordings + clips go to ${MEDIA_DIR}/live (~2 GB/h, trimmed to LIVE_BUDGET_GB per stream).

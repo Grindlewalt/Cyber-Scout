@@ -236,13 +236,13 @@ def _pitches(team, picks_us, comps, scout, teams, nick):
     keys = [k for k in COMP_TXT if k != "endgame" or med["endgame"] > 5]     # nobody climbs -> endgame is no lever
     rank_of = {k: 1 + sum(1 for c in allc if (c.get(k) or 0) > (ours.get(k) or 0)) for k in COMP_TXT}
     sv = (scout.get(team) or {}).get("video") or {}
-    facts = []
+    facts, many = [], lambda n: f"{n} match{'es' if n != 1 else ''} on video"
     if sv.get("acc") and sv["acc"].get("raw") is not None and not sv["acc"].get("undercount"):
-        facts.append(f"accuracy {round(sv['acc']['raw'] * 100)}% ({sv['acc']['made']}/{sv['acc']['shots']} shots, n={sv['acc']['n']})")
+        facts.append(f"{round(sv['acc']['raw'] * 100)}% of its shots go in ({sv['acc']['made']} of {sv['acc']['shots']}, {many(sv['acc']['n'])})")
     if sv.get("hopper") and sv["hopper"].get("v"):
-        facts.append(f"volley p90 {sv['hopper']['v']:.0f} (n={sv['hopper']['n']})")
+        facts.append(f"volleys of up to {sv['hopper']['v']:.0f} FUEL ({many(sv['hopper']['n'])})")
     if sv.get("auto_made") and sv["auto_made"].get("raw") is not None:
-        facts.append(f"auto {sv['auto_made']['raw']:.0f} FUEL (n={sv['auto_made']['n']})")
+        facts.append(f"{sv['auto_made']['raw']:.0f} FUEL in auto ({many(sv['auto_made']['n'])})")
     seen = set()
     cards = []
     for p in picks_us:
@@ -258,9 +258,9 @@ def _pitches(team, picks_us, comps, scout, teams, nick):
         bring = f"{COMP_TXT[weak]} {ours.get(weak) or 0:.0f} (#{rank_of[weak]} of {len(allc)})"
         if rank_of[weak] > len(allc) / 2 and best != weak:
             bring = f"{COMP_TXT[best]} {ours.get(best) or 0:.0f} (#{rank_of[best]} of {len(allc)}) rather than {COMP_TXT[weak]}"
-        pitch = (f"{_num(cap)} is light on {COMP_TXT[weak]}; {_num(team)} adds {ours.get(weak) or 0:.0f} {COMP_TXT[weak]} pts/match"
+        pitch = (f"{_num(cap)} is light on {COMP_TXT[weak]}; {_num(team)} adds {ours.get(weak) or 0:.0f} {COMP_TXT[weak]} points a match"
                  if rank_of[weak] <= len(allc) / 2 else
-                 f"{_num(team)} adds {ours.get(best) or 0:.0f} {COMP_TXT[best]} pts/match (#{rank_of[best]} here)")
+                 f"{_num(team)} adds {ours.get(best) or 0:.0f} {COMP_TXT[best]} points a match (#{rank_of[best]} here)")
         cards.append({"captain": cap, "nickname": nick.get(cap), "seed": p["seed"], "role": p["role"], "p": p["p"],
                       "captain_rating": {k: _r(cc.get(k), 1) for k in ("total", "auto", "teleop", "endgame", "sd")},
                       "lacks": lack, "we_bring": bring, "pitch": pitch, "evidence": facts})
@@ -340,17 +340,17 @@ def _attach_fit(pitches, captains, team, scout, defense):
         cv = vid(C)
         fit = []
         if us.get("trench") is not None or cv.get("trench") is not None:
-            fit.append(f"lanes: trench share {team[3:]} {pc(us.get('trench'))} / {C[3:]} {pc(cv.get('trench'))}")
+            fit.append(f"through the trench: {team[3:]} {pc(us.get('trench'))} of its crossings, {C[3:]} {pc(cv.get('trench'))}")
         if us.get("auto_made") or cv.get("auto_made"):
             a, b = (us.get("auto_made") or {}).get("v"), (cv.get("auto_made") or {}).get("v")      # canonical (= tables)
-            fit.append(f"auto FUEL (video): {team[3:]} {'–' if a is None else round(a)} / {C[3:]} {'–' if b is None else round(b)}")
+            fit.append(f"FUEL in auto, on video: {team[3:]} {'–' if a is None else round(a)}, {C[3:]} {'–' if b is None else round(b)}")
         if us.get("on_move") is not None:
-            fit.append(f"shoots on the move {pc(us.get('on_move'))}")
+            fit.append(f"{pc(us.get('on_move'))} of its shots are on the move")
         r = (dt.get(team) or {}).get("retention")
         if r:
-            fit.append(f"keeps {pc(r['est'])} of output when defended ({'measured' if r['significant'] else 'not significant'}, n_eff {r['n_eff']})"
-                       + (f"; event-wide {pc(ev_def['est'])}" if ev_def else ""))
+            fit.append(f"keeps {pc(r['est'])} of its scoring when defended ({'measured' if r['significant'] else 'could be chance'})"
+                       + (f"; all robots here {pc(ev_def['est'])}" if ev_def else ""))
         d = (dt.get(team) or {}).get("as_defender")
         if d:
-            fit.append(f"as a defender: victims keep {pc(d['est'])} ({'measured' if d['significant'] else 'not significant'})")
+            fit.append(f"robots it defends keep {pc(d['est'])} of their scoring ({'measured' if d['significant'] else 'could be chance'})")
         p["fit"] = fit

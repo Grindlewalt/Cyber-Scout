@@ -14,7 +14,7 @@ from urllib.parse import quote, urlencode
 
 from .mirror import extract_bundle, remove_file, sha256_file, write_stream_verified
 from .net import HTTPError, NetError, detail_text
-from .store import PICKLIST_RE, EventState, list_event_states, normalize_server
+from .store import PICKLIST_RE, EventState, list_event_states, normalize_server, picklist_own
 from .util import ensure_dir, read_json, safe_relpath, target_path, write_json
 
 log = logging.getLogger("cyberscout.sync")
@@ -888,7 +888,10 @@ class SyncEngine:
 
     def _rebase_after(self, row, answer):
         """A picklist save was accepted: later queued saves of the same list that were made on top of it (offline,
-        same base_version) are rebased onto the version it created, so they don't conflict with it (CLIENT-2)."""
+        same base_version) are rebased onto the version it created, so they don't conflict with it (CLIENT-2).
+        Not when the server put it together with someone else's list: the later save doesn't know theirs, and on the new
+        version it would undo it without a word. It keeps its base, so the server compares it with what it was made from
+        (web/sync.js and sw.js do the same)."""
         if row["method"] != "PUT" or not PICKLIST_RE.match(row["path"]):
             return
         try:
@@ -896,7 +899,8 @@ class SyncEngine:
             got = json.loads(bytes(answer or b"").decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return
-        if not isinstance(sent, dict) or not isinstance(got, dict) or not isinstance(got.get("version"), int):
+        if not isinstance(sent, dict) or not isinstance(got, dict) or not isinstance(got.get("version"), int) \
+                or picklist_own(got.get("data")) != picklist_own(sent.get("data")):
             return
         n = self.db.rebase_picklist(row["path"], row["id"], sent.get("base_version"), got["version"], row["server"])
         if n:

@@ -1,4 +1,4 @@
-"""Live logs of the worker-side processes (Admin → Worker).  Mounted under /app/v1.  Admin only.
+"""Live logs of the worker-side processes (the Machines log).  Mounted under /app/v1.  Admin only.
 
   GET /admin/logs?since=worker:120,recorder:40&role=worker   -> {roles: [{role, alive, at, age_s, doing, doing_since, also, started,
                                                    pid, seq, lines}]}   lines = only those newer than the role's `since`;

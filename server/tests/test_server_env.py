@@ -1,4 +1,4 @@
-"""Admin -> Server: a few .env settings changed through the host updater (action "env").
+"""Admin -> Settings: a few .env settings changed through the host updater (action "env").
 Covers the api (permissions, strict values, request round trip through the updater's validator, busy rules, status
 parsing), the updater's pure .env helpers, and a whole env run against a fake `docker` (apply, health with scaled
 processors, automatic rollback of .env)."""
@@ -133,7 +133,7 @@ def test_api_and_updater_agree():
     assert all(sp["kind"] in U.ENV_KINDS for sp in UPD.ENV_KEYS.values())
     assert U._env_schema(UPD.ENV_KEYS).keys() == UPD.ENV_KEYS.keys()          # nothing the api would drop
     ui = open(os.path.join(ROOT, "web", "admin.js"), encoding="utf-8").read()
-    for k in UPD.ENV_KEYS:                                                  # every key has a label in Admin -> Server
+    for k in UPD.ENV_KEYS:                                                  # every key has a label in Admin -> Settings
         assert re.search(r'\["%s", "' % k, ui), k
     for k, sp in UPD.ENV_KEYS.items():                                      # defaults are valid values
         assert UPD.env_check(k, sp["default"]) in (sp["default"] or None, None)
@@ -174,6 +174,7 @@ def test_env_values_and_edit():
     assert added == base + "\n" + UPD.ENV_MARK + "\nYT_FORCE_IPV4=1\n"
     assert UPD.env_edit(added, {"YT_FORCE_IPV4": None}) == base
     assert UPD.env_edit(UPD.ENV_MARK + "\nX=1\n", {"X": None}) == ""
+    assert UPD.env_edit(UPD.ENV_MARK_OLD + "\nX=1\n", {"TZ": "UTC"}) == UPD.ENV_MARK + "\nX=1\nTZ=UTC\n"      # one block, its name of today
 
 
 def test_updater_env_requests():

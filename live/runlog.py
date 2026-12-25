@@ -1,4 +1,4 @@
-"""Live log of one worker-side process, for Admin -> Worker (the app shows what the worker is doing without `docker logs`).
+"""Live log of one worker-side process, for the Machines log (the app shows what the worker is doing without `docker logs`).
 
 A per-process ring buffer of the last LINES log lines (each <= LINE_MAX chars, with a sequence number and a unix time) and the
 current activity ("doing"), written atomically to DATA/logs/<role>.json at most once a second (right away when the activity

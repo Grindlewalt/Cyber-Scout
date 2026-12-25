@@ -425,7 +425,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                                   "X-CSRF-Token)"})
         if not app.server.base:
             return self.send_json(503, {"offline": True, "detail": "no server configured: set the server address "
-                                                                   "in Settings → Connection"})
+                                                                   "in This device → Connection"})
         if method in MUTATING:
             if sub in ("/auth/login", "/auth/key-login"):
                 return self.page_login(body, key=sub == "/auth/key-login")

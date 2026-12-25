@@ -1,4 +1,4 @@
-"""Admin -> Updates: the api only writes a fixed-schema request file and reads the host updater's status file.
+"""Admin -> Status: the api only writes a fixed-schema request file and reads the host updater's status file.
 Covers permissions, the request file (schema, no injection, round trip through the updater's own validator), status
 parsing (whitelist / types / stale heartbeat), lockdown, CSRF, rate limit; plus the updater's pure helpers."""
 import functools, hashlib, http.server, importlib.util, io, json, os, shutil, sys, tarfile, threading, time

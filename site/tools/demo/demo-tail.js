@@ -30,10 +30,10 @@
   }
   function what(p) {
     var s = p[1], a = (p[2] || "").split("?")[0];
-    if (p[0] !== EV) return ({ admin: "Admin", machines: "Machines", activity: "Activity", account: "Your account", connect: "Connection", fixes: "Identity fixes" }[p[0]] || "This page");
+    if (p[0] !== EV) return ({ admin: "Admin", machines: "Machines", activity: "Activity", account: "My account", connect: "Connection", fixes: "Check robots" }[p[0]] || "This page");
     if (s === "m" || s === "a") return short(a);
     if (s === "t" || s === "specs") return "Team " + a.replace("frc", "");
-    return ({ sources: "Video setup", fixes: "Identity fixes", notes: "Notes" }[s] || "This page");
+    return ({ sources: "Video setup", fixes: "Check robots", notes: "Notes" }[s] || "This page");
   }
   function notInDemo(p, scroll) {
     try { cleanup.forEach(function (f) { f(); }); } catch (e) { }

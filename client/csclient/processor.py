@@ -1,4 +1,4 @@
-"""Processor mode, "Help process matches": this computer tracks matches for the server, in parallel with the
+"""Processor mode, "Help with this computer": this computer tracks matches for the server, in parallel with the
 server's own worker (server API: server/routers/processing.py; the same per-match claims, so no match is tracked
 twice).  Loop: claim the next match -> download its livestream clip (Range-resumable) -> run the server's pipeline
 on it -> upload the 4 result files -> complete (the server publishes them and keeps the clip).  A heartbeat keeps
@@ -313,7 +313,7 @@ class Processor:
         self.cfg.update(process=bool(on))
         if not on:
             self._kill_child()                  # the job notices, releases its claim
-        log.info("help process matches: %s", "on" if on else "off")
+        log.info("help with this computer: %s", "on" if on else "off")
         self.checkin.said_off = False
         self.checkin.kick()
         self.wake.set()
@@ -325,7 +325,7 @@ class Processor:
         self.cfg.update(process_mode=m)
         if self.mode() != was:
             self._kill_child()                  # a tracking job in progress is given back
-        log.info("help process matches: mode %s", m)
+        log.info("help with this computer: mode %s", m)
         self.checkin.kick()
         self.wake.set()
 
@@ -623,7 +623,7 @@ class Processor:
                     self._set(state="waiting", key=None, ev=None, pct=None, stage=None, message=(
                         "only an admin can lend a computer (signed in as " f"{u.get('role') or 'no role'})" if u else
                         "the server signed this computer out: sign in again" if lu else
-                        "sign in as an admin to help process matches"))
+                        "sign in as an admin to help with this computer"))
                     self._wait(60 if u else 20)
                     continue
                 if not self.app.engine.online:

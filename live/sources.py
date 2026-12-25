@@ -20,14 +20,14 @@ data/events/<ev>/sources.json
       "coverage": {"mode": "all" | "matches" | "range", "matches": [...], "from": "qm1", "to": "qm40"},
       "videos": {"2026wasam_qm17": "<youtube id>"},   # per-match videos found so far
       "sample": {"video": "<youtube id | url | path>", "match": "2026wasam_qm17", "t": 60},
-      "station": "red" | "blue",          # alliance-side: which driver-station camera (Video page "Red station cam")
+      "station": "red" | "blue",          # alliance-side: which driver-station camera (Video setup page "Red station cam")
       "dismissed": true,                  # a TBA source the admin removed: kept disabled so discovery doesn't re-add it
       "program_feed": true,               # detected by the auto set-up (cuts / several cameras); + program_feed_why, _at
       "dynamic": true | false,            # admin: track from every camera; absent / null = auto (= program_feed)
       "label": "...", "enabled": true, "updated_at": ..., "updated_by": "..."}]}
 
 Auto set-up of a stream (job_auto_setup / accept_auto / auto_setup_sweep, below): candidate in
-DATA/events/<ev>/auto_setup/<sid>/, Accept on the Video page.
+DATA/events/<ev>/auto_setup/<sid>/, Accept on the Video setup page.
 
 Roles: wide = fixed overhead / wide field camera (what the tracker needs); dynamic = switching broadcast
 program feed (cuts between cameras; may carry picture-in-picture station cams); alliance-side = fixed
@@ -321,7 +321,7 @@ def webcast_label(w, url=None):
 
 
 def display_label(s):
-    """A source's name for the Video page: a TBA webcast still carrying the old automatic name gets its channel."""
+    """A source's name for the Video setup page: a TBA webcast still carrying the old automatic name gets its channel."""
     lab = s.get("label") or ""
     if s.get("origin") == "tba" and isinstance(s.get("webcast"), dict) and LEGACY_WEBCAST_LABEL.match(lab):
         return webcast_label(s["webcast"], s.get("url"))
@@ -330,7 +330,7 @@ def display_label(s):
 
 def webcast_list(event, doc=None):
     """TBA /event webcasts (YouTube / Twitch only, canonical URLs, each once) -> [{url, label, provider, kind,
-    channel, date, source (id of the source that already has this link, else None), dismissed}]: the Video page
+    channel, date, source (id of the source that already has this link, else None), dismissed}]: the Video setup page
     offers the ones not added yet next to its paste box."""
     have = {s.get("url"): s for s in (doc or {}).get("sources", []) if s.get("url")}
     out, seen = [], set()
@@ -469,7 +469,7 @@ def dynamic_on(s):
 
 
 def set_dynamic(doc, sid, v, by=None):
-    """Video page "Track from every camera": True / False forces it, None = auto (program feed)."""
+    """Video setup page "Track from every camera": True / False forces it, None = auto (program feed)."""
     s = get(doc, sid)
     if s is None: raise KeyError(sid)
     if v not in (True, False, None): raise ValueError("dynamic must be true, false or null (auto)")
@@ -514,7 +514,7 @@ def merge(doc, found):
     return doc
 
 
-# ---- what an admin may paste on the Video page, and the sentences it gets back (web/sources.js mirrors the
+# ---- what an admin may paste on the Video setup page, and the sentences it gets back (web/sources.js mirrors the
 # first check so the obvious mistakes are caught before a request)
 LINK_EXAMPLES = "youtube.com/@FIRSTWashington/live or twitch.tv/firstwa_red1"
 NOT_VIDEO_LINK = f"That isn't a YouTube or Twitch link. Paste the event's stream or video link, e.g. {LINK_EXAMPLES}."
@@ -576,7 +576,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def probe_http(url, timeout=5.0, opener=None):
-    """A direct http(s) video address pasted on the Video page -> None when it looks usable (or can't be checked
+    """A direct http(s) video address pasted on the Video setup page -> None when it looks usable (or can't be checked
     from here), else a sentence for the admin: the address answers 404 / 410, or it is a web page, not a video.
     One HEAD request to a host safe_public_url already passed; redirects are not followed.  CS_PROBE_LINKS=0
     switches it off."""
@@ -621,8 +621,7 @@ def add(doc, url, role="wide", label=None, coverage=None, by=None, primary=False
     c = _checked(url, live)
     for o in doc.get("sources", []):
         if o.get("url") == c["url"] and not o.get("dismissed"):    # a removed TBA copy of the link doesn't count
-            raise ValueError("That link is already on this page" + (" (from TBA): change “What it is” on its card instead."
-                                                                    if o.get("origin") == "tba" else "."))
+            raise ValueError("That link is already on this page" + (": The Blue Alliance lists it." if o.get("origin") == "tba" else "."))
     if role not in ROLES: raise ValueError(f"role must be one of {ROLES}")
     if station not in (None, *STATIONS): raise ValueError(f"station must be one of {STATIONS}")
     sid = base = "url-" + hashlib.sha1(c["url"].encode()).hexdigest()[:8]
@@ -663,7 +662,7 @@ def set_url(doc, sid, url, by=None, live=None):
 
 
 def discard(doc, sid, by=None):
-    """Video page "Remove": an admin source is deleted; a TBA source (webcast, upload family) is kept but switched
+    """Video setup page "Remove": an admin source is deleted; a TBA source (webcast, upload family) is kept but switched
     off and marked dismissed, so TBA discovery (auto_discover / merge) does not add it back and the recorder
     does not fall back to TBA's webcasts.  -> "removed" | "dismissed" | None (no such source)."""
     s = get(doc, sid)
@@ -981,7 +980,7 @@ def run_job(data, j, log=print):
     return j
 
 
-JOB_EXPIRED = ("The worker isn't running video jobs: is it running? (This job waited over an hour without being picked up, "
+JOB_EXPIRED = ("This server's tracker isn't taking video jobs: is it running? (This job waited over an hour without being picked up, "
                "so it was dropped.)")
 
 
@@ -1019,7 +1018,7 @@ def job_loop(data, poll=0.7, log=print, stop=None):
 
 def orphans(data, log=print):
     """At start: jobs this container was running when it stopped (same host, another pid; or an older job with no
-    runner) can never finish -> error JOB_RESTARTED, so the Video page says so instead of "running" for 30 min."""
+    runner) can never finish -> error JOB_RESTARTED, so the Video setup page says so instead of "running" for 30 min."""
     d = jobs_dir(data); host = RUNNER.split(":")[0]
     for f in (sorted(os.listdir(d)) if os.path.isdir(d) else []):
         if not f.endswith(".json"): continue
@@ -1091,9 +1090,9 @@ def find_source(ev_dir, sid, doc=None):
 def _source(data, ev, sid):
     if not sid:
         raise ValueError("No video is set as the main (wide) view of this event yet: add the event's stream or video on "
-                         "the Video page first.")
+                         "the Video setup page first.")
     s = find_source(_ev_dir(data, ev), sid)
-    if s is None: raise ValueError(f"This video ({sid}) isn't one of the event's videos any more: reload the Video page.")
+    if s is None: raise ValueError(f"This video ({sid}) isn't one of the event's videos any more: reload the Video setup page.")
     s = dict(s, _ev=ev)
     if s.get("kind") == "file" and not file_allowed(s["url"]):
         raise ValueError("file source outside the allowed directories")
@@ -1221,7 +1220,7 @@ def job_detect(data, ev, p, log=print):
     """Calibration step 1: frames of the target camera -> AprilTags (+ a first fit when they suffice, robust: a tag
     that doesn't line up is left out; the fit is shown with its verdict even when doubtful).  The result says what
     was read (`read`: live / recording / video, the time span, cut-aways dropped) and how many tags each frame
-    had (`frame_tags`), so the Video page can say "frames at 0:00-0:42 had 0 tags" next to the frame itself."""
+    had (`frame_tags`), so the Video setup page can say "frames at 0:00-0:42 had 0 tags" next to the frame itself."""
     np, cv2, LY, CB = _live_imports()
     target = p["target"]
     sid, crop, out, full = _target(data, ev, target)
@@ -1396,7 +1395,7 @@ def job_discover(data, ev, p, log=print):
 
 
 def job_plan(data, ev, p, log=print):
-    """Video page "Check videos": classify every candidate upload not checked yet (a few low-res frames
+    """Video setup page "Check videos": classify every candidate upload not checked yet (a few low-res frames
     each, see videoplan.classify_video) and rebuild the per-match plan."""
     import videoplan as VP
     matches = p.get("_matches") or []
@@ -1485,7 +1484,7 @@ def job_index_playlist(data, ev, p, log=print):
 # wizard, field box, clock box, view reference, program feed or not) and keeps the result as a CANDIDATE:
 #   DATA/events/<ev>/auto_setup/<sid>/  state.json  camera_<sid>.json  layout.json  view_<sid>.png  overlay.jpg
 #                                       auto_setup.json (dynpose report)  job.json (the latest job)
-# The Video page shows it on the stream's card (projected field on the camera's picture) with one-click Accept
+# The Video setup page shows it on the stream's card (projected field on the camera's picture) with one-click Accept
 # (accept_auto: camera + layout + view_<sid>.png, like the wizard's accept).  A result whose own check says "good" is
 # accepted by the sweep itself (option auto_accept, default on): the camera file says so (calib.accepted_auto), it is
 # shown as "not checked by a person yet" until someone confirms it (confirm_auto) and can be taken back (undo_auto).
@@ -1597,7 +1596,7 @@ def setup_media(ev, s, root=None, build=True):
         p = s.get("url")
         return (p, "file") if p and file_allowed(p) and os.path.exists(p) else (None, "the file is not readable")
     if s.get("kind") != "livestream":
-        return None, "automatic set-up works on recorded streams and files: use Auto-calibrate for this video"
+        return None, "the automatic set-up works on recorded streams and files: set this video's camera up by hand"
     dirs = _stream_dirs(ev, s, root)
     if not dirs: return None, "nothing recorded from this stream yet"
     for d in dirs:
@@ -1708,7 +1707,7 @@ def box_from_camera(ev_dir, sid, cam, by=None, now=None):
 
 
 def accept_auto(ev_dir, sid, by=None, now=None, auto=False):
-    """Video page "Accept" of an auto set-up candidate (stdlib: the API runs it): the camera -> accept_target()
+    """Video setup page "Accept" of an auto set-up candidate (stdlib: the API runs it): the camera -> accept_target()
     (old file kept as .bak-<ts>; calib.accepted_by / accepted_at), its graphics / clock / field boxes -> this
     source in layout.json (the admin's station / inset boxes kept; old file kept as .bak-<ts>), the view reference
     -> view_<sid>.png, the carried pose (pose_latest_<sid>.json, + pose_latest.json for camera.json) moved aside.

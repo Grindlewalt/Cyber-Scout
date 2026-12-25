@@ -248,6 +248,7 @@ def _jobs():
 STATE_LINE = {"downloading": "Getting the video", "processing": "Tracking", "uploading": "Sending the result", "clip": "Recording",
               "installing": "Setting itself up (one time)", "benchmarking": "Measuring how fast it is", "updating": "Updating itself",
               "checking": "Checking itself"}
+SELF_WORK = ("installing", "benchmarking", "updating", "checking")       # what it is at exactly: its own line (admins)
 ATTENTION = {"needs_setup": "Needs its one-time set-up", "no_gpu": "Has no graphics card that can track: switch it to Recording only",
              "slow": "Too slow to track: switch it to Recording only", "confirm": "Waits for an OK on that computer",
              "error": "Has a problem"}
@@ -315,7 +316,9 @@ def _client(r, c, nows, streams, all_paused):
                  "that computer" if left > 0 else "Not connected, and its key has expired: make a new key")
         return e
     age = now - at if at else None
-    if age is None or age >= J.GONE_S:
+    if state == "off" and not e["now"] and at == r["last_seen"]:     # its last word: it says nothing more until it helps again
+        e.update(state="paused", line="Helping is switched off on that computer")
+    elif age is None or age >= J.GONE_S:
         e.update(state="offline", now=[], line=f"No word for {_ago(age)}: asleep, offline or switched off" if age is not None else
                  "Not heard from yet")
         if nows:
@@ -327,14 +330,12 @@ def _client(r, c, nows, streams, all_paused):
         if r["paused"]: e["line"] += ". Paused: takes no new match after this"
     elif r["paused"]:
         e.update(state="paused", line="Paused here: takes no new match")
-    elif state == "off":
-        e.update(state="paused", line="Helping is switched off on that computer")
     elif state in ATTENTION:
         e.update(state="attention", line=ATTENTION[state], report_line=rep.get("line"))
     elif all_paused:
         e.update(state="paused", line="Waits: processing is paused on the server")
     elif state in STATE_LINE:
-        e.update(state="working", line=STATE_LINE[state])
+        e.update(state="working", line=STATE_LINE[state], report_line=rep.get("line") if state in SELF_WORK else None)
     return e
 
 
@@ -366,7 +367,7 @@ def _own(c, claims, videos, all_paused):
     elif s["paused"]:
         s.update(state="paused", line="Paused: leaves the tracking to the other machines, still updates the pages")
     elif not tracks:
-        s["line"] = "Updates the pages; the graphics cards below do the tracking"
+        s["line"] = "Updates the pages; " + ("this server's graphics cards do the tracking" if c["procs"] else "tracks no matches itself")
     out = [s]
 
     tags = {}
@@ -606,7 +607,7 @@ def patch_machine(mid: str, body: MachinePatch, request: Request, user: User = D
         known = tag and (tag == "server" or tag in paused_here() or any(m["id"] == mid for m in snapshot(db, True)["machines"]))
         if not known:
             raise HTTPException(404, "no such machine" if mid != "recorder" else "the recorder can't be paused here: turn the livestream "
-                                                                                "off on the Video page")
+                                                                                "off in Video setup")
         if set(ch) - {"paused"}:
             raise HTTPException(422, "this server's own machines can only be paused")
         with _lock:

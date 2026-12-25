@@ -278,7 +278,7 @@ def detect_tags_frames(grays, tag_csv=TAG_CSV, min_frac=0.34, per_frame=None, **
     """Per-frame detection over several frames (a median plate blurs tiny tags) -> {id: {"corners": 4x2,
     "center": [u, v], "n": frames seen, "margin": median margin, "spread_px": corner scatter}} for tags
     seen in >= min_frac of the frames (and >= 2).  per_frame: a list that gets each frame's tag count (so the
-    Video page can say which frames had none).  A tag that moved during the frames (steady()) keeps only the
+    Video setup page can say which frames had none).  A tag that moved during the frames (steady()) keeps only the
     position it held most of the time ("moved_frames": how many it was elsewhere); with none, "moving": True and
     the fit leaves it out (_corr)."""
     valid = set(load_tag_poses(tag_csv))
@@ -422,11 +422,6 @@ def _corr(tags, points, tag_csv=TAG_CSV, sig_corner=0.6, sig_centre=1.5, sig_cli
         X = np.array(NP[name]["xyz"], float)
         groups.append((X[None], np.asarray(uv, float).reshape(1, 2), sig_click)); rep.append(("point", name, X, np.asarray(uv, float)))
     return groups, rep
-
-
-def _line_pairs(lines):
-    """For PnP initialisation only: nothing -- clicked line points have no fixed world position."""
-    return []
 
 
 def _init_pose(W, H, groups, lines=()):

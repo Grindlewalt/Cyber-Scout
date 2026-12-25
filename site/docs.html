@@ -55,7 +55,7 @@
       <div class="sysmap">
         <div><b>worker</b><span>Polls TBA, picks and downloads videos, tracks, rebuilds shots, builds the strategy JSON.</span><span class="k">GPU</span></div>
         <div><b>recorder</b><span>Records the event's livestream and cuts one clip and result per match from the broadcast overlay.</span><span class="k">same image</span></div>
-        <div><b>api</b><span>Accounts, roles, settings, picklists, notes, identity fixes, sync for clients.</span><span class="k">FastAPI + SQLite</span></div>
+        <div><b>api</b><span>Accounts, roles, settings, picklists, notes, robot corrections, sync for clients.</span><span class="k">FastAPI + SQLite</span></div>
         <div><b>web</b><span>Serves the app, the generated JSON and videos, after checking each request's session.</span><span class="k">nginx, port 7560</span></div>
       </div>
       <p>Browsers reach the web container over the LAN, Tailscale or a tunnel. Laptops with the Cyber-Scout Client and phones that saved an event keep a copy of the data and queue their changes. Tracking runs on the server, and on computers an admin adds as helpers.</p>
@@ -104,7 +104,7 @@
         <div><dt>Tracklet</dt><dd>A short, clean piece of one robot's path in field metres, cut wherever the bumper reads change team.</dd></div>
         <div><dt>Identity</dt><dd>Bumper numbers read by OCR, scored against the six teams; one integer program assigns tracklets to team paths. Each track has a whole-match and a per-frame confidence.</dd></div>
         <div><dt>Quarantine</dt><dd>Frames whose identity confidence is under 0.5 count as unobserved, and shots launched there are credited to no team. Nothing is guessed.</dd></div>
-        <div><dt>Identity fix</dt><dd>"Wrong team?" on a match page. A scout's fix waits for approval; a strategist's applies at once, on the worker's next build.</dd></div>
+        <div><dt>Robot correction</dt><dd>"Wrong team?" on a match page. A scout's correction waits in Check robots for a strategist; a strategist's applies at once, on the server's next build.</dd></div>
         <div><dt>Shot</dt><dd>One reconstructed FUEL flight: shooter, 3D launch point and velocity, landing, target hub, made / missed / pass, period, hub state, confidence.</dd></div>
         <div><dt>Verified video match</dt><dd>A match tracked by the current tracker in which the team's track has confidence 0.6 or more. Only these feed team numbers.</dd></div>
         <div><dt>Coverage tiers</dt><dd>3 or more verified matches: shown as fact. 1 or 2: shown grey, with the match list. None: hidden. Always "as of" the last verified match.</dd></div>

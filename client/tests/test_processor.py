@@ -1,4 +1,4 @@
-"""Processor mode ("Help process matches", csclient/processor.py) against the fake server + fake processing API.
+"""Processor mode ("Help with this computer", csclient/processor.py) against the fake server + fake processing API.
 Run:  python3 -m unittest discover -s client/tests -v"""
 import io
 import json
@@ -290,7 +290,7 @@ class TestNeeds(Base):
         self.assertEqual(Local(self.app, token=False).req("GET", "/client/v1/processing")[0], 403)
         code, h, b = self.c.req("GET", "/client/processing", raw=True)
         self.assertEqual(code, 200)
-        self.assertIn(b"Help process matches", b)
+        self.assertIn(b"Help with this computer", b)
         self.assertIn("script-src 'self'", h["Content-Security-Policy"])
         self.assertIn("cs_client=", " ".join(h.get_all("Set-Cookie")))
         code, h, b = self.c.req("GET", "/client/processing.js", raw=True)

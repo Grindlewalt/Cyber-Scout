@@ -2033,7 +2033,7 @@
      "sources"
     ],
     "summary": "Match video mode + livestream-only readiness (viewer+)",
-    "description": "video_mode: auto (per-match uploads, plus the livestream clip when the stream is trackable) or livestream\n(offseason: TBA gives the match list; every match is tracked from the recorded livestream, never an upload).\nchecks: GET .../readiness checks.\nsuggested / suggested_why: the default the Video page offers (livestream for an offseason event without\nmatch videos on TBA); chosen: an admin has set the mode (else the event runs on the default, auto).",
+    "description": "video_mode: auto (per-match uploads, plus the livestream clip when the stream is trackable) or livestream\n(offseason: TBA gives the match list; every match is tracked from the recorded livestream, never an upload).\nchecks: GET .../readiness checks.\nsuggested / suggested_why: the default the Video setup page offers (livestream for an offseason event without\nmatch videos on TBA); chosen: an admin has set the mode (else the event runs on the default, auto).",
     "operationId": "get_video_mode_app_v1_events__ev__video_mode_get",
     "parameters": [
      {
@@ -2161,7 +2161,7 @@
     "tags": [
      "sources"
     ],
-    "summary": "The event's webcasts listed on TBA, to add on the Video page (admin)",
+    "summary": "The event's webcasts listed on TBA, to add on the Video setup page (admin)",
     "description": "webcasts: TBA's YouTube / Twitch streams for the event, with `source` = the id of the source that already has\nthat link (null: not added yet) and `dismissed`.  No TBA key or TBA unreachable: an empty list and a `note`\n(the page just doesn't offer any), never an error.",
     "operationId": "tba_webcasts_app_v1_events__ev__sources_webcasts_get",
     "parameters": [
@@ -3779,11 +3779,11 @@
       "required": false,
       "schema": {
        "type": "boolean",
-       "description": "only changes: leave out sign-ins / sign-outs / failed sign-ins and raw request entries (http.*)",
+       "description": "only what people changed: leave out sign-ins / sign-outs / failed sign-ins, raw request entries (http.*) and the machines' own work (processing.*)",
        "default": false,
        "title": "Changes"
       },
-      "description": "only changes: leave out sign-ins / sign-outs / failed sign-ins and raw request entries (http.*)"
+      "description": "only what people changed: leave out sign-ins / sign-outs / failed sign-ins, raw request entries (http.*) and the machines' own work (processing.*)"
      }
     ],
     "responses": {
@@ -8532,7 +8532,7 @@
        "direct"
       ],
       "title": "Scout Overrides",
-      "description": "review (default): scouts' identity fixes wait for a strategist/admin; direct: applied at once"
+      "description": "review (default): scouts' robot corrections wait for a strategist/admin; direct: applied at once"
      }
     },
     "type": "object",

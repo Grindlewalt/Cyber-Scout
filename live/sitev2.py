@@ -36,6 +36,7 @@ def web_track_analytics(a):
     att = None if fu.get("n_shots") is None else (fu.get("n_made") or 0) + (fu.get("n_missed") or 0)
     auto_p = bp.get("auto") or {}
     return {
+        # every shot of the track; coverage.apply_credited adds scoring.credited: only the shots we are sure were this robot's
         "scoring": {
             "attempts": att, "made": fu.get("n_made"), "missed": fu.get("n_missed"),
             "passes": _g(fu, "passes", "n"), "accuracy": fu.get("accuracy"),
@@ -94,6 +95,20 @@ def _leaf(m, key, conf_scale=1.0):
     return {"v": x["mean"], "n": n, "conf": round(conf, 2), "trend": x.get("trend")}
 
 
+def credited_totals(per_match_web):
+    """The team's credited shots (coverage.credited) over its matches: totals, and means per match (None: no match has them)."""
+    cs = [c for c in ((x.get("scoring") or {}).get("credited") for x in per_match_web if x) if c]
+    if not cs:
+        return None
+    n, made, att, byp = len(cs), sum(c["made"] for c in cs), sum(c["attempts"] for c in cs), {}
+    for c in cs:
+        for p, v in (c["by_period"] or {}).items():
+            d = byp.setdefault(p, {"a": 0, "m": 0}); d["a"] += v["a"]; d["m"] += v["m"]
+    return {"n": n, "made": round(made / n, 2), "attempts": round(att / n, 2), "made_total": made, "attempts_total": att,
+            "accuracy_pooled": round(made / att, 3) if att else None,
+            "by_period": {p: {k: round(x / n, 2) for k, x in v.items()} for p, v in byp.items()}}
+
+
 def web_team_analytics(agg, per_match_web, id_conf=1.0):
     """analytics.team_aggregate() output (+ the per-match web trees) -> team analytics tree."""
     m = agg.get("metrics") or {}
@@ -121,7 +136,8 @@ def web_team_analytics(agg, per_match_web, id_conf=1.0):
                     "first_shot_teleop": L("fuel.time_first_shot_teleop_s"),
                     "made_total": made, "attempts_total": att,
                     "accuracy_pooled": round(made / att, 3) if att else None,
-                    "by_period": {p: {"a": round(v["a"] / nm, 2), "m": round(v["m"] / nm, 2)} for p, v in byp.items()}},
+                    "by_period": {p: {"a": round(v["a"] / nm, 2), "m": round(v["m"] / nm, 2)} for p, v in byp.items()},
+                    "credited": credited_totals(per_match_web)},
         "collection": {"intakes": L("fuel.intakes.n"), "per_min": L("fuel.intakes.per_min")},
         "movement": {"distance_m": L("movement.distance_m"), "mean_speed": L("movement.moving_speed_mean"),
                      "p95_speed": L("movement.moving_speed_p95"), "max_accel": L("movement.max_accel_p99"),
@@ -162,7 +178,7 @@ def event_q(team_web):
     """Compact per-team summary for the event table / compare / picklist."""
     a = team_web.get("analytics") or {}
     v = lambda *p: (_g(a, *p) or {}).get("v") if isinstance(_g(a, *p), dict) else _g(a, *p)
-    rel = a.get("reliability") or {}
+    rel, cr = a.get("reliability") or {}, _g(a, "scoring", "credited")
     return {"n": a.get("n"), "acc": _g(a, "scoring", "accuracy_pooled"), "made": v("scoring", "made"),
             "att": v("scoring", "attempts"), "fire": v("scoring", "fire_rate"), "volley": v("scoring", "volley_size"),
             "cycle": v("scoring", "cycle_s"), "intakes": v("collection", "intakes"),
@@ -170,7 +186,9 @@ def event_q(team_web):
             "automade": _g(a, "scoring", "by_period", "auto", "m"),
             "dead": round(rel.get("dead_matches", 0) / max(1, rel.get("n") or 1), 2) if rel else None,
             "role": _g(a, "role", "v"), "speed": v("movement", "p95_speed"), "dist": v("movement", "distance_m"),
-            "conf": team_web.get("id_conf")}
+            "conf": team_web.get("id_conf"),
+            "credited": {"made": cr["made"], "att": cr["attempts"], "acc": cr["accuracy_pooled"],
+                         "automade": (cr["by_period"].get("auto") or {}).get("m", 0)} if cr else None}
 
 
 # ------------------------------------------------------------------------------------------------ verified-only team files
@@ -183,14 +201,16 @@ def _imp():
     return AN, COV
 
 
-def patch_reliability(tf, ms):
-    """t/<team>.json matches[].analytics.reliability := the match file's (stops / dead by the shared rule)."""
+def patch_matches(tf, ms):
+    """t/<team>.json matches[].analytics := what the match file says by the shared rules (stops / dead, credited shots)."""
     for m in tf.get("matches") or []:
         d = ms.get(m.get("match"))
         k = next((i for i, t in enumerate((d or {}).get("tracks") or []) if t.get("team") == tf.get("key")), None)
         an = (d or {}).get("analytics") or []
         if m.get("analytics") and k is not None and k < len(an) and an[k]:
             m["analytics"]["reliability"] = an[k].get("reliability")
+            if (an[k].get("scoring") or {}).get("credited") and m["analytics"].get("scoring"):
+                m["analytics"]["scoring"]["credited"] = an[k]["scoring"]["credited"]
 
 
 def patch_event_matches(evj, ms):
@@ -209,8 +229,8 @@ def verified_team_files(DATA, ev, log=print):
     """Rewrite site/api/<ev>/t/<team>.json aggregates from VERIFIED matches only (trust rule in live/coverage.py: v2 tracker
     and team_conf >= 0.6).  Unverified matches stay in `matches[]` (flag verified: false, replay links) but feed nothing:
     analytics, shots_map, intakes_map, heat, autos and routines are rebuilt from the verified ones; event.json teams[].q too.
-    Also finishes what needs the whole match file: stops / dead per robot (m/<key>.json, t/<team>.json) and event.json
-    matches[] id_low / fuel_seen_share.
+    Also finishes what needs the whole match file: stops / dead and credited shots per robot (m/<key>.json, t/<team>.json),
+    event.json matches[] id_low / fuel_seen_share.
     Pure post-processing of the files build_site wrote (+ DATA/events/<ev>/analytics/<k>.json for the raw per-track metrics)."""
     import json
     import os
@@ -231,7 +251,7 @@ def verified_team_files(DATA, ev, log=print):
         if fn.endswith(".json") and not fn.endswith(".fuel.json"):
             d = rd(os.path.join(mdir, fn))
             if d and d.get("key"):
-                if COV.apply_stops(d):
+                if COV.apply_stops(d) | COV.apply_credited(d):        # (| : both run)
                     wr(os.path.join(mdir, fn), d)
                 ms[d["key"]] = d
     ver = {k: COV.verified_teams(d) for k, d in ms.items()}
@@ -292,7 +312,7 @@ def verified_team_files(DATA, ev, log=print):
         tf["verified_n"] = len(shorts)
         for m in tf.get("matches") or []:
             m["verified"] = m.get("match") in set(keys)
-        patch_reliability(tf, ms)
+        patch_matches(tf, ms)
         tf["id_conf"] = round(float(np.mean(confs)), 2) if confs else None
         tf["team_conf"] = tf["id_conf"]
         tf["analytics"] = None

@@ -1187,7 +1187,7 @@ def auto_setup(video, t1=190.0, log=print, overlays=None, source_id=None):
     -> dict(camera, layout, view_ref, overlays, report, poses, p (the wizard parameter vector of the camera, for
     calibrate.overlay_lines), frame (a mid-clip BGR frame)).  camera / view_ref / p are None when no fixed view was
     found (report["fixed_why"] says why): process(dynamic=True) then still locates robots from every camera, with no
-    fuel / shots.  live/sources.py job_auto_setup runs it on a recorded clip of a stream (Video page: Accept)."""
+    fuel / shots.  live/sources.py job_auto_setup runs it on a recorded clip of a stream (Video setup page: Accept)."""
     import layout as LY
     import livestream as LS
     tt = time.time()
@@ -1226,7 +1226,7 @@ def auto_setup(video, t1=190.0, log=print, overlays=None, source_id=None):
         tags = CAL.detect_tags_frames(grays)
         tags = {k: v for k, v in tags.items() if not _in_masks(v["center"], overlays)}
         vec = np.r_[p0.f, 1.0, p0.cx, p0.cy, p0.D[0], 0.0, p0.rv, p0.C, 0.0]
-        # robust (a tag that moved / isn't mounted is left out: calibrate.wizard_fit), as the Video page's wizard
+        # robust (a tag that moved / isn't mounted is left out: calibrate.wizard_fit), as the Video setup page's wizard
         pfit, rep = CAL.wizard_fit(W, H, tags, None, None, p_init=vec, robust=True)
         out = lambda r: {d["id"] for d in r.get("dropped_tags") or []}
         if pfit is not None:                    # the wizard's second pass: tags near where the first fit puts them

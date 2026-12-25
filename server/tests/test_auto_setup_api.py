@@ -1,4 +1,4 @@
-"""Automatic set-up of a stream on the Video page: GET/POST /events/{ev}/sources/{sid}/auto-setup, .../overlay.jpg,
+"""Automatic set-up of a stream on the Video setup page: GET/POST /events/{ev}/sources/{sid}/auto-setup, .../overlay.jpg,
 .../accept (camera + layout + view like the wizard's accept, audited), PATCH dynamic (true / false / null = auto),
 .../confirm and .../undo of one that was accepted by itself, and what GET /sources and the readiness checks say about it.  The candidate files are written by hand here
 (the job itself: tests/test_auto_setup.py)."""

@@ -24,6 +24,13 @@ def _json_obj(b):
     return d if isinstance(d, dict) else None
 
 
+def picklist_own(d):
+    """What a picklist decides as a whole (stars, do-not-pick, order, weights; taken marks and tiers merge team by team):
+    the same list as server/routers/scouting.py _pl_list and web/sync.js plOwn."""
+    d = d if isinstance(d, dict) else {}
+    return set(d.get("stars") or []), set(d.get("dnp") or []), d.get("order") or [], d.get("weights") or {}
+
+
 def normalize_server(url) -> str:
     """'scout.example.org' -> 'https://scout.example.org'; strips the path; rejects credentials / odd schemes."""
     if not isinstance(url, str):
@@ -317,7 +324,8 @@ class LocalDB:
     def rebase_picklist(self, path, after_id, old_base, new_version, server):
         """A picklist save based on `old_base` was accepted as `new_version`: later queued saves of the same list made
         on top of it (same base) now build on the new version instead of conflicting with it. A row already tried
-        gets a new Idempotency-Key (its body changes). -> rows rebased."""
+        gets a new Idempotency-Key (its body changes). -> rows rebased. Only when the server stored the list as it was
+        sent (sync._rebase_after checks that with picklist_own)."""
         n = 0
         with self.lock:
             rows = self.db.execute("SELECT * FROM outbox WHERE state='queued' AND method='PUT' AND path=? AND id>? "

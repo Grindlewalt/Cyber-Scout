@@ -7,7 +7,7 @@
 Starts it with --no-browser on 127.0.0.1:<free port> with a throwaway data folder, then checks, like the page does:
   GET  /                    the bundled web app is served (and sets the cs_client cookie the control API requires)
   GET  /client/v1/status    {"client": true, "version": ...}
-  GET  /client/processing   the Help process matches page; GET /client/v1/processing: the GPU check ran inside the
+  GET  /client/processing   the Help with this computer page; GET /client/v1/processing: the GPU check ran inside the
                             executable (an answer either way: "usable" or why not) and the set-up has a plan
   --join <a wrong key>      exits 2 with one plain line (the way a machine is added without a browser)
   POST /client/v1/test      (only with --server) the server's public GET /app/v1/info answers: read-only, no sign-in.
@@ -119,7 +119,7 @@ def main(argv=None):
 
         with op.open(base + "/client/processing", timeout=10) as r:
             pg = r.read()
-        check("GET /client/processing", r.status == 200 and b"Help process matches" in pg)
+        check("GET /client/processing", r.status == 200 and b"Help with this computer" in pg)
         pr, t1 = {}, time.time()
         while time.time() - t1 < 60:                      # the GPU check runs in a thread at start
             with op.open(base + "/client/v1/processing", timeout=30) as r:

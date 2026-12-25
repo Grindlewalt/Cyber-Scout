@@ -1,4 +1,4 @@
-# One-click updates (Admin → Updates)
+# One-click updates (Admin → Status)
 
 The **Update** button in Admin is backed by a small program on the server, `cs-updater.py`, run by systemd
 as the owner of the stack folder (a normal user in the `docker` group, never root). The web app has no docker
@@ -68,7 +68,7 @@ Removing the units keeps `<stack>/updater/` (state, log, DB backups, key); delet
   nothing is rebuilt.
 * An update never edits `.env` (only **env** below does). It writes nothing in `data/` except the status file; the
   database backup goes to `updater/backups/`. Only one run happens at a time (`flock`).
-* **env** (Admin → Server): changes a few `.env` keys. Only the keys in `ENV_KEYS` (`cs-updater.py`) can be named:
+* **env** (Admin → Settings): changes a few `.env` keys. Only the keys in `ENV_KEYS` (`cs-updater.py`) can be named:
   GPU cards and extra tracking jobs, memory caps, preview videos, YouTube over IPv4, link checks / allowed private
   hosts, the livestream recorder and its disk budget, time zone, session lengths. Never secrets, ports, paths, user
   ids or compose files. Each value is checked against its kind (on/off, a number in range, a choice, or a fixed
@@ -83,8 +83,8 @@ Removing the units keeps `<stack>/updater/` (state, log, DB backups, key); delet
 * **Containers** (read-only): every run (once a minute) copies each container's state from `docker compose ps -a` +
   `docker inspect` into the status file (`services`: service, state, exit code, Docker's error, OOM, restarts, start /
   stop times, the last log lines of one that stopped with an error; `services_at`). A container that can't start (a
-  GPU passthrough error, say) never writes anything itself, so this is how the app can say why: Admin → Server →
-  Containers, and the "The worker isn't running" notice, both with the reason and fix in plain words. From a shell:
+  GPU passthrough error, say) never writes anything itself, so this is how the app can say why: Admin → Settings →
+  This server's own settings → Containers, and the notice that the tracker isn't running, both with the reason and fix in plain words. From a shell:
   `cs-updater.py --stack DIR services` (exit 1 when one isn't running).
 * The health check waits for every container of every service that should run (a processor service scaled to 0 has
   none; one scaled to 2 has two) and ignores leftover `docker compose run` containers.

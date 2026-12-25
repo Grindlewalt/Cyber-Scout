@@ -519,12 +519,23 @@ def _an(r, *path):
     return d
 
 
+def _auto_made(r):
+    """FUEL made in auto, only shots credited to this robot (data._robot_shots); None when none was seen."""
+    a = (r.get("by_period") or {}).get("auto") or {}
+    return a["made"] if a.get("att") or a.get("pass") else None
+
+
+def _accuracy(r):
+    """Share of its credited shots that went in (every shot of its track in site files from before scoring.credited)."""
+    return _an(r, "scoring", "credited", "accuracy") if _an(r, "scoring", "credited") else _an(r, "scoring", "accuracy")
+
+
 DESC = {   # name -> extractor on a robot-match record
     "fire_rate": lambda r: _an(r, "scoring", "fire_rate"),
     "volley_size": lambda r: _an(r, "scoring", "volley_size"),
     "volley_max": lambda r: _an(r, "scoring", "volley_max"),
     "cycle_s": lambda r: _an(r, "scoring", "cycle_s"),
-    "accuracy": lambda r: _an(r, "scoring", "accuracy"),
+    "accuracy": _accuracy,
     "shot_dist_m": lambda r: _an(r, "scoring", "dist_mean"),
     "on_move_rate": lambda r: _an(r, "scoring", "on_move_rate"),
     "passes": lambda r: _an(r, "scoring", "passes"),
@@ -535,7 +546,7 @@ DESC = {   # name -> extractor on a robot-match record
     "defended_s": lambda r: _an(r, "defended", "time_s"),
     "congestion": lambda r: _an(r, "congestion"),
     "stalls": lambda r: _an(r, "reliability", "stalls"),
-    "auto_made": lambda r: _an(r, "auto", "made"),
+    "auto_made": _auto_made,
     "first_shot_teleop": lambda r: _an(r, "scoring", "first_shot_teleop"),
 }
 
@@ -675,7 +686,7 @@ def _fit_routines(E, prior, teams):
                 a = "red" if t in m["teams"]["red"] else "blue"
                 st = m["teams"][a].index(t) + 1
                 vr = vid_w.get((k, t))
-                am = _an(vr, "auto", "made") if vr else None
+                am = _auto_made(vr) if vr else None
                 res.append({"routine": r["id"], "name": r["name"], "match": k, "station": st,
                             "auto_made": am, "w": vr["w"] if vr else 0.0,
                             "auto_tower": m[a]["auto_tower"][st - 1]})

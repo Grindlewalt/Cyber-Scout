@@ -42,7 +42,7 @@ class SecurityOut(BaseModel):
         description="where accounts without a password may sign in: never | lan (direct from a private/Tailscale "
                     "address, not through the tunnel; default) | everywhere")
     scout_overrides: Literal["review", "direct"] = Field(
-        description="review (default): scouts' identity fixes wait for a strategist/admin; direct: applied at once")
+        description="review (default): scouts' robot corrections wait for a strategist/admin; direct: applied at once")
 
 
 class SecurityPatch(BaseModel):
@@ -120,12 +120,12 @@ def list_audit(user_id: int | None = Query(None), action: str | None = Query(Non
                                          "'none' (changes not tied to one: accounts, settings, sign-ins)"),
                since: float | None = Query(None, description="unix seconds"), before_id: int | None = Query(None),
                via: Literal["lan", "public"] | None = Query(None), limit: int = Query(100, ge=1, le=500),
-               changes: bool = Query(False, description="only changes: leave out sign-ins / sign-outs / failed sign-ins "
-                                     "and raw request entries (http.*)"),
+               changes: bool = Query(False, description="only what people changed: leave out sign-ins / sign-outs / failed "
+                                     "sign-ins, raw request entries (http.*) and the machines' own work (processing.*)"),
                user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
     q, a = "SELECT * FROM audit_log WHERE 1=1", []
     if changes: q += (" AND action NOT IN ('auth.login','auth.login_failed','auth.key_login','auth.key_login_failed',"
-                      "'auth.logout') AND action NOT LIKE 'http.%'")
+                      "'auth.logout') AND action NOT LIKE 'http.%' AND action NOT LIKE 'processing.%'")
     if user_id is not None: q += " AND user_id=?"; a.append(user_id)
     if action: q += " AND action LIKE ? ESCAPE '\\'"; a.append(action.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
     if event == "none": q += " AND event IS NULL"

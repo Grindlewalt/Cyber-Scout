@@ -4,7 +4,7 @@ The Cyber-Scout web app on a laptop, **with a full local copy of the server's da
 venue Wi-Fi doesn't. Part 2 of [docs/SYNC.md](../docs/SYNC.md). The client downloads what the server has built
 (site JSON, optionally videos) and queues your changes while you're offline. A laptop with a GPU can also **help
 process matches** (track match video for the server), and any laptop can **record the stream and send match clips**
-(Recording only); see [Help process matches](#help-process-matches-processor-mode).
+(Recording only); see [Help with this computer](#help-with-this-computer-processor-mode).
 
 ```
 browser ──► http://127.0.0.1:7600  (Cyber-Scout Client, this folder)
@@ -85,8 +85,8 @@ Each file has a `.sha256` next to it (`shasum -a 256 -c <file>.sha256` / `sha256
 * **Linux**: `chmod +x cyberscout-client-linux-x64 && ./cyberscout-client-linux-x64` (add `--no-browser` on a
   machine without a desktop).
 
-**To help process matches** (optional): open `http://127.0.0.1:7600/client/processing` (or Settings → Help process
-matches → the link) and press **Start helping**. It checks the graphics card first:
+**To help with this computer** (optional): open **This device** in the app (or
+`http://127.0.0.1:7600/client/processing`) and press **Start helping**. It checks the graphics card first:
 
 | computer | tracking | what it downloads once |
 |---|---|---|
@@ -140,7 +140,7 @@ install on the same computer needs its own `--data` and `--port`.
    works once; the installers' `--key` / `CS_KEY` and the Connect page's `#/connect?k=…` use it, the control API is
    `POST /client/v1/login-key`). The client signs itself in; the browser page never sees the server session. The data
    downloads in the background; the app is usable meanwhile.
-5. Later changes are in **Settings → Connection**: the server, sign out, **Videos** (**None**: data only, the default;
+5. Later changes are in **This device → Connection**: the server, sign out, **Videos** (**None**: data only, the default;
    **Previews**: a ≈480p copy of every match video, ≈27 MB per match; **Full videos**: everything the server keeps,
    GBs per event: the option shows the size first and asks before downloading), **Competitions** (default: every one
    the server follows; untick one to stop syncing it, then **Remove from this computer** to delete its local copy),
@@ -204,10 +204,11 @@ The web app itself (39 files, 1.8 MB) mirrors in 14 s on the slow link, once per
 * **One picklist save per list**: a picklist save replaces a still-unsent save of the same list made on the same
   version (it keeps that one's place in the queue and takes the new key). If the earlier one was already tried, the
   later one stays separate and is **rebased** onto the version the earlier one creates once it is accepted (only
-  saves made on that same base version: a save made after a newer version was seen is left alone). So any number of
+  saves made on that same base version, and only when the server stored the list as it was sent: after a merge with
+  someone else's list the later save keeps its base, so the server compares it and theirs isn't lost). So any number of
   offline clicks end as one change, not as conflicts with yourself.
 * `409` conflicts (a picklist someone else saved meanwhile) are kept, shown in `status.errors` (`kind:"conflict"`,
-  with the server's answer incl. the current version) and, with their buttons, in the Connection sheet and Settings →
+  with the server's answer incl. the current version) and, with their buttons, in the Connection sheet and This device →
   Connection → Changes waiting. The card says who saved and what each choice drops; nothing is merged: **Save mine
   over theirs** replaces their list with yours (theirs stays in the picklist history), **Use theirs** drops yours.
   Other rejected changes (`kind:"failed"`, e.g. 403 lockdown, 422) are listed with **Try again** / **Discard**. A
@@ -219,11 +220,11 @@ The web app itself (39 files, 1.8 MB) mirrors in 14 s on the slow link, once per
 * Videos never fill the disk: a media sync keeps 2 GB free (it downloads what fits, smallest first, and says how much
   was left out in `status.errors`, `kind:"media"`).
 
-## Help process matches (processor mode)
+## Help with this computer (processor mode)
 
 Tracking one match takes the server about 3.5 minutes from a fixed wide camera, 7.5 to 9.5 from a moving program feed
 (RTX 3060). Any computer running the client can share that work:
-**Help process matches** makes it claim the next match the server would track, download its livestream clip, run
+**Help with this computer** makes it claim the next match the server would track, download its livestream clip, run
 the server's own pipeline on it and upload the results. A computer without a usable graphics card records livestreams
 for the server instead. The server publishes them as if its worker had tracked the
 match (and keeps the clip in `MEDIA/<ev>/<key>.mp4`). Server side: `server/routers/processing.py`.
@@ -460,7 +461,7 @@ local `cs_csrf` cookie (the client's own token — the server's CSRF token and s
 | `GET outbox` | `[{id, key, method, path, created, updated, state:"queued"\|"sending"\|"conflict"\|"failed", attempts, status, error, body, response, server}]` |
 | `DELETE outbox/<id>` | `204`; `404` unknown; `409` while it is being sent |
 | `DELETE events/<ev>` | delete this computer's copy of a competition that isn't synced any more → `200 {ok, freed}`; `409` while it is still synced or a sync runs |
-| `GET processing`, `PUT processing`, `POST processing/start`, `POST processing/leave`, `POST processing/setup`, `POST processing/{bench,netcheck,gpu}` | processor mode, see [Help process matches](#help-process-matches-processor-mode) |
+| `GET processing`, `PUT processing`, `POST processing/start`, `POST processing/leave`, `POST processing/setup`, `POST processing/{bench,netcheck,gpu}` | processor mode, see [Help with this computer](#help-with-this-computer-processor-mode) |
 
 ## Stop and uninstall
 
@@ -524,7 +525,7 @@ web/v-<version>/   the server's web app; web/current.json names the one in use
 parts/             partial downloads being resumed (removed after 2 days)
 logs/client.log    rotating log (1 MB × 5)
 processing/…       processor mode: pipeline code, model, venv + its Python + uv, benchmark, recordings,
-                   work dir, logs (see Help process matches; delete processing/ to remove all of it)
+                   work dir, logs (see Help with this computer; delete processing/ to remove all of it)
 ```
 
 Deleting the folder resets the client (queued changes are lost). Deleting `site/` and `state/` forces a full resync.
@@ -543,7 +544,7 @@ Deleting the folder resets the client (queued changes are lost). Deleting `site/
 * **Sync stuck / weird data** — look at `logs/client.log`; `status.errors` has the last error per event. Delete
   `state/<ev>.json` to make that event resync from scratch (files already present and correct are not downloaded
   again: they are re-hashed).
-* **A change won't go through** — click the connection pill (or Settings → Connection → Changes waiting): conflicts
+* **A change won't go through** — click the connection pill (or This device → Connection → Changes waiting): conflicts
   and rejected changes stay there, with their buttons, until you resolve or discard them.
 
 ## Development

@@ -46,7 +46,7 @@ MATCHES_MAX = 60               # matches listed per group of the queue (the coun
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 SETTLED = ("not_played",)                  # not a queue item: nothing to track yet
 TRACKABLE = ("queued", "retry")            # waits only for a free machine
-VIDEO_KIND = {"frames": "Getting frames for the Video page", "suggest": "Looking at the video's layout",
+VIDEO_KIND = {"frames": "Getting pictures for Video setup", "suggest": "Looking at the video's layout",
               "auto_setup": "Setting up the video", "detect": "Finding the camera", "calibrate": "Finding the camera",
               "scan": "Looking for match videos"}
 
@@ -311,6 +311,6 @@ def finished(c, days=7):
             ok = st["state"] == "done"
             out.append(dict(ev=ev, key=key, label=_label(key), ok=ok, at=at, took_s=_num(st.get("took_s")), by=_text(st.get("by"), 80),
                             machine=_text(st.get("machine"), 80), error=None if ok else
-                            (_text(st.get("note") or st.get("error"), 300) or "tracking failed; see the worker log")))
+                            (_text(st.get("note") or st.get("error"), 300) or "tracking failed: its log says why (Machines, This server)")))
     out.sort(key=lambda x: -x["at"])
     return out

@@ -441,15 +441,15 @@ def describe(info):
         info.update(status="ok", why=f"Camera checked against {n} field tags: it hasn't moved ({moved:.1f} px).")
     elif info.get("applied") and info.get("few_tags"):
         info.update(status="drift_unfixed", why=f"The camera moved about {deg:.1f}° but only {n - k} field tags could "
-                                                 "be used, too few to re-aim it reliably: run Auto-calibrate on this "
+                                                 "be used, too few to re-aim it reliably: set the camera up again on this "
                                                  "match's video.")
     elif info.get("applied") and res is not None and res <= OK_PX:
         info.update(status="re_aimed", why=f"Camera moved about {moved:.0f} px ({deg:.1f}°){zs} since the last match; "
                                             f"re-aimed automatically on {used} ({res:.1f} px).")
     elif info.get("applied"):
         info.update(status="drift_unfixed", why=f"The camera moved about {deg:.1f}°{zs} and could only be re-aimed to "
-                                                 f"within {res:.1f} px: run Auto-calibrate on this match's video.")
+                                                 f"within {res:.1f} px: set the camera up again on this match's video.")
     else:
         info.update(status="drift_unfixed", why=f"The camera moved more than it could be re-aimed (about {deg:.1f}°): "
-                                                 "run Auto-calibrate on this match's video.")
+                                                 "set the camera up again on this match's video.")
     return info

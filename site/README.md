@@ -31,7 +31,7 @@ District Sammamish) and opening on the Dashboard at the **Sunday 09:00 replay**.
   "Demo visitor" with the strategist role, the competition list, empty notes; the picklist saves in this browser
   only; every other change gets a plain "read-only demo" answer. Nothing is sent anywhere.
 * `demo-tail.js` (after the app): pages whose data isn't copied (other match recordings, notes, admin, machines, video
-  setup, identity fixes, account) show a friendly "isn't in the demo" panel in the app's own style; "Sign out" becomes
+  setup, check robots, account) show a friendly "isn't in the demo" panel in the app's own style; "Sign out" becomes
   "Leave demo". Links to match recordings are tagged "in demo" (the included ones) or dimmed with a tooltip (the rest).
 * `demo.css`, plus a generated `demo-config.js` (event, replay time, which snapshots / teams / matches are included).
 

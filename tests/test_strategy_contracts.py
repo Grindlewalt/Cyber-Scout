@@ -232,3 +232,73 @@ def test_last_match_in_plain_words():
     # their short stop is noise, a parked shooter is no stop, ours counts
     V = {"video": {"robot": [rob("frc4", "blue", 16, 0), rob("frc3", "red", 60, 20), rob("frc2", "red", 24, 0)]}}
     assert MD.last_match(m, S, "frc1", V, "Q9")["lines"][-1] == "Our partner 2 stood still for 24 s."
+
+
+# ------------------------------------------------------------------------------------------ credited shots
+def shot(outcome, period="shift1", idx=0, team="frc1", target="red_hub", **kw):
+    return {"shooter": {"kind": "robot", "track_idx": idx}, "team": team, "outcome": outcome, "period": period, "target": target, **kw}
+
+
+def credit_match():
+    """robot 1's track has seven shots; two of them were taken while it could have been another robot"""
+    shots = [shot("made", "auto"), shot("made", hub_active=False), shot("missed"), shot("missed", target="blue_hub"), shot("pass"),
+             shot("made", unattributed=True), shot("made", team=None), shot("made", idx=1, team="frc2"), shot(None)]
+    return {"tracks": [{"idx": 0, "team": "frc1", "alliance": "red"}, {"idx": 1, "team": "frc2", "alliance": "red"}], "shots": shots,
+            "analytics": [{"scoring": {"made": 4, "attempts": 6}, "reliability": {}}, None]}
+
+
+def test_credited_shots_stand_next_to_all_shots():
+    m = credit_match()
+    assert COV.apply_credited(m) is True and COV.apply_credited(m) is False
+    sc = m["analytics"][0]["scoring"]
+    assert (sc["made"], sc["attempts"]) == (4, 6)                                   # every shot of the track: as it was
+    assert sc["credited"] == {"made": 2, "missed": 1, "attempts": 3, "passes": 2, "accuracy": .667, "points": 1,
+                              "by_period": {"auto": {"a": 1, "m": 1}, "shift1": {"a": 2, "m": 1}}}
+    assert m["analytics"][1] is None
+    m = dict(credit_match(), shots=None)                                            # shots not tracked: no claim, not a zero
+    assert COV.credited(m, 0) is None and COV.apply_credited(m) is False and "credited" not in m["analytics"][0]["scoring"]
+
+
+def test_credited_shots_reach_team_files_and_the_event_table():
+    m = credit_match(); COV.apply_credited(m)
+    row = {"match": "e_qm1", "verified": True, "analytics": {"scoring": {"made": 4, "attempts": 6}, "reliability": {}}}
+    tf = {"key": "frc1", "matches": [row]}
+    sitev2.patch_matches(tf, {"e_qm1": m})
+    assert row["analytics"]["scoring"] == {"made": 4, "attempts": 6, "credited": m["analytics"][0]["scoring"]["credited"]}
+    two = [row["analytics"], {"scoring": {"credited": {"made": 1, "attempts": 1, "by_period": {"auto": {"a": 1, "m": 1}}}}}, None]
+    tot = sitev2.credited_totals(two)
+    assert tot == {"n": 2, "made": 1.5, "attempts": 2.0, "made_total": 3, "attempts_total": 4, "accuracy_pooled": .75,
+                   "by_period": {"auto": {"a": 1.0, "m": 1.0}, "shift1": {"a": 1.0, "m": .5}}}
+    q = sitev2.event_q({"analytics": {"n": 2, "scoring": {"credited": tot}}})
+    assert q["credited"] == {"made": 1.5, "att": 2.0, "acc": .75, "automade": 1.0}
+    assert sitev2.credited_totals([{"scoring": {"made": 4}}]) is None and sitev2.event_q({"analytics": {}})["credited"] is None
+
+
+# ------------------------------------------------------------------------------------------ how to defend it
+def test_advice_says_it_in_plain_words_with_its_evidence():
+    from types import SimpleNamespace
+    p = lambda n=0, succ=0, sig=0, ratio=None: {"n": n, "tested": n, "succ": succ, "sig": sig, "ratio": ratio}
+    B = SimpleNamespace(pts_rate=.5, act_s=408.0)
+    sp = {"lanes": {"own": {"n": 47, "counts": {"trench_L": 17, "bump_R": 12}}}, "first_shot": {"moving": .24, "n": 26}}
+    on = {"active": p(4), "inactive": p()}
+    by = lambda **kw: dict({m: p() for m in SC.METHODS}, **{k.replace("_", "-"): v for k, v in kw.items()})
+    a = SC._advice("frc4911", [1] * 4, by(contact=p(4, 1, 1, .43), shadow=p(3, 0, 0, .96)), {"hub left": p(1, 0, 0, .44)}, on, B, sp)
+    assert a == ["Undefended, 4911 scores 30 points a minute while its hub is on (408 s on video).",
+                 "Returns to its zone most often through the trench on the driver's left (17 of 47 times): a place to meet it.",
+                 "Starts most volleys from a stop (24% of 26 were on the move).",
+                 "Contact (pushing) cut its scoring to 43% of usual (4 times, 1 of them clearly; more than chance).",
+                 "Shadow (following it closely) did not slow it (96% of its usual scoring, 3 times).",
+                 "Most effective spot: hub left (44% of its usual scoring, once)."]
+    say = lambda **kw: SC._advice("frc1", [1], by(**kw), {}, on, B, {})[1]
+    assert say(pin=p(1, 1, 0, .2)) == "Pin (holding it in place) cut its scoring to 20% of usual (once; a hint, no proof)."
+    assert say(zone_denial=p(2, 0, 0, .6)).endswith("to 60% of usual (2 times; could be chance).")
+    assert SC._advice("frc1", [], by(), {}, on, B, {})[-1].startswith("Never defended in the tracked matches")
+
+
+def test_the_model_counts_only_credited_shots():
+    from live.strategy import model as MO
+    r = {"an": {"scoring": {"accuracy": .9, "credited": {"accuracy": .5}}, "auto": {"made": 30}}, "by_period": {"auto": {"att": 12, "made": 8, "pass": 0}}}
+    assert (MO.DESC["accuracy"](r), MO.DESC["auto_made"](r)) == (.5, 8)
+    assert MO.DESC["accuracy"]({"an": {"scoring": {"accuracy": .9}}}) == .9            # a site file from before the field
+    assert MO.DESC["accuracy"]({"an": {"scoring": {"accuracy": .9, "credited": {"accuracy": None}}}}) is None      # fewer than 3 credited
+    assert MO.DESC["auto_made"]({"by_period": {"auto": {"att": 0, "made": 0, "pass": 0}}}) is None and MO.DESC["auto_made"]({}) is None
