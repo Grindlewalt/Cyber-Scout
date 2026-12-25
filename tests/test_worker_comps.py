@@ -1,4 +1,4 @@
-"""Worker with several competitions: live one first, a finished event's backlog never holds up today's matches,
+"""Worker with several competitions: live one first, one match per pass so a backlog never holds up today's matches,
 per-competition calibration gate, team number from the app settings. Pure file fixtures (no video, no network)."""
 import json
 import os
@@ -30,29 +30,37 @@ def W(tmp_path, monkeypatch):
 
 def test_comp_order_live_first(W):
     evs = ["2026older", "2026next", "2026unknown", "2026old", "2026live2", "2026live"]
-    order, live = W.comp_order(evs, FakeTBA(), today="2026-10-12")
-    assert order == ["2026live", "2026live2", "2026next", "2026old", "2026older", "2026unknown"]
-    assert live == {"2026live", "2026live2"}
-    order, live = W.comp_order(evs, FakeTBA(), today="2026-12-01")
-    assert order[:3] == ["2026next", "2026live2", "2026live"] and live == set()
+    assert W.comp_order(evs, FakeTBA(), today="2026-10-12") == \
+        ["2026live", "2026live2", "2026next", "2026old", "2026older", "2026unknown"]
+    assert W.comp_order(evs, FakeTBA(), today="2026-12-01")[:3] == ["2026next", "2026live2", "2026live"]
 
 
-def test_sync_all_caps_backlog_while_a_comp_is_live(W, monkeypatch):
-    calls = []
-    monkeypatch.setattr(W, "sync", lambda ev, tba, cap=None: calls.append((ev, cap)) or ev == "2026old")
-    monkeypatch.setattr(W, "comp_order", lambda evs, tba: (["2026live", "2026old"], {"2026live"}))
-    assert W.sync_all(["2026old", "2026live"], FakeTBA()) is True         # old has more -> come back soon
-    assert calls == [("2026live", None), ("2026old", W.BACKLOG_BATCH)]
+def test_sync_all_tracks_one_match_per_pass_live_event_first(W, monkeypatch):
+    calls, left = [], {"2026live": 1, "2026old": 2}
+
+    def sync(ev, tba, cap=None):
+        calls.append((ev, cap))
+        if not cap or not left[ev]: return False
+        left[ev] -= 1; return True
+    monkeypatch.setattr(W, "sync", sync); monkeypatch.setattr(W, "_SYNCED", {})
+    monkeypatch.setattr(W, "comp_order", lambda evs, tba: ["2026live", "2026old"])
+    evs = ["2026old", "2026live"]
+    assert W.sync_all(evs, FakeTBA()) is True
+    assert calls == [("2026live", 1), ("2026old", 0)]                     # one tracked: the other one's pages only
     calls.clear()
-    monkeypatch.setattr(W, "comp_order", lambda evs, tba: (["2026old"], set()))
-    W.sync_all(["2026old"], FakeTBA())
-    assert calls == [("2026old", None)]                                   # nothing live: no cap (as before)
+    assert W.sync_all(evs, FakeTBA()) is True and calls == [("2026live", 1), ("2026old", 1)]
+    calls.clear()                                                         # the next pass looks at the live one first again
+    assert W.sync_all(evs, FakeTBA()) is True and W.sync_all(evs, FakeTBA()) is False
+    calls.clear(); left["2026live"] = 1
+    assert W.sync_all(evs, FakeTBA()) is True and calls == [("2026live", 1)]      # the other one's pages are fresh enough
+    W._SYNCED["2026old"] -= W.OTHERS_S
+    calls.clear(); left["2026live"] = 1
+    W.sync_all(evs, FakeTBA()); assert calls[-1] == ("2026old", 0)
     # one competition failing never stops the others
     calls.clear()
-    monkeypatch.setattr(W, "comp_order", lambda evs, tba: (["2026live", "2026old"], {"2026live"}))
     monkeypatch.setattr(W, "sync", lambda ev, tba, cap=None: (_ for _ in ()).throw(RuntimeError("boom"))
                         if ev == "2026live" else calls.append(ev))
-    W.sync_all(["2026live", "2026old"], FakeTBA())
+    W.sync_all(evs, FakeTBA())
     assert calls == ["2026old"]
 
 

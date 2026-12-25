@@ -63,10 +63,15 @@ Our team is the one in Admin → Settings, else `DASH_TEAM`.
   "model": {"backtest_asof": {"n", "through", "asof", "min_n", "what", "n_with_video",     // how good we were at this event
                               "brier": {"blend", "no_video", "epa", "coin"}, "accuracy": {"blend", "epa"},
                               "blend_minus_epa": {"mean", "ci90"}, "video_increment": {"mean", "ci90"},
-                              "auto_bias_recent": {"mean", "n_alliances", "from", "to"}},
+                              "auto_bias_recent": {"mean", "n_alliances", "from", "to"},
+                              "rp": null | {bonus: {"n", "said", "got", "off"}, "text"}},  // alliances, sum of our odds, how many earned it
+            "bonus_need": NEED,                                                            // also in rankings.json
             "backtest",                                                                    // an old fixed reference, not shown
             "epa_source", "n_matches_used", "video_matches_used", "sims", "notes", "build_s"} }
 ```
+
+`NEED` = `{bonus: {"need", "need_basis"}}`: what a bonus RP takes at this event (`rank.bonus_need`). `need_basis` is `"assumed"` (the rules table for the event's
+level, or what the results so far allow) until posted quals settle it (`"results"`). Pages show this number and never write one themselves.
 
 ### `PLAN`
 
@@ -85,7 +90,7 @@ Our team is the one in Admin → Settings, else `DASH_TEAM`.
 
   "queue": {                                                     // what the drive team needs, in short sentences ("text")
     "mode": "win" | "goal",                                      // goal: the match is all but decided, so play for a bonus point
-    "lever": null | {"bonus", "needed", "unit", "expected", "lo", "hi", "p", "text"},
+    "lever": null | {"bonus", "need", "need_basis", "needed", "unit", "expected", "lo", "hi", "p", "text"},      // needed = need
     "win_prob", "win_prob_epa", "models_disagree",
     "auto": {"p_win_auto", "our_expected", "their_expected", "if_won" | "if_lost": {"our_active", "defend_in", "win_prob"},
              "history": {team: [{"match", "alliance_auto"}]}, "history_alliance_avg": {"us", "them"}, "recent_bias", "caution"?, "text"},
@@ -94,7 +99,7 @@ Our team is the one in Admin → Settings, else `DASH_TEAM`.
     "defenders": {"teams": [{"team", "n_video", "n_defended", "matches", "avg_defense_s", "tier", "label"}], "likely",
                   "effect": null | {"retained", "lo", "hi", "significant", "placebo", "n", "source": "library" | "video", "text"},
                   "if_defended"?: {"defender", "target", "fuel_lost", "win_prob", "drop", "basis"}, "ignores"?, "text"},
-    "rp": {"us", "them", "shown", "hidden", "hidden_why"},
+    "rp": {"us", "them", "shown", "hidden", "hidden_why", "need": NEED},
     "fouls": {"teams": [{"team", "side", "avg_given", "n"}], "event_avg", "flag", "text", "note"}},
 
   "plan": {                                                      // the details behind it

@@ -1,4 +1,4 @@
-"""Match plans: api/<ev>/mp/<match>.json + mp/index.json (contract: .work/redesign/CONTRACT.md, live/strategy/README.md).
+"""Match plans: api/<ev>/mp/<match>.json + mp/index.json (fields: live/strategy/README.md).
 
 For every match with known teams: where each robot starts, its predicted auto path / points, a typical teleop cycle
 and transition path, the job while its hub is inactive, and per-alliance per-period score predictions with a range.
@@ -17,7 +17,7 @@ import time
 from . import behavior as B
 from . import epa as EPAMOD
 from . import timeline as TLM
-from .data import LEVEL, TOWER_AUTO_PTS, TOWER_TELEOP_PTS, load_tba
+from .data import LEVEL, TOWER_AUTO_PTS, TOWER_TELEOP_PTS, load_tba, our_team
 
 PERIODS = B.PERIODS
 LABEL = {"auto": "Auto", "transition": "Transition", "shift1": "Shift 1", "shift2": "Shift 2", "shift3": "Shift 3",
@@ -381,9 +381,10 @@ def _load_sb(data_dir, event, log=None):
     return sb if sb and (sb.get("team_events") or sb.get("team_matches")) else None
 
 
-def build(data_dir, event, team="frc4911", out_dir=None, log=None, tba_path=None):
+def build(data_dir, event, team=None, out_dir=None, log=None, tba_path=None):
     """Write mp/*.json and patch schedule.json rows (video, mp).  Returns a small stats dict."""
     t_start = time.time()
+    team = team or our_team(data_dir)
     site = out_dir or os.path.join(data_dir, "site", "api", event)
     sched = _jload(os.path.join(site, "schedule.json"))
     if not sched or not sched.get("matches"):
@@ -540,9 +541,9 @@ def _dump(p, o, indent=None):
 
 def main(argv=None):
     a = list(argv if argv is not None else sys.argv[1:])
-    team = "frc4911"
+    team = None
     if "--team" in a:
-        i = a.index("--team"); team = a[i + 1]; del a[i:i + 2]
+        i = a.index("--team"); team = "frc" + a[i + 1].removeprefix("frc"); del a[i:i + 2]
     print(json.dumps(build(a[0], a[1], team, log=print), indent=1))
 
 

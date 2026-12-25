@@ -75,3 +75,21 @@ def test_downloads_hands_out_the_client_and_nothing_else(name, served):
     allowed = re.findall(r"location ~ (\S+) \{", b)
     assert allowed and re.search(r"return 404;\s*$", b.strip())
     assert any(re.search(rx.strip('"'), "/downloads/" + name) for rx in allowed) is served
+
+
+def test_the_detector_fits_through():
+    """PUT /admin/detector: up to 300 MB, and never through the web container's 64 MB of scratch room."""
+    b = location("= /app/v1/admin/detector")
+    assert "client_max_body_size 300m;" in b and "proxy_request_buffering off;" in b and "proxy_pass $api;" in b
+    assert "client_max_body_size 25m;" in location("^~ /app/v1/")
+
+
+def test_the_updater_knows_what_the_api_is_built_from():
+    """The update page says what gets rebuilt from this list; it has to follow server/Dockerfile."""
+    built = read("server", "Dockerfile").split("\nFROM ")[-1]
+    copied = [w for line in re.findall(r"^COPY (?!--from)(.+) \S+$", built, re.M) for w in line.split()]
+    assert "server/" in copied and "live/" in copied
+    paths = re.search(r"^API_PATHS = \((.*?)\)", read("deploy", "updater", "cs-updater.py"), re.M).group(1)
+    known = re.findall(r'"([^"]+)"', paths)
+    for c in copied:
+        assert any(c == k or c.startswith(k) for k in known), c

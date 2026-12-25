@@ -453,3 +453,43 @@ def test_every_route_that_answers_with_a_secret_is_never_replayed_from_storage(a
         "/app/v1/machines", "/app/v1/machines/7/key", "/app/v1/machines/join"]
     for p in real:
         assert p in idempotency.EXCLUDE or idempotency.EXCLUDE_RE.fullmatch(p), p
+
+
+def test_who_came_by_link_can_choose_a_password(team, app):
+    """They never saw the one the admin's page made up, so nobody asks them for it; everything else about it holds."""
+    admin = team["admin"]
+    uid = admin.post("/users", {"username": "maya", "display_name": "Maya", "role": "scout", "password": "7d7n-72an-s378-rf"}).json()["id"]
+    key = lambda: admin.post(f"/users/{uid}/connect-key", {}).json()["key"]
+    phone, tablet = new_client(app), new_client(app)
+    for c in (phone, tablet):
+        c.get("/session")
+        assert c.post("/auth/key-login", {"key": key()}).json()["user"]["password_set"] is False
+    assert phone.get("/session").json()["user"]["password_set"] is False
+    assert phone.post("/auth/password", {"new_password": "abc"}).status_code == 422            # the rules stay
+    assert phone.post("/auth/password", {"new_password": "robots like fuel"}, csrf=False).status_code == 403
+    assert phone.post("/auth/password", {"new_password": "robots like fuel"}).status_code == 204
+    assert phone.get("/session").json()["user"]["password_set"] is True
+    assert tablet.get("/session").json()["user"] is None                                       # the other devices are out
+    e = admin.get("/audit?limit=5&action=auth.password").json()["entries"][0]
+    assert e["user"]["username"] == "maya" and e["after"] == {"has_password": True, "first": True}
+    # from now on it takes the current one
+    assert phone.post("/auth/password", {"new_password": "something else"}).status_code == 403
+    assert phone.post("/auth/password", {"current_password": "robots like fuel", "new_password": "something else"}).status_code == 204
+    assert tablet.login("maya", "something else").json()["user"]["password_set"] is True
+    # the admin sets a new one: whoever signs in by link again doesn't know it, whoever types it does
+    assert admin.patch(f"/users/{uid}", {"password": "from the admin"}).status_code == 200
+    phone.get("/session")
+    assert phone.post("/auth/key-login", {"key": key()}).json()["user"]["password_set"] is False
+    assert tablet.login("maya", "from the admin").json()["user"]["password_set"] is True
+    assert phone.post("/auth/password", {"new_password": "something new"}).status_code == 403
+
+
+def test_accounts_that_only_ever_came_by_link_before_this_was_kept(data):
+    from server import db as DB
+    DB.init(); c = DB.connect()
+    c.execute("ALTER TABLE users DROP COLUMN pw_known")
+    for i, (name, acts) in enumerate({"coach": ["auth.setup"], "maya": ["auth.key_login"], "sam": ["auth.key_login", "auth.login"], "new": []}.items(), 1):
+        c.execute("INSERT INTO users(id,username,pw_hash,role,created_at,updated_at) VALUES(?,?,'x','scout',0,0)", (i, name))
+        for a in acts: c.execute("INSERT INTO audit_log(at,user_id,action) VALUES(1,?,?)", (i, a))
+    DB.init(); DB.init()
+    assert {r["username"]: r["pw_known"] for r in c.execute("SELECT * FROM users")} == {"coach": 1, "maya": 0, "sam": 1, "new": 1}

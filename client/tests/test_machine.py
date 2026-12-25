@@ -6,12 +6,14 @@ import io
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import warnings
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -22,7 +24,7 @@ import csclient.awake as W                       # noqa: E402
 import csclient.machine as M                     # noqa: E402
 import csclient.processor as PR                  # noqa: E402
 import csclient.procsetup as PS                  # noqa: E402
-from fakeprocessing import wait_for              # noqa: E402
+from fakeprocessing import FakeProcessing, wait_for   # noqa: E402
 from fakeserver import FakeServer                # noqa: E402
 from test_client import Local                    # noqa: E402
 from test_processor import EV, Base              # noqa: E402
@@ -34,7 +36,8 @@ CLIENT = os.path.join(os.path.dirname(HERE), "cyberscout_client.py")
 def run_main(*argv):
     """The program's own main() -> (exit code, what it printed, what it printed as errors)."""
     out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), warnings.catch_warnings():
+        warnings.simplefilter("ignore")           # (of other tests' leftovers: not what the program says)
         code = A.main(list(argv))
     return code, out.getvalue(), err.getvalue()
 
@@ -116,6 +119,57 @@ class TestJoinCommand(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.data, "machine.json")))
         self.assertFalse(os.path.exists(os.path.join(self.data, "config.json")) and self.cfg().get("server"))
 
+    def test_the_same_line_again_is_an_update(self):
+        """Its key is used up (CL-6): this computer joined with it and still counts, unless an admin removed it."""
+        line = ("--data", self.data, "--join", f"cyberscout:{self.fs.url}#{KEY}")
+        self.assertEqual(run_main(*line)[0], 0)
+        tok, = self.fs.state.machines
+        code, out, err = run_main(*line)
+        self.assertEqual((code, err), (0, ""))
+        self.assertRegex(out, r'^This computer joined before as ".+", so it goes on helping\.\n$')
+        self.assertEqual(list(self.fs.state.machines), [tok])
+        self.assertEqual(self.cfg()["process_mode"], "auto")
+        self.assertEqual(run_main(*line, "--join-process", "clip")[0], 0)
+        self.assertEqual(self.cfg()["process_mode"], "clip")
+        self.fs.state.down = True                                # no server: an update goes on without it
+        self.assertEqual(run_main(*line)[0], 0)
+        self.fs.state.down = False
+        # another key that is refused: says why, and this computer goes on as before
+        code, out, err = run_main("--data", self.data, "--join", KEY[:-1] + "Z", "--server", self.fs.url)
+        self.assertEqual((code, out), (5, ""))
+        self.assertRegex(err, r'^This machine key is wrong.+ This computer goes on helping as ".+"\.\n$')
+        with open(os.path.join(self.data, "machine.json")) as f:
+            self.assertEqual(json.load(f)["token"], tok)
+        # switched off by hand here: an update doesn't switch it on
+        c = self.cfg()
+        with open(os.path.join(self.data, "config.json"), "w") as f:
+            json.dump(dict(c, process=False), f)
+        self.assertIn("Helping is switched off here", run_main(*line)[1])
+        self.assertFalse(self.cfg()["process"])
+        # removed on the Machines page: the line must not claim that it helps
+        self.fs.state.machines.clear()
+        code, out, err = run_main(*line)
+        self.assertEqual((code, out), (5, ""))
+        self.assertRegex(err, r"^An admin removed this computer on the Machines page.+ask for a new one\.\n$")
+        self.fs.state.machine_keys["M-AAAA-BBBB-CCCC-DDDD"] = 4       # the new key brings it back
+        self.assertEqual(run_main("--data", self.data, "--join", f"cyberscout:{self.fs.url}#M-AAAA-BBBB-CCCC-DDDD")[0], 0)
+        self.assertEqual(len(self.fs.state.machines), 1)
+
+    def test_a_key_for_another_server_moves_only_with_server(self):
+        other = FakeServer().start()
+        self.addCleanup(other.stop)
+        other.state.machines = {}
+        self.assertEqual(run_main("--data", self.data, "--join", f"cyberscout:{self.fs.url}#{KEY}")[0], 0)
+        key = "M-AAAA-BBBB-CCCC-DDDD"
+        other.state.machine_keys = {key: 1}
+        line = ("--data", self.data, "--join", f"cyberscout:{other.url}#{key}")
+        code, out, err = run_main(*line)
+        self.assertEqual(code, 2)
+        self.assertIn(f"add --server {other.url}", err)
+        self.assertEqual((self.cfg()["server"], len(other.state.machine_keys)), (self.fs.url, 1))
+        self.assertEqual(run_main(*line, "--server", other.url)[0], 0)
+        self.assertEqual((self.cfg()["server"], len(other.state.machines)), (other.url, 1))
+
     def test_a_running_client_keeps_the_key(self):
         os.makedirs(self.data)
         lock = A.DirLock(self.data).acquire()
@@ -126,6 +180,31 @@ class TestJoinCommand(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("the key wasn't used", err)
         self.assertIn(KEY, self.fs.state.machine_keys)
+
+
+@unittest.skipIf(os.name == "nt", "signals")
+class TestStopSignals(unittest.TestCase):
+    setUp, tearDown = TestJoinCommand.setUp, TestJoinCommand.tearDown
+
+    def test_told_twice_it_still_gives_the_match_back(self):
+        """An update stops the Client through launchd / systemd and then by itself (CL-9): the second signal cut the first
+        one's clean stop short, and the match stayed taken."""
+        P = self.fs.state.proc = FakeProcessing(("slow",))
+        self.assertEqual(run_main("--data", self.data, "--join", f"{self.fs.url}#{KEY}")[0], 0)
+        run = "import sys; import csclient.processor as PR, csclient.app as A; PR.IMPORTS = (); sys.exit(A.main(sys.argv[1:]))"
+        p = subprocess.Popen([sys.executable, "-c", run, "--data", self.data, "--port", "0", "--no-browser", "--process-python",
+                              sys.executable], env=dict(os.environ, PYTHONPATH=os.path.dirname(CLIENT), CS_FAKE_GPU="coreml"),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertTrue(wait_for(lambda: any(b.get("stage") == "processing" for b in P.beats)), P.beats)
+        self.fs.state.latency = 0.4                               # venue Wi-Fi
+        t0 = time.time()
+        while p.poll() is None and time.time() - t0 < 15:
+            p.send_signal(signal.SIGTERM)
+            time.sleep(0.05)
+        self.assertIsNotNone(p.poll())
+        self.assertEqual(P.released, [(f"{EV}_qm1", False, "the Client was closed")])
 
 
 class Joined(Base):
@@ -302,6 +381,13 @@ class TestStartHelping(Joined):
         self.assertTrue(wait_for(lambda: time.time() > self.app.processor.setup_retry_at, 5))
         self.app.processor.wake.set()
         self.assertTrue(wait_for(lambda: self.proc.completed), self.pstatus())
+
+    def test_start_goes_on_the_way_it_was_set(self):
+        """"Start helping" without a mode, as the button sends it, keeps "Recording only" (CL-4)."""
+        self.login()
+        self.c.req("PUT", "/client/v1/processing", {"python": sys.executable, "mode": "clip"})
+        code, d = self.c.req("POST", "/client/v1/processing/start", {})
+        self.assertEqual((code, d["mode_setting"]), (202, "clip"))
 
     def test_why_it_cant_start(self):
         P = "/client/v1/processing/start"

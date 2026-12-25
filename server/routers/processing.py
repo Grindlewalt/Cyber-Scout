@@ -47,8 +47,7 @@ Files (DATA = cfg.DATA):
   MEDIA/live/<ev>/<aid>/.uploads/    clip uploads in progress (<mid>.part + <mid>.json), same disk as the clips
 
 Only livestream clips are handed out (the worker's livestream input, liveingest.LiveView.for_processing); per-match
-uploads stay with the worker.  Needs live/claims.py, live/liveingest.py and live/layout.py importable (the macOS
-native server has the whole repo; the Docker api image copies only live/sources.py + live/layout.py -> 503)."""
+uploads stay with the worker.  Uses live/claims.py, live/liveingest.py and live/layout.py: the api's image has all of live/."""
 import errno, hashlib, json, logging, os, re, shutil, sys, tarfile, threading, time, zlib
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -58,7 +57,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from .. import audit, db as DB, tba
+from .. import audit, db as DB, detector, mediadisk as MD, tba
 from ..config import cfg
 from ..deps import EVENT_RE, MATCH_RE
 from ..security import atomic_write_json
@@ -90,6 +89,7 @@ MAX_BODY = 20 * 1024 * 1024        # one upload on the wire (nginx: 25m on /app/
 MAX_JSON = 64 * 1024 * 1024        # ... and decompressed
 HEARTBEAT_S = 60                   # processors refresh their claim this often (claims.APP_CLAIM_S is 600)
 MAX_HELD = 2                       # matches one machine token may hold at a time (a Client works on one)
+OWN_GONE_S = 3600                  # a match the asking machine claimed this long ago without a word since: it doesn't know it has it
 MAX_FAILS = 2                      # processor failures of one match before processors leave it to the worker
 TBA_FRESH_S = 900                  # the worker's TBA cache is used when it is this fresh (else TBA, else the cache)
 # the processing Python's packages (keep in sync with the root Dockerfile's pip line; CPU onnxruntime, which has
@@ -270,10 +270,13 @@ MEDIA_RO = "the server can't save videos: its web server may only read the media
 
 def media_why():
     """Why uploaded clips can't be kept, or None: the media folder (or what it will be made in) must be writable."""
-    p = _live_root()
-    while not os.path.isdir(p) and os.path.dirname(p) != p:
-        p = os.path.dirname(p)
-    return None if os.access(p, os.W_OK | os.X_OK) else MEDIA_RO
+    def check():
+        p = root
+        while not os.path.isdir(p) and os.path.dirname(p) != p:
+            p = os.path.dirname(p)
+        return None if os.access(p, os.W_OK | os.X_OK) else MEDIA_RO
+    root = _live_root()
+    return MD.HANGS if MD.hangs() else MD.look(("writable", root), check, MD.HANGS)
 
 
 def _disk_why(e: OSError):
@@ -361,10 +364,6 @@ def pipeline_code():
         return dict(_code)
 
 
-def _model_path():
-    return os.environ.get("MODEL") or os.path.join(cfg.DATA, "models", "robot.onnx")
-
-
 class FileRef(BaseModel):
     url: str = Field(description="path on this server (prefix the server address)")
     size: int
@@ -395,8 +394,8 @@ def pipeline(who: Who = Depends(require_processor)):
     C, _ = _mods()
     code = pipeline_code()
     model = None
-    mp = _model_path()
-    if os.path.isfile(mp):
+    mp = detector.path()
+    if detector.problem(mp) is None:                      # (a broken file isn't handed on)
         size, sha = _file_sha(mp)
         model = FileRef(url="/app/v1/processing/pipeline/model.onnx", size=size, sha256=sha)
     why = media_why()
@@ -425,8 +424,8 @@ def pipeline_code_file(v: str | None = Query(None, max_length=40), who: Who = De
             responses={200: {"content": {"application/octet-stream": {}}}, 206: {"description": "partial (Range)"}},
             summary="The robot detector model (machines; Range-resumable)")
 def pipeline_model(who: Who = Depends(require_processor)):
-    mp = _model_path()
-    if not os.path.isfile(mp):
+    mp = detector.path()
+    if detector.problem(mp):
         raise HTTPException(404, "no detector model on the server yet")
     return FileResponse(mp, media_type="application/octet-stream", filename="robot.onnx",
                         headers={"Cache-Control": "private, no-store"})
@@ -495,8 +494,8 @@ def _next(ev, key, by, skip, counts, wait, hold):
         if k in skip:
             continue
         c = CL.read(cfg.DATA, ev, k)
-        if c and c.get("by") == by:                # never hand a processor a match it holds (any age): it keeps
-            counts["yours"] = counts.get("yours", 0) + 1; continue   # it fresh with heartbeats or releases it
+        if c and c.get("by") == by and time.time() - float(c.get("at") or 0) < OWN_GONE_S:      # never hand a processor a match it
+            counts["yours"] = counts.get("yours", 0) + 1; continue   # holds: it keeps it fresh or releases it (or forgot it)
         if CL.claimed_elsewhere(cfg.DATA, ev, k, by):
             counts["claimed"] = counts.get("claimed", 0) + 1; continue
         try:
@@ -605,6 +604,7 @@ def _job_out(ev, m, live, cam, ms, key, who, processor, by, version):
 
 @router.post("/processing/claim", response_model=ClaimOut,
              summary="Claim the next match to track (machines; same claims + order as the worker)")
+@MD.route
 def claim_next(body: ClaimIn, request: Request, who: Who = Depends(require_processor), db=Depends(DB.get_db)):
     C, _ = _mods()
     by = _by(who, body.processor)
@@ -623,6 +623,7 @@ def claim_next(body: ClaimIn, request: Request, who: Who = Depends(require_proce
         if bad:
             raise HTTPException(422, "events: event keys like 2026wasam")
         followed = [e for e in followed if e in set(body.events)]
+    followed = C.asked_first(cfg.DATA, followed)        # "track this match next" beats the order of the competitions
     skip = {k for k in body.skip if isinstance(k, str) and MATCH_RE.match(k)}
     key = DB.get_setting(db, "tba_key")
     counts, wait, hold = {}, {}, [M.hold_for(db, me)]
@@ -672,6 +673,7 @@ def _job(ev, key, who, processor, live=True):
 @router.get("/processing/{ev}/{key}/clip", response_class=FileResponse,
             responses={200: {"content": {"video/mp4": {}}}, 206: {"description": "partial (Range)"}},
             summary="The claimed match's livestream clip (machines; Range-resumable)")
+@MD.route
 def job_clip(ev: str, key: str, processor: str = Query(..., max_length=48), who: Who = Depends(require_processor)):
     job, _ = _job(ev, key, who, processor)
     p = job.get("clip")
@@ -849,10 +851,11 @@ def job_complete(ev: str, key: str, body: DoneIn, request: Request, who: Who = D
             nbytes += os.path.getsize(src)
             os.replace(src, dst)
             files.append(kind)
-        media = _keep_clip(ev, key, job.get("clip"))
         _note_done(ev, key, by, who, job, body.seconds)
         C.release(cfg.DATA, ev, key, by)
         shutil.rmtree(stage, ignore_errors=True)
+    # the results are out; the video follows (after the lock: every machine needs that one)
+    media = MD.look(("keep", ev, key), lambda: _keep_clip(ev, key, job.get("clip")), {"ok": False, "error": MD.HANGS}, wait=30)
     _clear_failures(ev, key)
     _audit(db, request, who, "processing.upload", ev, key,
            {"by": by, "files": files, "bytes": nbytes, "media": media.get("ok"), "seconds": body.seconds,
@@ -1035,6 +1038,7 @@ def _sample(db):
 
 
 @router.get("/processing/sample", summary="A short sample of a recent livestream clip for the benchmark (machines)")
+@MD.route
 def sample_info(who: Who = Depends(require_processor), db=Depends(DB.get_db)):
     got = _sample(db)
     if not got:
@@ -1049,6 +1053,7 @@ def sample_info(who: Who = Depends(require_processor), db=Depends(DB.get_db)):
 @router.get("/processing/sample.mp4", response_class=Response,
             responses={200: {"content": {"video/mp4": {}}}, 206: {"description": "partial (Range)"}},
             summary="The first bytes of that clip (machines; Range-resumable)")
+@MD.route
 def sample_file(request: Request, ev: str = Query(..., max_length=24), name: str = Query(..., max_length=84),
                 who: Who = Depends(require_processor), db=Depends(DB.get_db)):
     if not EVENT_RE.match(ev) or not SAMPLE_RE.match(name):
@@ -1081,6 +1086,7 @@ CHUNK = 8 << 20                    # suggested chunk (nginx: 25m on /app/v1/)
 CHUNK_MAX = 16 << 20
 GRACE_S = 240                      # the server records this event too: wait this long after a match for its own clip
 MIN_FREE = 2 << 30                 # free space to keep on the media disk
+MAX_UPLOADS = 4                    # unfinished clip uploads kept per recorded stream
 MATCH_END_S = 163 + 10 + 20        # liveingest MATCH_S + TBA_TAIL_S + 20: the earliest a TBA-time cut can happen
 _slock = threading.Lock()
 _ulocks: dict = {}
@@ -1311,13 +1317,15 @@ def stream_heartbeat(ev: str, aid: str, body: StreamBeatIn, request: Request,
     ms = [m for m in ms if (m.get("actual_time") or 0) >= t_from or (not m.get("actual_time")
                                                                       and (m.get("time") or 0) >= t_from)]
     ms.sort(key=lambda m: m.get("actual_time") or m.get("time") or 0)
-    lv = LI.LiveView(ev, root=_live_root())
-    sd = os.path.realpath(_sdir(ev, aid))
-    have = {r["_key"] for r in lv.recs if os.path.realpath(r["_dir"]) == sd and r.get("_key")}
-    elsewhere = {k for k, r in lv.clips.items() if os.path.realpath(r["_dir"]) != sd}
+
+    def clips():
+        lv, sd = LI.LiveView(ev, root=_live_root()), os.path.realpath(_sdir(ev, aid))
+        return ({r["_key"] for r in lv.recs if os.path.realpath(r["_dir"]) == sd and r.get("_key")},
+                {k for k, r in lv.clips.items() if os.path.realpath(r["_dir"]) != sd})
+    have, elsewhere = MD.look(("clips", ev, aid), clips, (None, None))
     grace = GRACE_S if _server_records(ev) else 0
     want, skipped = [], []
-    for m in ms:
+    for m in ms if have is not None and not MD.hangs() else []:       # (no uploads while the disk doesn't answer)
         k, t = m["key"], m.get("actual_time")
         if k in have:
             continue
@@ -1327,7 +1335,7 @@ def stream_heartbeat(ev: str, aid: str, body: StreamBeatIn, request: Request,
         if t and now >= t + MATCH_END_S + grace:
             want.append(k)
     return {"ok": True, "stop": False, "matches": [_match_brief(m) for m in ms[-200:]], "want": want,
-            "have": sorted(have), "skipped": skipped, "grace_s": grace, "role": a.get("role"),
+            "have": sorted(have or ()), "skipped": skipped, "grace_s": grace, "role": a.get("role"),
             "heartbeat_s": HEARTBEAT_S}
 
 
@@ -1366,6 +1374,27 @@ def _upaths(ev, aid, mid):
     return up, os.path.join(up, f"{mid}.part"), os.path.join(up, f"{mid}.json")
 
 
+def _room(up, n):
+    """The media disk keeps MIN_FREE whatever is sent (several uploads may have begun on the same free space)."""
+    free = shutil.disk_usage(up).free
+    if free < n + MIN_FREE:
+        raise HTTPException(507, f"the server's media disk is nearly full ({free >> 30} GB free)")
+
+
+def _drop_oldest(ev, aid, up):
+    """Makes room for one more unfinished upload of this stream: a Client sends one clip after the other, so the oldest
+    ones were given up (or start again at 0)."""
+    ms = sorted((float((_jload(os.path.join(up, n)) or {}).get("created") or 0), n[:-5]) for n in os.listdir(up) if n.endswith(".json"))
+    for _, mid in ms[:max(0, len(ms) - MAX_UPLOADS + 1)]:
+        lock = _ulock((ev, aid, mid))
+        if not lock.acquire(blocking=False): continue           # being written right now
+        try:
+            for x in (f"{mid}.part", f"{mid}.json"):
+                if os.path.exists(os.path.join(up, x)): os.remove(os.path.join(up, x))
+        finally:
+            lock.release()
+
+
 def _ulock(k):
     with _slock:
         if len(_ulocks) > 500:
@@ -1375,6 +1404,7 @@ def _ulock(k):
 
 @router.post("/processing/streams/{ev}/{aid}/clips/{mid}",
              summary="Recording only: start or resume a chunked clip upload -> the offset to send from (machines)")
+@MD.route
 def clip_begin(ev: str, aid: str, mid: str, body: UploadIn, request: Request,
                who: Who = Depends(require_processor)):
     request.state.audited = True                   # logged once, by finish
@@ -1390,9 +1420,8 @@ def clip_begin(ev: str, aid: str, mid: str, body: UploadIn, request: Request,
             return {"done": True, "offset": body.size, "chunk_bytes": CHUNK}
         if not isinstance(m, dict) or m.get("sha256") != body.sha256 or m.get("size") != body.size:
             os.makedirs(up, exist_ok=True)
-            free = shutil.disk_usage(up).free
-            if free < body.size + MIN_FREE:
-                raise HTTPException(507, f"the server's media disk is nearly full ({free >> 30} GB free)")
+            _drop_oldest(ev, aid, up)
+            _room(up, body.size)
             try:
                 os.remove(part)
             except OSError:
@@ -1435,11 +1464,11 @@ async def clip_chunk(ev: str, aid: str, mid: str, request: Request, processor: s
                 raise HTTPException(409, f"expected offset {have}")
             if have + len(data) > int(m["size"]):
                 raise HTTPException(413, "more bytes than the announced size")
+            _room(up, len(data))
             with open(part, "ab") as f:
                 f.write(data)
             return have + len(data)
-    off = await run_in_threadpool(write)
-    return {"offset": off}
+    return {"offset": await MD.run(write)}
 
 
 class ClipRecord(BaseModel):
@@ -1505,6 +1534,7 @@ def _mp4_ok(p):
 
 @router.post("/processing/streams/{ev}/{aid}/clips/{mid}/finish",
              summary="Recording only: check the uploaded clip and register it as a livestream match record (machines)")
+@MD.route
 def clip_finish(ev: str, aid: str, mid: str, body: FinishIn, request: Request,
                 who: Who = Depends(require_processor), db=Depends(DB.get_db)):
     a, by = _assignment(ev, aid, who, body.processor)

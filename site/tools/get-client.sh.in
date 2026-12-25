@@ -15,7 +15,8 @@
 #                     (M-XXXX-...) makes this computer help with matches on its own: nobody signs in, no browser needed
 #   --process [HOW]   help with matches [CS_CLIENT_PROCESS]: auto (default: what this computer is good at), track (follow
 #                     the robots, needs a graphics card) or clip (record livestreams only). A machine key means auto by itself
-#   --server URL      your Cyber-Scout server, set on the first install [CS_SERVER] (default: @SERVER_SHOWN@)
+#   --server URL      your Cyber-Scout server [CS_SERVER] (default for a first install: @SERVER_SHOWN@). On a computer that is
+#                     set up for another server it moves the Client there
 #   --dir DIR         where the program goes [CS_CLIENT_DIR] (~/CyberScout)
 #   --data DIR        the Client's data folder [CS_CLIENT_DATA] (default: the Client's own)
 #   --port N          local port [CS_CLIENT_PORT] (7600)
@@ -30,7 +31,7 @@ main() {
   SITE="${CS_SITE:-@SITE@}"; SITE="${SITE%/}"
   SERVER="${CS_SERVER:-@SERVER@}"; SERVER_SET=0; [ -n "${CS_SERVER:-}" ] && SERVER_SET=1
   DIR="${CS_CLIENT_DIR:-$HOME/CyberScout}"; DATA="${CS_CLIENT_DATA:-}"; PORT="${CS_CLIENT_PORT:-7600}"
-  KEY="${CS_KEY:-}"; PROC="${CS_CLIENT_PROCESS:-}"; AUTO=1; OPEN=1; UNINSTALL=0; JOIN=0; JOIN_ERR=""
+  KEY="${CS_KEY:-}"; PROC="${CS_CLIENT_PROCESS:-}"; AUTO=1; OPEN=1; UNINSTALL=0; JOIN=0; JOIN_ERR=""; MOVE=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --server) need "$@"; SERVER="$2"; SERVER_SET=1; shift 2;;
@@ -63,7 +64,7 @@ main() {
     KEY_SERVER="${KEY_SERVER%/}"
     [ -z "$KEY_SERVER" ] || [[ "$KEY_SERVER" =~ $URL_RE ]] ||
       die "the server in --key needs http:// or https://, like http://192.168.1.20:7560, got: $KEY_SERVER"
-    if [ -n "$KEY_SERVER" ] && [ "$SERVER_SET" = 0 ]; then SERVER="$KEY_SERVER"; SERVER_SET=1; fi
+    if [ -n "$KEY_SERVER" ] && [ "$SERVER_SET" = 0 ]; then SERVER="$KEY_SERVER"; fi
     # M- and 16 characters: a machine key (a connection key has 16 without it)
     p="$(printf '%s' "$KEY_CODE" | tr -d ' _-')"; case "$p" in [Mm]????????????????) JOIN=1;; esac
   fi
@@ -123,7 +124,6 @@ main() {
   [ "$GOT" = "$H" ] || die "$F: SHA-256 $GOT isn't the published $H: not installing it"
   chmod 755 "$TMP"
   [ "$OS" = Darwin ] && { xattr -d com.apple.quarantine "$TMP" 2>/dev/null || true; }
-  UPDATE=0; [ ! -e "$BIN" ] || UPDATE=1
   stop_running                                 # an older copy holds the port and the data folder
   mv -f "$TMP" "$BIN"
   info "installed $BIN"
@@ -131,21 +131,18 @@ main() {
   if [ -n "$SERVER" ]; then
     if [ ! -e "$DDIR/config.json" ]; then
       (umask 077; mkdir -p "$DDIR"; printf '{"server": "%s"}\n' "$SERVER" > "$DDIR/config.json")
-      info "server: $SERVER (change it later in the Client: Settings, Connection)"
-    elif [ "$SERVER_SET" = 1 ] && [ -z "$KEY_SERVER" ]; then
-      info "kept the server already set in the Client: change it there (Settings, Connection) to use $SERVER"
-    fi
+      info "server: $SERVER (change it later in the Client: This device, Connection)"
+    else MOVE="$SERVER_SET"; fi                # (set up before: once it runs)
   fi
 
   # a machine key: trade it for this computer's own token now, before the Client starts (it holds the data folder then)
   if [ "$JOIN" = 1 ]; then
-    [ -n "$KEY_SERVER$SERVER" ] || die "the key doesn't say which server it is for: add --server <your Cyber-Scout address>"
-    j=(--join "cyberscout:${KEY_SERVER:-$SERVER}#$KEY_CODE" --join-process "${PROC:-auto}"); [ -z "$DATA" ] || j+=(--data "$DATA")
+    [ -n "$SERVER" ] || die "the key doesn't say which server it is for: add --server <your Cyber-Scout address>"
+    j=(--join "cyberscout:$SERVER#$KEY_CODE" --join-process "${PROC:-auto}"); [ -z "$DATA" ] || j+=(--data "$DATA")
+    [ "$SERVER_SET" = 0 ] || j+=(--server "$SERVER")
     if JOIN_ERR="$("$BIN" "${j[@]}" 2>&1)"; then info "$(printf '%s\n' "$JOIN_ERR" | tail -n 1)"; JOIN_ERR=""
-    elif [ "$UPDATE" = 1 ] && [ -s "$DDIR/machine.json" ]; then
-      # the same line again, to update: its key is used up, but this computer joined with it
-      info "updated; this computer joined before, so it goes on helping"; JOIN_ERR=""
-    fi
+    else JOIN_ERR="${JOIN_ERR:-the Client ended with an error}"; fi
+    MOVE=0
     KEY=""; OPEN=0                             # nobody has to sign in here
   fi
 
@@ -199,7 +196,10 @@ main() {
   for _ in $(seq 1 40); do curl -fs -o /dev/null "$URL" && break; sleep 0.5; done
   curl -fs -o /dev/null "$URL" || die "it didn't answer on $URL yet: see $LOG"
   launcher || true
-  if [ -n "$PROC" ] && [ "$JOIN" = 0 ]; then help_on || info "couldn't switch helping on: do it at ${URL}client/processing"; fi
+  if [ "$MOVE" = 1 ]; then
+    tell config "{\"server\": \"$SERVER\", \"confirm\": true}" || info "couldn't set the server: do it on This device, Connection"; fi
+  if [ -n "$PROC" ] && [ "$JOIN" = 0 ]; then
+    tell processing "{\"enabled\": true, \"mode\": \"$PROC\"}" || info "couldn't switch helping on: do it at ${URL}client/processing"; fi
   OPEN_URL="$URL"                              # with a key: the Connect page connects + signs in, then forgets k
   [ -z "$KEY" ] || OPEN_URL="${URL}#/connect?k=$(urlenc "$KEY")"
   if [ "$OPEN" = 1 ]; then
@@ -217,11 +217,11 @@ main() {
   elif [ -n "$KEY" ]; then info "to sign in, open this once (it uses your connection key, which works once):"
     info "  $OPEN_URL"
   elif [ -n "$SERVER" ]; then info "sign in with your Cyber-Scout account and it syncs with the server"
-  else info "first: Settings, Connection: type your server's address (the server installer printed it)"; fi
+  else info "first: This device, Connection: type your server's address (the server installer printed it)"; fi
   info "data: $DDIR   log: $LOG"
   info "update: run the same command again   remove: curl -fsSL $SITE/downloads/get-client.sh | bash -s -- --uninstall"
-  # last, so it isn't missed: the Client is installed, but it can't help yet
-  [ -z "$JOIN_ERR" ] || die "not helping yet: $(printf '%s\n' "$JOIN_ERR" | tail -n 1)"
+  # last, so it isn't missed: the Client is installed, but its key did nothing
+  [ -z "$JOIN_ERR" ] || die "the machine key didn't work: $(printf '%s\n' "$JOIN_ERR" | tail -n 1)"
 }
 
 # a "Cyber-Scout" icon among the person's apps (csclient/install.py removes the same ones)
@@ -268,11 +268,11 @@ EOF
 }
 our_app() { grep -qs "<string>$LABEL.launcher</string>" "$APP/Contents/Info.plist"; }
 lingers() { [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" = yes ]; }
-# --process without a machine key: switch "Help with matches" on in the Client that runs now (its own page does the same)
-help_on() {
+# change a setting in the Client that runs now (client/v1/$1), as its own page does
+tell() {
   local j ok=0; j="$(mktemp)"
   curl -fs -c "$j" -o /dev/null "$URL" &&
-    curl -fs -b "$j" -X PUT -H 'Content-Type: application/json' -d "{\"enabled\": true, \"mode\": \"$PROC\"}" -o /dev/null "${URL}client/v1/processing" || ok=1
+    curl -fs -b "$j" -X PUT -H 'Content-Type: application/json' -d "$2" -o /dev/null "${URL}client/v1/$1" || ok=1
   rm -f "$j"; return $ok
 }
 
@@ -283,7 +283,8 @@ stop_running() {
   local re pids; re="^$(printf '%s' "$BIN" | sed 's/[][\.*^$+?(){}|]/\\&/g')( |\$)"
   pids="$(pgrep -f "$re" 2>/dev/null || true)"
   [ -z "$pids" ] || kill $pids 2>/dev/null || true
-  for _ in $(seq 1 20); do pgrep -f "$re" >/dev/null 2>&1 || break; sleep 0.25; done
+  # (in the middle of a match it gives that back first, which takes a while when the server doesn't answer)
+  for _ in $(seq 1 100); do pgrep -f "$re" >/dev/null 2>&1 || break; sleep 0.25; done
 }
 user_systemd() { have systemctl && systemctl --user show-environment >/dev/null 2>&1; }
 # a key -> KEY_SERVER (may be empty) + KEY_CODE. Forms: cyberscout:<server>#<KEY>, <server>#<KEY>, the invite link

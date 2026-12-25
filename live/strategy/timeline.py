@@ -2,7 +2,7 @@
 EARLIER tracked matches (station-conditioned and partner-weighted exactly like behavior.py).
 
 Output of `team_timeline` (field frame, metres, blue wall x=0) feeds mp/<match>.json `robots[].timeline`,
-`tele.cycles_per_shift`, `tele.path_heat` (see live/strategy/README.md, .work/redesign/CONTRACT2.md).
+`tele.cycles_per_shift`, `tele.path_heat` (fields: live/strategy/README.md).
 
 A timeline is a plausible path, not a mean (an average of a team that goes left half the time and right half the time
 sits in the middle, where it never is).  Versions (OPTS) are measured by tools/eval_timeline.py, leave-future-out:

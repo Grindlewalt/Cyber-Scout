@@ -1,9 +1,8 @@
-"""Video sources, broadcast layout and camera calibration (agent B).  Mounted under /app/v1.
+"""Video sources, broadcast layout and camera calibration.  Mounted under /app/v1.
 
 Reads are viewer+, everything that changes setup or touches video is admin.  The logic lives in
-live/sources.py (stdlib) and live/layout.py (stdlib at import); the API image needs those two files
-(`COPY live/sources.py live/layout.py live/`).  Video work (frame grabs, suggestions, AprilTags, fits) runs as
-jobs: in this process when numpy/cv2 are importable, else in the worker's job thread (sources.job_loop).
+live/sources.py (stdlib) and live/layout.py (stdlib at import).  Video work (frame grabs, suggestions, AprilTags, fits)
+runs as jobs: in this process when numpy/cv2 are importable, else in the worker's job thread (sources.job_loop).
 
 Files (DATA = cfg.DATA):
   events/<ev>/sources.json       sources (live/sources.py)
@@ -21,7 +20,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from .. import audit, db as DB, readiness as RD
+from .. import audit, db as DB, mediadisk, readiness as RD
 from ..config import cfg
 from ..deps import User, require_role, valid_event
 from ..security import atomic_write_json
@@ -128,7 +127,7 @@ def list_sources(ev: str = Depends(valid_event), user: User = Depends(require_ro
                 a = None
             if a: s["auto_setup"] = _auto_brief(a)
             if not a or not (a.get("running") or a.get("status") in ("ok", "no_camera")):
-                k, why = S.setup_ready(ev, s, RD.live_root())
+                k, why = RD.setup_ready(ev, s)
                 s["auto_ready"] = dict(media=k, why=why)
             s["camera"] = S.auto_camera(_evd(ev), s["id"])
             s["calibration"] = (s["camera"] or {}).get("file")
@@ -149,6 +148,8 @@ class Check(BaseModel):
                                                                        "look; bad = no tracking until somebody acts")
     detail: str
     href: str | None = Field(None, description="the page that fixes it")
+    cmd: str | None = Field(None, description="a command to type on the server, e.g. cyber-scout restart worker")
+    upload: Literal["detector"] | None = Field(None, description="a file an admin can send from the browser: PUT /admin/detector")
 
 
 class Next(BaseModel):
@@ -156,6 +157,8 @@ class Next(BaseModel):
     detail: str
     href: str | None = None
     action: str | None = Field(None, description="button text for href")
+    cmd: str | None = None
+    upload: Literal["detector"] | None = None
 
 
 class ReadinessOut(BaseModel):
@@ -281,6 +284,7 @@ def add_source(body: SourceIn, ev: str = Depends(valid_event), user: User = Depe
                db=Depends(DB.get_db)):
     S, _ = _mods()
     doc = _doc(ev)
+    _file_answers(body.url)
     try:
         s = S.add(doc, body.url, body.role, body.label, body.coverage, user.display_name or f"Teammate #{user.id}", body.primary,
                   station=body.station, live=body.live)
@@ -291,6 +295,11 @@ def add_source(body: SourceIn, ev: str = Depends(valid_event), user: User = Depe
     if s["kind"] == "per_match":
         s["job"] = _index_job(ev, s, user, db)
     return s
+
+
+def _file_answers(url):
+    if (url or "").strip().startswith("/") and mediadisk.hangs():          # a file on the server's video disk
+        raise HTTPException(503, mediadisk.HANGS)
 
 
 def _probe_or_422(S, s):
@@ -323,6 +332,7 @@ def patch_source(sid: str, body: SourcePatch, request: Request, ev: str = Depend
     url, live = patch.pop("url", None), patch.pop("live", None)
     patch.pop("dynamic", None)
     before = (S.get(doc, sid) or {}).get("dynamic")
+    _file_answers(url)
     try:
         if url is not None:
             _probe_or_422(S, S.set_url(doc, sid, url, by, live=live))
@@ -422,7 +432,7 @@ def auto_setup_state(sid: str, ev: str = Depends(valid_event), user: User = Depe
     S, _ = _mods()
     _auto_source(ev, sid)
     a = S.auto_state(_evd(ev), sid, cfg.DATA)
-    kind, why = S.setup_ready(ev, S.get(_doc(ev), sid), RD.live_root())
+    kind, why = RD.setup_ready(ev, S.get(_doc(ev), sid))
     return dict(event=ev, source=sid, auto_setup=_auto_brief(a) if a else None, ready=dict(media=kind, why=why))
 
 
@@ -435,7 +445,7 @@ def auto_setup_run(sid: str, ev: str = Depends(valid_event), user: User = Depend
     a = S.auto_state(_evd(ev), sid, cfg.DATA)
     if a and a.get("running"):
         raise HTTPException(409, "an automatic set-up of this stream is already running")
-    kind, why = S.setup_ready(ev, s, RD.live_root())
+    kind, why = RD.setup_ready(ev, s)
     if kind is None:
         raise HTTPException(409, f"{why}: the stream sets itself up once the recorder has a few minutes of it")
     j = S.submit_auto_setup(cfg.DATA, ev, sid, by=user.display_name or f"Teammate #{user.id}", inline=False)

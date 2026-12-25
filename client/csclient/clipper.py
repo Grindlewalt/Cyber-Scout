@@ -149,7 +149,12 @@ class ClipJob:
                             break
                         continue
                     self._start_runner(free)
-                self._uploads()
+                try:
+                    self._uploads()
+                except (NetError, HTTPError) as e:      # the server is away: the recording goes on, clips are sent later
+                    if isinstance(e, HTTPError) and e.status < 500:
+                        raise
+                    log.warning("%s: %s; trying again", self.aid, e)
                 self.proc.wake.wait(5)
                 self.proc.wake.clear()
         finally:

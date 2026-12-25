@@ -3530,7 +3530,7 @@
      "admin"
     ],
     "summary": "Is everything on the server working, or what is missing? (admin)",
-    "description": "The server's tracker, the TBA key, the robot detector file, free disk space (app data, videos), the recorder,\nhelping machines, the updater, and each competition that is on or starts soon (its video set-up and the streams of its\nlater days).  The setup wizard's last step and Admin poll it, so rows turn green while things start.",
+    "description": "The server's tracker, the TBA key, the robot detector file, free disk space (app data, videos), the recorder,\nhelping machines, the updater, the last backup, and each competition that is on or starts soon (its video set-up and the streams of its\nlater days).  The setup wizard's last step and Admin poll it, so rows turn green while things start.",
     "operationId": "get_health_app_v1_admin_health_get",
     "responses": {
      "200": {
@@ -3539,6 +3539,39 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/HealthOut"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/app/v1/admin/detector": {
+   "put": {
+    "tags": [
+     "admin"
+    ],
+    "summary": "Put the robot detector (robot.onnx) on the server (admin)",
+    "description": "The file as the raw body. Checked before it takes the old one's place (kept as robot.onnx.prev); the tracker and the\nhelping machines take the new one by themselves.",
+    "operationId": "put_detector_app_v1_admin_detector_put",
+    "requestBody": {
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "type": "string",
+        "format": "binary"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DetectorOut"
         }
        }
       }
@@ -5696,7 +5729,7 @@
       "type": "array",
       "maxItems": 8,
       "title": "Addresses",
-      "description": "[] = go back to the addresses admins open the app on"
+      "description": "[] = go back to the addresses admins use the app on"
      }
     },
     "additionalProperties": false,
@@ -5870,6 +5903,31 @@
       ],
       "title": "Href",
       "description": "the page that fixes it"
+     },
+     "cmd": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Cmd",
+      "description": "a command to type on the server, e.g. cyber-scout restart worker"
+     },
+     "upload": {
+      "anyOf": [
+       {
+        "type": "string",
+        "const": "detector"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Upload",
+      "description": "a file an admin can send from the browser: PUT /admin/detector"
      }
     },
     "type": "object",
@@ -6370,6 +6428,24 @@
      "expires_at"
     ],
     "title": "ConnectKeyOut"
+   },
+   "DetectorOut": {
+    "properties": {
+     "ok": {
+      "type": "boolean",
+      "title": "Ok"
+     },
+     "bytes": {
+      "type": "integer",
+      "title": "Bytes"
+     }
+    },
+    "type": "object",
+    "required": [
+     "ok",
+     "bytes"
+    ],
+    "title": "DetectorOut"
    },
    "DeviceKeyIn": {
     "properties": {},
@@ -7485,6 +7561,29 @@
       ],
       "title": "Action",
       "description": "button text for href"
+     },
+     "cmd": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Cmd"
+     },
+     "upload": {
+      "anyOf": [
+       {
+        "type": "string",
+        "const": "detector"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Upload"
      }
     },
     "type": "object",
@@ -7801,9 +7900,17 @@
    "PasswordIn": {
     "properties": {
      "current_password": {
-      "type": "string",
-      "maxLength": 256,
-      "title": "Current Password"
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 256
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Current Password",
+      "description": "not needed while session.user.password_set is false"
      },
      "new_password": {
       "type": "string",
@@ -7814,7 +7921,6 @@
     "additionalProperties": false,
     "type": "object",
     "required": [
-     "current_password",
      "new_password"
     ],
     "title": "PasswordIn"
@@ -7922,7 +8028,7 @@
     "additionalProperties": false,
     "type": "object",
     "title": "PicklistData",
-    "description": "Strict shape (web/picks.js): team keys and numeric weights only -- anything else is rejected, so a\nstrategist can't store markup that another user's browser renders (security audit finding 1)."
+    "description": "Strict shape (web/picks.js): team keys and numeric weights only -- anything else is rejected, so a\nstrategist can't store markup that another user's browser renders."
    },
    "PicklistIn": {
     "properties": {
@@ -8523,7 +8629,7 @@
        "everywhere"
       ],
       "title": "Passwordless Login",
-      "description": "where accounts without a password may sign in: never | lan (direct from a private/Tailscale address, not through the tunnel; default) | everywhere"
+      "description": "where accounts without a password may sign in: never (default) | lan (direct from a private/Tailscale address, not through the tunnel) | everywhere"
      },
      "scout_overrides": {
       "type": "string",

@@ -10,6 +10,7 @@ import mimetypes
 import os
 import re
 import socket
+import sqlite3
 import threading
 import time
 import uuid
@@ -21,7 +22,7 @@ from .machine import MODES
 from .net import MUTATING, Conn, HTTPError, NetError, detail_text
 from .processor import CantStart
 from .store import MEDIA_MODES, normalize_server
-from .util import safe_relpath, target_path
+from .util import DISK_FULL, disk_full, safe_relpath, target_path
 
 log = logging.getLogger("cyberscout.http")
 
@@ -252,9 +253,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             self.close_connection = True
         except Exception as e:
-            log.exception("request failed: %s %s", self.command, self.path)
+            full = disk_full(e)
+            log.log(logging.WARNING if full else logging.ERROR, "request failed: %s %s", self.command, self.path,
+                    exc_info=not full)
             try:
-                self.send_json(500, {"detail": f"client error: {e.__class__.__name__}"})
+                self.send_json(507 if full else 500, {"detail": DISK_FULL if full else f"client error: {e.__class__.__name__}"})
             except Exception:
                 self.close_connection = True
 
@@ -505,6 +508,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if method in MUTATING and "Idempotency-Key" not in h:
             h["Idempotency-Key"] = str(uuid.uuid4())
         gen = app.session.gen if method == "GET" else None     # a read must not undo a sign-in made meanwhile
+        uid = (app.session.who or {}).get("id")
         try:
             r = app.server.call(method, full, body=body or None, headers=h, timeout=timeout,
                                 ctype=self.headers.get("Content-Type"), gen=gen)
@@ -532,7 +536,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if isinstance(d, dict) and "csrf" in d and "user" in d:
                 app.session.absorb_session_json(d, gen=gen)
         if method == "GET" and r.status == 200 and "json" in ctype and len(data) <= 4 * 1024 * 1024 \
-                and not sub.startswith(("/auth/", "/sync/")):
+                and not sub.startswith(("/auth/", "/sync/")) and uid == (app.session.who or {}).get("id"):
             app.db.cache_put(full, r.status, ctype, data)
         data = self._rewrite_csrf(data, ctype)
         self.send_response(r.status)
@@ -587,9 +591,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ex = app.db.db.execute("SELECT id FROM outbox WHERE key=?", (key,)).fetchone()
             if ex:                                 # the page retried a request we already hold
                 return self.send_json(202, {"queued": True, "id": ex[0], "key": key})
-        was_empty = app.db.pending(app.server.addresses()) == 0
-        # rows remember the configured server (not the alternate address in use): only ever sent to that server
-        item = app.db.enqueue(method, full, self.headers.get("Content-Type"), body, app.config["server"], key)
+        who = app.session.who
+        if not who:
+            return self.send_json(401, {"detail": "sign in required"})
+        was_empty = app.db.pending(app.server.addresses(), who.get("id")) == 0
+        # rows remember the person, and the configured server (not the alternate address in use): only sent as them, there
+        try:
+            item = app.db.enqueue(method, full, self.headers.get("Content-Type"), body, app.config["server"], who, key)
+        except sqlite3.Error as e:
+            if disk_full(e) and app.engine.online and app.session.user and was_empty:      # nothing to keep: send it now
+                return self.forward(method, full, body, full[len("/app/v1"):], extra_headers={"Idempotency-Key": key})
+            raise
         oid = item["id"]
         log.info("write %s %s %s #%d", method, full, "merged into queued" if item.get("merged") else "queued as", oid)
         if not app.engine.online or app.session.local_user:      # (signed out by the server: sent after signing in)
@@ -671,7 +683,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 app.processor.kick()
                 return self.send_json(200, {"gpu": g})
             if sub == "outbox" and m == "GET":
-                return self.send_json(200, app.db.items())
+                return self.send_json(200, app.my_changes())
             if sub == "quit" and m == "POST":
                 return self.ctl_quit()
             if sub == "uninstall" and m == "POST":
@@ -747,6 +759,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         app.request_quit(then)
 
     def ctl_config(self, d):
+        """{server?, confirm?: true, alt_servers?, media?, events?, interval?}.  confirm: goes with `server` when it isn't one
+        of this server's own addresses; 409 without it."""
         app = self.app
         ch = {}
         if "server" in d:
@@ -758,6 +772,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     ch["server"] = normalize_server(s)
                 except ValueError as e:
                     return self.send_json(422, {"detail": f"server: {e}"})
+            if app.config["server"] and ch["server"] not in app.server.addresses() and d.get("confirm") is not True:
+                # (whoever runs the server gets what is typed and runs its pages here: a link or a key alone never moves it)
+                return self.send_json(409, {"detail": f"This computer's Client is set up for {app.config['server']}. Nothing was "
+                                                      "changed." + (" To move it, run the install line again with --server "
+                                                                    f"{ch['server']}" if ch["server"] else "")})
         if "alt_servers" in d:
             al = d["alt_servers"]
             if al is None:
@@ -787,9 +806,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.send_json(200, {"ok": True, "config": app.config.public()})
 
     def ctl_start(self, d):
-        """"Start helping" {mode?: "auto" | "track" | "clip"}: check this computer, then switch helping on; it installs
-        what is missing, measures itself and starts (GET processing: line, pct). 409 {detail}: why it can't."""
-        mode = d.get("mode", "auto")
+        """"Start helping" {mode?: "auto" | "track" | "clip"; else the way set before}: check this computer, then switch
+        helping on; it installs what is missing, measures itself and starts (GET processing: line, pct). 409 {detail}: why
+        it can't."""
+        mode = d.get("mode", self.app.processor.mode_setting())
         if mode not in MODES:
             return self.send_json(422, {"detail": "mode: auto, track or clip"})
         try:

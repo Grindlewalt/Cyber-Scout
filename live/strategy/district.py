@@ -1,6 +1,6 @@
 """FRC district points (game-manual rules) + TBA district data loader.
 
-Rules (verified against TBA /event/{key}/district_points and /district/{key}/rankings, see validate() / .work/goals/NOTES.md):
+Rules (verified against TBA /event/{key}/district_points and /district/{key}/rankings, see validate()):
   qualification   ceil( erfinv((N - 2R + 2) / (1.07 N)) * 10 / erfinv(1/1.07) + 12 )     N teams ranked, R final rank
   alliance sel.   alliance n: captain 17-n, first pick 17-n, second pick n; backup/4th pick 0
   playoffs        (2023+ 8-alliance double elimination) winner 30, finalist 20, lost last lower-bracket match (TBA

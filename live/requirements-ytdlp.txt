@@ -1,4 +1,4 @@
-# yt-dlp for the worker image, pinned with hashes (security audit finding 3: no runtime self-update).
+# yt-dlp for the worker image, pinned with hashes (no update at run time).
 # Update: bump the version in the line below, then from the repo root run
 #   pip install pip-tools && echo 'yt-dlp[default,pin]==<version>' > /tmp/in.txt &&
 #   pip-compile --generate-hashes --allow-unsafe --no-header --strip-extras -o live/requirements-ytdlp.txt /tmp/in.txt

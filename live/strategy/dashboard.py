@@ -28,14 +28,13 @@ from scipy import stats
 from . import epa as EPA
 from . import matchday as MD
 from . import rank as RANK
-from .data import COMPONENTS, LEN, PERIODS, PKEY, SHIFTS, WID, load_event, shot_zone
+from .data import COMPONENTS, COV, LEN, PERIODS, PKEY, SHIFTS, WID, load_event, our_team, shot_zone
 from .goals import BRACKET, period_breakdown
 from .model import fit_event_model, team_theta
 from .preview import build_preview
 from .sim import simulate
 
 SCHEMA = "cyber-scout/dashboard@1"
-DEFAULT_TEAM = os.environ.get("DASH_TEAM", "frc4911")
 VIDEO_LAG = 600            # replay: video robot data assumed available 10 min after TBA posts the result
 POST_LAG = 300             # when TBA has no post_result_time: result assumed posted 5 min after the match
 PLAYOFF_VISIBLE = 1500     # replay: the alliances count as known 25 min before the first playoff match
@@ -55,10 +54,6 @@ BACKTEST_REF = {"event": "2026wasam", "n": 58,
 
 def _r(x, nd=2):
     return None if x is None else round(float(x), nd)
-
-
-def _num(t):
-    return int(t[3:]) if t.startswith("frc") else t
 
 
 def posted(m):
@@ -392,7 +387,7 @@ def next_match_plan(E_v, M, m, team, S, seed=0, X=None, cov=None, epa_wp=None, a
             "target": t, "when": likely, "when_alt": other, "p_when": _r(max(p_them_auto, 1 - p_them_auto), 3),
             "where": where, "expected_gain_fuel": _r(gain, 1), "active_fuel": _r(act, 1),
             "rate_retained": _r(ret, 2), "basis": "measured" if basis.startswith("measured") else "assumption",
-            "why": (f"{_num(t)} is expected to score ~{act:.0f} FUEL in its live shifts ({' + '.join(likely)} "
+            "why": (f"{COV.team_number(t)} is expected to score ~{act:.0f} FUEL in its live shifts ({' + '.join(likely)} "
                     f"in {max(p_them_auto, 1 - p_them_auto) * 100:.0f}% of sims). {basis[0].upper() + basis[1:]}; with "
                     f"~{MD.ENGAGE * 100:.0f}% engagement that is ~{gain:.0f} FUEL denied. {ztxt[0].upper() + ztxt[1:]}. "
                     f"Their live shifts are our inactive shifts, so the defender gives up little counted FUEL.")})
@@ -590,7 +585,7 @@ class Context:
         return self._bt_rows
 
 
-def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, seed=0):
+def build(ctx, team, asof=None, sims_rank=2000, sims_match=6000, seed=0):
     """-> dashboard dict."""
     t0 = time.time()
     E = ctx.E
@@ -623,7 +618,7 @@ def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, se
         s = table[t]
         pr = (ctx.prior or {}).get("team", {}).get(t)
         ratings.append({
-            "team": t, "number": _num(t), "nickname": ctx.nick.get(t), "rank": ranks_now.get(t),
+            "team": t, "number": COV.team_number(t), "nickname": ctx.nick.get(t), "rank": ranks_now.get(t),
             "record": f"{s['w']}-{s['l']}-{s['t']}", "rp": s["rp"], "matches_played": s["n"],
             "epa": display_epa(t, ctx.sb, ctx.sb.get("ok"), cepa, asof),
             "blend": blend_rating(M, t),
@@ -645,7 +640,7 @@ def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, se
     nxt = last = None
     plans = []
     X = MD.event_extras(V, cov, {t: set(c["keys_full"]) for t, c in cov.items()},
-                        lib=MD.library_asof(ctx.library, V))
+                        lib=MD.library_asof(ctx.library, V, asof))
     s_epa = MD.epa_sd(bt_rows, asof)
     bt_asof = MD.backtest_asof(bt_rows, asof)
     qp_sorted = sorted(qp, key=lambda m: m["time"])
@@ -713,7 +708,7 @@ def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, se
                   "quals_played": len(qp), "quals_total": len(allq),
                   "playoffs": any(m["comp_level"] != "qm" for m in V["tba"])},
         "team": team, "phase": phase, "next_playoff": next_playoff, "last_match": last, "next_match": nxt, "plans": plans, "ratings": ratings, "our_team": our, "schedule": sched,
-        "model": {"backtest": BACKTEST_REF, "backtest_asof": bt_asof,
+        "model": {"backtest": BACKTEST_REF, "backtest_asof": bt_asof, "bonus_need": X["bonus_need"],
                   "epa_source": {"display": "statbotics" if ctx.sb.get("ok") else "local",
                                  "prior": "local (earlier events this season, TBA)" if (ctx.prior or {}).get("sources", {}).get("local_events") else
                                  ("statbotics" if ctx.prior else "none (event-mean shrinkage)"),
@@ -729,7 +724,8 @@ def build(ctx, team=DEFAULT_TEAM, asof=None, sims_rank=2000, sims_match=6000, se
                       "video_weight = share of a team's rating information that comes from tracked video "
                       "(precision decomposition; 0 = EPA prior + TBA results only).",
                       "Rank projection: remaining quals simulated with team strengths drawn once per simulated event; "
-                      "RP = 3 win / 1 tie + ENERGIZED (>=100 FUEL) + SUPERCHARGED (>=360 FUEL) + TRAVERSAL (>=50 tower pts); "
+                      "RP = 3 win / 1 tie + " + " + ".join(f"{b.upper()} (>={n['need']} {'tower pts' if b == 'traversal' else 'FUEL'}"
+                      f"{', assumed' if n['need_basis'] == 'assumed' else ''})" for b, n in X["bonus_need"].items()) + "; "
                       "TBA tiebreakers avg match pts (no fouls), avg auto FUEL, avg tower pts.",
                       f"Defence gains assume ~{MD.ENGAGE * 100:.0f}% engagement during the target's active shifts; "
                       "rate retained is measured only where the defense library's per-team estimate is significant "
@@ -782,10 +778,10 @@ def _dump(obj, path):
     return os.path.getsize(path)
 
 
-def site_build(data_dir, event, team=DEFAULT_TEAM, out_dir=None, snapshots=False, offline=False, log=None):
+def site_build(data_dir, event, team=None, out_dir=None, snapshots=False, offline=False, log=None):
     """Entry point for the worker's build_site(): writes dashboard.json, dashboard.<team>.json (and, with
     snapshots=True, any missing dash/<ts>.json + dash/index.json).  Progress goes to stderr."""
-    argv = [data_dir, event, "--team", team, "--site"]
+    argv = [data_dir, event, "--site"] + (["--team", team] if team else [])
     if out_dir:
         argv += ["--out-dir", out_dir]
     if snapshots:
@@ -799,7 +795,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("data_dir")
     ap.add_argument("event", nargs="?")
-    ap.add_argument("--team", default=DEFAULT_TEAM)
+    ap.add_argument("--team")
     ap.add_argument("--teams", help="extra perspectives for --site: comma list or 'all'")
     ap.add_argument("--asof", type=float)
     ap.add_argument("--out")
@@ -818,7 +814,7 @@ def main(argv=None):
     T0 = time.time()
     ctx = Context(a.data_dir, a.event, offline=a.offline, use_statbotics=not a.no_statbotics, log=log)
     ev = ctx.E["event"]
-    team = a.team if a.team.startswith("frc") else f"frc{a.team}"
+    team = "frc" + (a.team or our_team(a.data_dir)).removeprefix("frc")
     if not a.site and not a.snapshots:
         D = build(ctx, team, a.asof, a.sims_rank, a.sims_match)
         s = json.dumps(D, separators=(",", ":"), default=float)

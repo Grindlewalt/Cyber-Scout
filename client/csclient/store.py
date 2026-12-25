@@ -1,6 +1,7 @@
 """Durable local state: config, server session (0600), outbox + GET cache (sqlite), per-event sync state."""
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -10,8 +11,9 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
-from .util import ensure_dir, read_json, write_json
+from .util import disk_full, ensure_dir, read_json, write_json
 
+log = logging.getLogger("cyberscout.store")
 MEDIA_MODES = ("none", "proxy", "full")
 PICKLIST_RE = re.compile(r"^/app/v1/events/[^/?#]+/picklists/[^/?#]+$")
 
@@ -29,6 +31,38 @@ def picklist_own(d):
     the same list as server/routers/scouting.py _pl_list and web/sync.js plOwn."""
     d = d if isinstance(d, dict) else {}
     return set(d.get("stars") or []), set(d.get("dnp") or []), d.get("order") or [], d.get("weights") or {}
+
+
+def merge_marks(base, mine, cur) -> dict:
+    """server/routers/scouting.py merge_marks: what `mine` changed since `base`, applied to `cur`."""
+    out = {}
+    if "taken" in mine or "taken" in cur:
+        b, c = base.get("taken") or [], cur.get("taken") or []
+        m = mine["taken"] if mine.get("taken") is not None else b
+        out["taken"] = [t for t in c if t in m or t not in b] + [t for t in m if t not in b and t not in c]
+    if "tiers" in mine or "tiers" in cur:
+        b, c = base.get("tiers") or {}, cur.get("tiers") or {}
+        m = mine["tiers"] if mine.get("tiers") is not None else b
+        new = {t: m[t] if t in m and m[t] != b.get(t) else c.get(t) for t in {**c, **m} if t in m or t not in b}
+        out["tiers"] = {t: v for t, v in new.items() if v}
+    return out
+
+
+def after_save(later, sent, got) -> dict:
+    """The body of a picklist save made on top of the save `sent`, whose answer `got` it didn't know (CLIENT-2, CL-3), so
+    that the server compares it with what it was made from:
+    - its marks with the marks `sent` left (else taking back a mark made in `sent` would look like no change at all);
+    - its list with the version `sent` created, if that is the list as it was sent.  If the server put it together with
+      someone else's list, the later save doesn't know theirs and would undo it without a word: it keeps its base.
+    web/sync.js and sw.js do the same."""
+    d, was = dict(later), later.get("base_marks")
+    if not isinstance(got.get("version"), int) or (d.get("base_version") or 0) >= got["version"]:
+        return d                                   # (made after the answer)
+    if isinstance(was, dict) and isinstance(sent.get("data"), dict):
+        d["base_marks"] = merge_marks(sent.get("base_marks") or was, sent["data"], was)
+    if d.get("base_version") == sent.get("base_version") and picklist_own(got.get("data")) == picklist_own(sent.get("data")):
+        d["base_version"] = got["version"]
+    return d
 
 
 def normalize_server(url) -> str:
@@ -124,8 +158,13 @@ class Config:
 
     def update(self, **kv):
         with self.lock:
+            was = dict(self.data)
             self.data.update(kv)
-            self.save()
+            try:
+                self.save()
+            except OSError:                        # (a full disk: a setting that isn't kept isn't used either)
+                self.data = was
+                raise
 
     def public(self) -> dict:
         with self.lock:
@@ -146,12 +185,17 @@ class SessionStore:
         self.on_closed = None   # called when the server says the account was closed (the app drops its saved answers)
 
     def save(self):
+        """A full disk doesn't stop a sign-in (it lasts until the Client restarts) or a sign-out (the old file goes)."""
         with self.lock:
-            write_json(self.path, self.d, mode=0o600)
             try:
-                os.chmod(self.path, 0o600)
-            except OSError:
-                pass
+                write_json(self.path, self.d, mode=0o600)
+            except OSError as e:
+                if not disk_full(e):
+                    raise
+                log.warning("the sign-in couldn't be saved: this computer's disk is full")
+                old = (read_json(self.path, {}) or {}).get("cookies") or {}
+                if old and old.get("cs_session") != self.d["cookies"].get("cs_session"):
+                    os.remove(self.path)
 
     @property
     def server(self):
@@ -165,6 +209,18 @@ class SessionStore:
     @property
     def local_user(self):
         return None if self.user else self.d.get("local_user")
+
+    @property
+    def who(self):
+        """Whose copy this is: the person signed in, or the one whose sign-in ran out.  What is changed here is theirs."""
+        with self.lock:
+            return self.user or self.local_user
+
+    def credentials(self) -> dict:
+        """{uid, cookie, csrf} of the person signed in now, from one moment: a queued change goes out with the cookies
+        of the person who made it, whoever signs in meanwhile."""
+        with self.lock:
+            return {"uid": (self.user or {}).get("id"), "cookie": self.cookie_header(), "csrf": self.csrf}
 
     @property
     def csrf(self) -> str:
@@ -225,6 +281,12 @@ class SessionStore:
         if body.get("ended") == "disabled" and was and self.on_closed:
             self.on_closed()
 
+    def signed_in(self, set_cookies, body):
+        """The answer to a sign-in: cookies and person change together (credentials())."""
+        with self.lock:
+            self.absorb_set_cookies(set_cookies)
+            self.absorb_session_json(body)
+
     def bump(self):
         """A sign-in is about to start: answers to requests sent before it (e.g. an anonymous GET /session handing out
         a fresh cs_csrf) must not touch the cookies it sets."""
@@ -266,52 +328,71 @@ class LocalDB:
             method TEXT NOT NULL, path TEXT NOT NULL, ctype TEXT, body BLOB,
             created REAL NOT NULL, updated REAL,
             state TEXT NOT NULL DEFAULT 'queued',      -- queued | sending | sent | conflict | failed
-            attempts INTEGER NOT NULL DEFAULT 0, status INTEGER, response BLOB, error TEXT, server TEXT);
+            attempts INTEGER NOT NULL DEFAULT 0, status INTEGER, response BLOB, error TEXT, server TEXT,
+            uid INTEGER, uname TEXT);                  -- who made it (their id and name on that server)
         CREATE TABLE IF NOT EXISTS getcache(
             path TEXT PRIMARY KEY, status INTEGER, ctype TEXT, body BLOB, stored REAL);
         """)
+        if "uid" not in [r[1] for r in self.db.execute("PRAGMA table_info(outbox)")]:      # an older Client's file
+            self.db.execute("ALTER TABLE outbox ADD COLUMN uid INTEGER")
+            self.db.execute("ALTER TABLE outbox ADD COLUMN uname TEXT")
+        self.cache_from = 0.0
         # a crash while sending: the request may or may not have reached the server -> resend with the same key
         self.db.execute("UPDATE outbox SET state='queued' WHERE state='sending'")
 
     # ---- outbox
-    # Every row remembers the server it was written for (`server`): it is only ever sent there (CLIENT-24); rows for
-    # another server wait (listed, discardable) until the client points at that server again.
+    # Every row remembers the server it was written for and the person who made it: it is only ever sent there (CLIENT-24)
+    # and only as that person (CL-1).  The others wait until the client points at that server, or that person signs in.
     @staticmethod
-    def _srv(servers):
-        """SQL condition + args: rows for one of `servers` (None = any server); rows without a server match too."""
+    def _mine(servers, uid):
+        """SQL condition + args: rows `uid` made for one of `servers` (servers None: any server, anyone)."""
         if servers is None:
             return "1", ()
         servers = [s for s in servers if s]
-        return f"(server IS NULL OR server IN ({','.join('?' * len(servers)) or 'NULL'}))", tuple(servers)
+        return (f"((server IS NULL OR server IN ({','.join('?' * len(servers)) or 'NULL'})) AND uid IS ?)",
+                tuple(servers) + (uid,))
 
-    def enqueue(self, method, path, ctype, body: bytes, server, key=None) -> dict:
-        """Queue a write -> {"id", "key", "merged"}. A picklist save replaces the still-unsent save of the same list
-        that was based on the same version (only the newest list matters; one change to send, no conflict with
-        ourselves, CLIENT-2). It keeps that row's place in the queue and takes the new request's key."""
-        key = key or str(uuid.uuid4())
+    def adopt(self, servers, who):
+        """Rows an older Client left didn't say whose they are: the person signed in at the update, or the first to sign
+        in after it, as that Client would have sent them."""
+        cond, args = self._mine(servers, None)
         with self.lock:
-            if method == "PUT" and PICKLIST_RE.match(path):
-                new = _json_obj(body)
-                prev = self.db.execute("SELECT * FROM outbox WHERE state='queued' AND method='PUT' AND path=? "
-                                       "AND server IS ? ORDER BY id DESC LIMIT 1", (path, server)).fetchone()
+            self.db.execute(f"UPDATE outbox SET uid=?, uname=? WHERE {cond}",
+                            (who.get("id"), who.get("display_name")) + args)
+
+    def enqueue(self, method, path, ctype, body: bytes, server, who, key=None) -> dict:
+        """Queue a write `who` made -> {"id", "key", "merged"}. A picklist save replaces their still-unsent save of the
+        same list that was based on the same version (only the newest list matters; one change to send, no conflict with
+        ourselves, CLIENT-2). It keeps that row's place in the queue and takes the new request's key."""
+        key, uid = key or str(uuid.uuid4()), who.get("id")
+        with self.lock:
+            new = _json_obj(body) if method == "PUT" and PICKLIST_RE.match(path) else None
+            if new is not None:
+                same = "method='PUT' AND path=? AND server IS ? AND uid IS ?"
+                prev = self.db.execute(f"SELECT * FROM outbox WHERE state='queued' AND {same} ORDER BY id DESC LIMIT 1",
+                                       (path, server, uid)).fetchone()
                 old = _json_obj(prev["body"]) if prev is not None else None
-                if prev is not None and not prev["attempts"] and new is not None and old is not None \
-                        and old.get("base_version") == new.get("base_version"):
+                if old is not None and not prev["attempts"] and old.get("base_version") == new.get("base_version"):
                     n = self.db.execute("UPDATE outbox SET body=?, ctype=?, key=?, updated=?, error=NULL "
                                         "WHERE id=? AND state='queued' AND attempts=0",
                                         (body, ctype, key, time.time(), prev["id"])).rowcount
                     if n:
                         return {"id": prev["id"], "key": key, "merged": True}
-            cur = self.db.execute("INSERT INTO outbox(key,method,path,ctype,body,created,updated,server) "
-                                  "VALUES(?,?,?,?,?,?,?,?)", (key, method, path, ctype, body, time.time(),
-                                                              time.time(), server))
+                # saves that went out meanwhile, whose answers the page hadn't heard of
+                for r in self.db.execute(f"SELECT * FROM outbox WHERE state='sent' AND {same} ORDER BY id",
+                                         (path, server, uid)).fetchall():
+                    new = after_save(new, _json_obj(r["body"]) or {}, _json_obj(r["response"]) or {})
+                body = json.dumps(new).encode()
+            cur = self.db.execute("INSERT INTO outbox(key,method,path,ctype,body,created,updated,server,uid,uname) "
+                                  "VALUES(?,?,?,?,?,?,?,?,?,?)", (key, method, path, ctype, body, time.time(),
+                                                                  time.time(), server, uid, who.get("display_name")))
             return {"id": cur.lastrowid, "key": key, "merged": False}
 
-    def next_queued(self, after_id=0, servers=None):
-        cond, args = self._srv(servers)
+    def next_queued(self, servers=None, uid=None):
+        cond, args = self._mine(servers, uid)
         with self.lock:
-            return self.db.execute(f"SELECT * FROM outbox WHERE state='queued' AND id>? AND {cond} ORDER BY id "
-                                   "LIMIT 1", (after_id,) + args).fetchone()
+            return self.db.execute(f"SELECT * FROM outbox WHERE state='queued' AND {cond} ORDER BY id LIMIT 1",
+                                   args).fetchone()
 
     def claim(self, oid):
         """queued -> sending, atomically (a picklist save merging into this row can't slip in between reading it and
@@ -321,22 +402,24 @@ class LocalDB:
                                 "WHERE id=? AND state='queued'", (time.time(), oid)).rowcount
             return self.db.execute("SELECT * FROM outbox WHERE id=?", (oid,)).fetchone() if n else None
 
-    def rebase_picklist(self, path, after_id, old_base, new_version, server):
-        """A picklist save based on `old_base` was accepted as `new_version`: later queued saves of the same list made
-        on top of it (same base) now build on the new version instead of conflicting with it. A row already tried
-        gets a new Idempotency-Key (its body changes). -> rows rebased. Only when the server stored the list as it was
-        sent (sync._rebase_after checks that with picklist_own)."""
+    def accepted(self, row, status, response):
+        """The server took `row`.  Their later queued saves of the same picklist were made on top of it: after_save().  One
+        already tried gets a new Idempotency-Key when its body changes. -> saves changed"""
         n = 0
         with self.lock:
-            rows = self.db.execute("SELECT * FROM outbox WHERE state='queued' AND method='PUT' AND path=? AND id>? "
-                                   "AND server IS ? ORDER BY id", (path, after_id, server)).fetchall()
-            for r in rows:
+            self.set_state(row["id"], "sent", status=status, response=response)
+            sent, got = _json_obj(row["body"]), _json_obj(response)
+            if row["method"] != "PUT" or not PICKLIST_RE.match(row["path"]) or sent is None or got is None:
+                return 0
+            for r in self.db.execute("SELECT * FROM outbox WHERE state='queued' AND method='PUT' AND path=? AND id>? "
+                                     "AND server IS ? AND uid IS ? ORDER BY id",
+                                     (row["path"], row["id"], row["server"], row["uid"])).fetchall():
                 d = _json_obj(r["body"])
-                if d is None or d.get("base_version") != old_base:
+                new = after_save(d, sent, got) if d is not None else None
+                if new == d:
                     continue
-                d["base_version"] = new_version
-                self.db.execute("UPDATE outbox SET body=?, key=?, updated=? WHERE id=? AND state='queued'",
-                                (json.dumps(d).encode(), str(uuid.uuid4()) if r["attempts"] else r["key"],
+                self.db.execute("UPDATE outbox SET body=?, key=?, updated=? WHERE id=?",
+                                (json.dumps(new).encode(), str(uuid.uuid4()) if r["attempts"] else r["key"],
                                  time.time(), r["id"]))
                 n += 1
         return n
@@ -355,30 +438,39 @@ class LocalDB:
         with self.lock:
             return self.db.execute("DELETE FROM outbox WHERE id=? AND state<>'sending'", (oid,)).rowcount > 0
 
-    def count(self, state="queued", servers=None) -> int:
-        cond, args = self._srv(servers)
+    def count(self, *states, servers=None, uid=None) -> int:
+        """Changes in one of `states`; `servers`: only those `uid` made for one of these addresses."""
+        cond, args = self._mine(servers, uid)
         with self.lock:
-            return self.db.execute(f"SELECT COUNT(*) FROM outbox WHERE state=? AND {cond}", (state,) + args).fetchone()[0]
+            return self.db.execute(f"SELECT COUNT(*) FROM outbox WHERE state IN ({','.join('?' * len(states))}) "
+                                   f"AND {cond}", states + args).fetchone()[0]
 
-    def pending(self, servers=None) -> int:
-        """Changes not yet accepted by the server (queued or being sent right now); `servers`: only those for one of
-        these addresses (the current server's)."""
-        cond, args = self._srv(servers)
-        with self.lock:
-            return self.db.execute(f"SELECT COUNT(*) FROM outbox WHERE state IN ('queued','sending') AND {cond}",
-                                   args).fetchone()[0]
+    def pending(self, servers=None, uid=None) -> int:
+        """Changes not yet accepted by the server (queued or being sent right now)."""
+        return self.count("queued", "sending", servers=servers, uid=uid)
 
-    def held(self, servers):
-        """Queued changes written for another server -> {server: n} (they wait until the client points there again)."""
-        cond, args = self._srv(servers)
+    def waiting(self, servers, uid):
+        """Changes that can't go out now -> (written for another server: {server: n}, made here by somebody else:
+        [{name, n}]); they wait until the client points there again, or that person signs in."""
+        held, others = {}, {}
         with self.lock:
-            rows = self.db.execute(f"SELECT server, COUNT(*) FROM outbox WHERE state IN ('queued','sending') "
-                                   f"AND NOT {cond} GROUP BY server", args).fetchall()
-        return {r[0]: r[1] for r in rows}
+            rows = self.db.execute("SELECT server, uid, uname, COUNT(*) n FROM outbox WHERE state IN ('queued','sending') "
+                                   "GROUP BY server, uid").fetchall()
+        for r in rows:
+            if r["server"] and r["server"] not in servers:
+                held[r["server"]] = held.get(r["server"], 0) + r["n"]
+            elif r["uid"] != uid:
+                others.setdefault(r["uid"], {"name": r["uname"], "n": 0})["n"] += r["n"]
+        return held, list(others.values())
 
-    def items(self):
+    def items(self, servers=None, uid=None):
+        """What isn't accepted yet: `uid`'s changes for `servers`, and what is held for another server."""
+        cond, args = self._mine(servers, uid)
+        if servers is not None:
+            cond += f" OR (server IS NOT NULL AND server NOT IN ({','.join('?' * len(servers))}))"
+            args += tuple(servers)
         with self.lock:
-            rows = self.db.execute("SELECT * FROM outbox WHERE state<>'sent' ORDER BY id").fetchall()
+            rows = self.db.execute(f"SELECT * FROM outbox WHERE state<>'sent' AND ({cond}) ORDER BY id", args).fetchall()
         out = []
         for r in rows:
             resp = None
@@ -404,18 +496,26 @@ class LocalDB:
             self.db.execute("DELETE FROM outbox WHERE state='sent' AND updated<?", (time.time() - older_than_s,))
 
     # ---- GET cache for /app/v1 reads (served when offline)
+    # (a full disk: nothing new is kept, and what couldn't be deleted is never served again)
     def cache_put(self, path, status, ctype, body: bytes):
         with self.lock:
-            self.db.execute("INSERT OR REPLACE INTO getcache(path,status,ctype,body,stored) VALUES(?,?,?,?,?)",
-                            (path, status, ctype, body, time.time()))
+            try:
+                self.db.execute("INSERT OR REPLACE INTO getcache(path,status,ctype,body,stored) VALUES(?,?,?,?,?)",
+                                (path, status, ctype, body, time.time()))
+            except sqlite3.Error as e:
+                log.debug("no copy of %s: %s", path, e)
 
     def cache_get(self, path):
         with self.lock:
-            return self.db.execute("SELECT * FROM getcache WHERE path=?", (path,)).fetchone()
+            return self.db.execute("SELECT * FROM getcache WHERE path=? AND stored>?", (path, self.cache_from)).fetchone()
 
     def cache_clear(self):
         with self.lock:
-            self.db.execute("DELETE FROM getcache")
+            self.cache_from = time.time()
+            try:
+                self.db.execute("DELETE FROM getcache")
+            except sqlite3.Error as e:
+                log.warning("saved answers not deleted: %s", e)
 
 
 class EventState:

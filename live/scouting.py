@@ -583,7 +583,7 @@ def spec_sheets(matches, geo, teams_meta, team_files):
             appr[f"{a['lane']} {a['side']}" if a and a["lane"] != "unknown" else ("from neutral" if p["from"] == "neutral exit" else "inside zone")] += 1
         first = [p for p in paths if p["hub"] > 0 and p["per"] not in ("auto", "pause")]
         specs[team] = {
-            "team": team, "number": int(team[3:]) if team[3:].isdigit() else team,
+            "team": team, "number": COV.team_number(team),
             "nickname": meta.get("nickname"), "rank": meta.get("rank"),
             "n": nm, "matches": mrows,
             "drive": {"top_speed": r_(np.percentile(allsp, 99), 2) if len(allsp) > 50 else None,
@@ -1079,13 +1079,19 @@ def placebo_check(base, eps, rng=None, n=400):
 METHODS = ["pin", "contact", "shadow", "zone-denial"]
 
 
-def _pool(lst):
+def _control(wins):
+    """points / expected points over the random undefended windows (placebo_check): the measure's own bias, not 1.0 because
+    windows are chosen near the scoring area.  Every share of its usual scoring we print is divided by it.  None: too few windows"""
+    return sum(w[0] for w in wins) / sum(w[1] for w in wins) if wins and len(wins) >= 20 else None
+
+
+def _pool(lst, control):
     tst = [e for e in lst if e["effect"].get("metric") == "points"]
     O = sum(e["effect"]["pts_obs"] for e in tst)
     E = sum(e["effect"]["pts_exp"] for e in tst)
     return {"n": len(lst), "tested": len(tst), "succ": sum(e["verdict"] == "success" for e in lst),
             "sig": sum(bool(e.get("sig")) for e in lst),
-            "obs": O, "exp": r_(E, 1), "ratio": r_(O / E, 2) if E > 0.5 else None,
+            "obs": O, "exp": r_(E, 1), "ratio": r_(O / E / control, 2) if E > 0.5 else None,
             "denied": r_(E - O, 1), "secs": r_(sum(e["dur"] for e in lst), 0)}
 
 
@@ -1125,18 +1131,17 @@ def _kish(lst):
 def team_retention(eps, placebo_w, rng=None, B=2000, alpha=0.10, min_n=3):
     """Per-team placebo-controlled retention for defense.json `teams[]`.
     retention (as TARGET): own active-hub points kept while defended = [sum obs / sum exp over the team's testable
-    episodes] / [same ratio over placebo windows (random undefended windows scored exactly like episodes)].  The
-    placebo ratio removes the pipeline's own bias (it is not 1.0: windows are chosen near the scoring area).
+    episodes] / [same ratio over placebo windows (_control)].
     as_defender: the same for the victims of the team's defense.
     Intervals: bootstrap (episodes + count noise) / bootstrap (placebo windows).  Multiple testing: two-sided
     bootstrap p vs 1.0, Benjamini-Hochberg over every team estimate in the file; the reported adjusted interval is
     the FCR-adjusted one (level 1 - alpha*R/m, Benjamini-Yekutieli 2005) and `significant` = it excludes 1.0."""
     rng = rng or np.random.default_rng(23)
-    if not placebo_w or len(placebo_w) < 20:
+    pr = _control(placebo_w)
+    if pr is None:
         return [], None
     po = np.array([w[0] for w in placebo_w], float)
     pe = np.array([w[1] for w in placebo_w], float)
-    pr = po.sum() / pe.sum()
     pidx = rng.integers(0, len(po), (B, len(po)))
     psmp = po[pidx].sum(1) / np.maximum(1e-6, pe[pidx].sum(1))
     by = {"retention": defaultdict(list), "as_defender": defaultdict(list)}
@@ -1179,11 +1184,11 @@ def team_retention(eps, placebo_w, rng=None, B=2000, alpha=0.10, min_n=3):
     meta = {"event": event, "placebo_ratio": r_(pr, 3), "placebo_ci": [r_(np.percentile(psmp, 5), 3), r_(np.percentile(psmp, 95), 3)],
             "placebo_windows": len(po), "alpha": alpha, "tests": m, "discoveries": R, "adj_level": r_(1 - a_adj, 4),
             "min_testable_episodes": min_n}
-    return sorted(rows.values(), key=lambda r: int(r["team"][3:]) if r["team"][3:].isdigit() else 0), meta
+    return sorted(rows.values(), key=lambda r: COV.team_order(r["team"])), meta
 
 
-def summaries(eps, base, specs):
-    rng = np.random.default_rng(11)
+def summaries(eps, base, specs, control):
+    pool = lambda lst: _pool(lst, control)
     targets, defenders = {}, {}
     by_t, by_d = defaultdict(list), defaultdict(list)
     for e in eps:
@@ -1191,16 +1196,15 @@ def summaries(eps, base, specs):
         by_d[e["defender"]].append(e)
     for team, B in base.items():
         lst = by_t.get(team, [])
-        tot = _pool(lst)
-        tot["ci"] = _boot_ratio(lst, rng)
-        bm = {m: _pool([e for e in lst if e["method"] == m]) for m in METHODS}
+        tot = pool(lst)
+        bm = {m: pool([e for e in lst if e["method"] == m]) for m in METHODS}
         bz = {}
         for e in lst:
             bz.setdefault(e["zone"] + " " + e["side"], []).append(e)
-        bz = {k: _pool(v) for k, v in bz.items()}
-        bs = {"active": _pool([e for e in lst if e["active"]]), "inactive": _pool([e for e in lst if not e["active"]])}
-        bd = sorted(((d, _pool([e for e in lst if e["defender"] == d])) for d in {e["defender"] for e in lst}),
-                    key=lambda x: -(x[1]["denied"] or 0))
+        bz = {k: pool(v) for k, v in bz.items()}
+        bs = {"active": pool([e for e in lst if e["active"]]), "inactive": pool([e for e in lst if not e["active"]])}
+        bd = sorted(((d, pool([e for e in lst if e["defender"] == d])) for d in {e["defender"] for e in lst}),
+                    key=lambda x: (-(x[1]["denied"] or 0), -x[1]["n"], x[0]))       # ties: the same order after every restart
         sp = specs.get(team) or {}
         targets[team] = {
             "baseline": {"pts_per_active_s": r_(B.pts_rate, 3), "att_per_s": r_(B.att_rate, 3),
@@ -1210,8 +1214,7 @@ def summaries(eps, base, specs):
             "advice": _advice(team, lst, bm, bz, bs, B, sp),
         }
     for team, lst in by_d.items():
-        p = _pool(lst)
-        p["ci"] = _boot_ratio(lst, rng)
+        p = pool(lst)
         p["methods"] = dict(Counter(e["method"] for e in lst))
         p["targets"] = dict(Counter(e["target"] for e in lst))
         p["matches"] = sorted({e["m"] for e in lst}, key=lambda s: _mnum(s.lower().replace("q", "qm")))
@@ -1313,6 +1316,20 @@ def load_matches(api_ev, geo, log=print):
     return out
 
 
+def defense_tables(matches, geo, specs):
+    """-> (episodes, targets, defenders, teams, teams_meta, placebo check) of the defense library"""
+    eps, base, _, _, _ = defense_library(matches, geo, specs)
+    cal = placebo_check(base, eps, n=1500)
+    pw = (cal or {}).pop("_windows", None)
+    targets, defenders = summaries(eps, base, specs, _control(pw) or 1.0)
+    rows, meta = team_retention(eps, pw)
+    for r in rows:                            # the share and its interval are the same in every table
+        for side, c in (((targets.get(r["team"]) or {}).get("received"), r.get("retention")), (defenders.get(r["team"]), r.get("as_defender"))):
+            if side and c:
+                side["ci"] = [c["lo"], c["hi"]]
+    return eps, targets, defenders, rows, meta, cal
+
+
 def build_asof(api_ev, ev, asof, out_dir=None, log=print):
     """Replay view: scout/<asof>.json from verified matches played <= asof (TBA actual time) and the dashboard
     snapshot <= asof.  Spec sheets / defense library are not snapshotted."""
@@ -1325,8 +1342,7 @@ def build_asof(api_ev, ev, asof, out_dir=None, log=print):
     matches = [M for M in load_matches(api_ev, geo, lambda *a: None) if 0 < tt.get(M.key, 0) <= asof]
     specs = spec_sheets(matches, geo, teams_meta, {})
     try:                                      # defense played / received as of then
-        eps, base, _, _, _ = defense_library(matches, geo, specs)
-        targets, defenders = summaries(eps, base, specs)
+        _, targets, defenders, _, _, _ = defense_tables(matches, geo, specs)
         for team, sp in specs.items():
             sp["defense"] = {"received": (targets.get(team) or {}).get("received"), "played": defenders.get(team)}
     except Exception as ex:
@@ -1349,11 +1365,7 @@ def build(api_ev, ev=None, out_dir=None, log=print):
         if tf:
             team_files[tk] = tf
     specs = spec_sheets(matches, geo, teams_meta, team_files)
-    eps, base, per_team, spots, dmask = defense_library(matches, geo, specs)
-    targets, defenders = summaries(eps, base, specs)
-    cal = placebo_check(base, eps, n=1500)
-    pw = (cal or {}).pop("_windows", None)
-    team_rows, team_meta = team_retention(eps, pw)
+    eps, targets, defenders, team_rows, team_meta, cal = defense_tables(matches, geo, specs)
     # ready clips: successful + top by points denied, in a file of their own (over half of defense.json's size otherwise)
     mby = {M.key: M for M in matches}
     order = sorted(eps, key=lambda e: (e["verdict"] != "success", -(e["effect"].get("denied") or -99)))
@@ -1586,7 +1598,7 @@ def build_truth(api_ev, ev, matches, specs, teams_meta, data_root=None, log=prin
             if b.get("total") is not None:
                 hist[r["team"]].append([ts, r_(b["total"], 1), r_(b.get("sd"), 1), r_((r.get("epa") or {}).get("total"), 1)])
     teams = []
-    keys = sorted(set(teams_meta) | set(rows_tba), key=lambda k: int(k[3:]) if k[3:].isdigit() else 0)
+    keys = sorted(set(teams_meta) | set(rows_tba), key=COV.team_order)
     last_v = max((M.key for M in matches), key=COV.match_order, default=None)
     for tk in keys:
         meta = teams_meta.get(tk, {})
@@ -1597,7 +1609,7 @@ def build_truth(api_ev, ev, matches, specs, teams_meta, data_root=None, log=prin
         e = r.get("epa") or {}
         sp = specs.get(tk)
         tr = team_rec.get(tk) or []
-        row = {"team": tk, "number": int(tk[3:]) if tk[3:].isdigit() else tk, "nickname": meta.get("nickname") or r.get("nickname"),
+        row = {"team": tk, "number": COV.team_number(tk), "nickname": meta.get("nickname") or r.get("nickname"),
                "rank": meta.get("rank") or r.get("rank"), "coverage": c,
                "rating": {"blend": r_(b.get("total"), 1), "sd": r_(b.get("sd"), 1), "auto": r_(b.get("auto"), 1),
                           "teleop": r_(b.get("teleop"), 1), "endgame": r_(b.get("endgame"), 1),
@@ -1700,7 +1712,7 @@ def build_truth(api_ev, ev, matches, specs, teams_meta, data_root=None, log=prin
                                          f"({nf} matches where the video agrees with the official count)"})
                 elif nf >= COV.SHOW_N and not over and raw_pm <= 0.6 * mfuel - 10:
                     row["flags"].append({"k": "video_lower", "text": f"The video credited it {raw_pm:.0f} FUEL a match, EPA says {mfuel:.0f} "
-                                         f"({nf} matches). Look at the replays: at 2026wasam every low count was shots the video couldn't credit"})
+                                         f"({nf} matches). Look at the replays: a low count is usually shots the video couldn't credit"})
             if n and not nf:
                 k_ = floor["n"] if floor else n
                 where = f"all {k_} matches on video" if k_ > 1 else "its one match on video"

@@ -3,10 +3,10 @@
 Ranking points per alliance per qual match (2026 Game Manual 6.x; checked against all 116 Sammamish alliance-matches:
 TBA `rp` == 3*win + 1*tie + energized + supercharged + traversal, no exceptions):
     win 3, tie 1, loss 0
-    ENERGIZED     >= 100 FUEL counted in the hub (TBA energizedAchieved; Sammamish: min achieved 101, max not 99)
-    SUPERCHARGED  >= 360 FUEL counted (TBA superchargedAchieved; Sammamish: min achieved 373, max not 349)
-    TRAVERSAL     >= 50 TOWER points (TBA traversalAchieved; never achieved at Sammamish -> threshold from the manual,
-                  not verified on data)
+    ENERGIZED, SUPERCHARGED   enough FUEL counted in the hub (TBA energizedAchieved, superchargedAchieved)
+    TRAVERSAL                 enough TOWER points (TBA traversalAchieved)
+How much is enough depends on the event (bonus_need): Sammamish needed 100 for ENERGIZED (min achieved 101, max not 99), two
+offseason events in October 240 (245 / 237).
 A disqualified team gets 0 RP (and 0 for the tiebreak averages) for that match; surrogate appearances do not count.
 Ranking score = RP / matches.  Tiebreakers (TBA rankings sort_order_info, verified on the final Sammamish table):
     1 Avg Match points (score - foul points)   2 Avg Auto FUEL (autoCount)   3 Avg Tower points   then random.
@@ -14,12 +14,47 @@ Ranking score = RP / matches.  Tiebreakers (TBA rankings sort_order_info, verifi
 Projection: remaining quals are simulated with sim.simulate_schedule (team strength drawn once per simulated event),
 RP and tiebreak stats come from the simulated alliance FUEL / tower / scores; played matches use TBA's actual values.
 """
+import json
+import os
+
 import numpy as np
 
+from .data import COV
 from .sim import simulate_schedule
 
 RP_WIN, RP_TIE = 3, 1
-BONUS = {"energized": ("fuel", 100.0), "supercharged": ("fuel", 360.0), "traversal": ("tower", 50.0)}
+BONUS = {"energized": "fuel", "supercharged": "fuel", "traversal": "tower"}        # what each one counts
+with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "field", "rebuilt_rules.json")) as _f:
+    RULES = json.load(_f)["points"]["ranking"]
+# TBA event_type -> the column of the rules table: regionals and district events, district championships, FIRST Championship
+LEVEL = {0: "regional", 1: "regional", 2: "district", 5: "district", 3: "fira", 4: "fira"}
+
+
+def bonus_need(V):
+    """{bonus: {need, need_basis}}: how much FUEL / how many TOWER points a bonus RP takes at this event.  It starts from
+    the event's level (offseason: as a regional), then the quals posted in this view decide: the value of the rules table
+    they contradict least, or, when an organiser set another one, the lowest count that earned it.  need_basis: "results"
+    once they leave one value of the table, "assumed" before."""
+    rows = [m[a] for m in V["tba"] if m["played"] and m["comp_level"] == "qm" for a in ("red", "blue") if m[a].get("rp") is not None]
+    out = {}
+    for b, stat in BONUS.items():
+        t = RULES[f"{b}_rp_threshold"]
+        t = t if isinstance(t, dict) else {"regional": t}
+        start = t.get(LEVEL.get((V.get("info") or {}).get("event_type")), t["regional"])
+        seen = [(r["fuel_count" if stat == "fuel" else "tower_total"], r["bonus"][b]) for r in rows]
+        got = [x for x, hit in seen if hit]
+        known = [start] + sorted(set(t.values()) - {start})
+        wrong = {v: sum((x >= v) != hit for x, hit in seen) for v in known + sorted(got)[:1]}
+        need = min(wrong, key=wrong.get)                   # (a tie: the first)
+        settled = got and need in known and all(wrong[v] > wrong[need] for v in known if v != need)
+        out[b] = {"need": need, "need_basis": "results" if settled else "assumed"}
+    return out
+
+
+def bonus_hits(fuel, tower, need):
+    """{bonus: reached it} for counted FUEL and TOWER points (numbers or arrays over simulations); need = bonus_need()."""
+    have = {"fuel": fuel, "tower": tower}
+    return {b: have[k] >= need[b]["need"] for b, k in BONUS.items()}
 
 
 def _counts(m, a, t):
@@ -68,11 +103,11 @@ def current_ranks(table, teams):
     if not ts:
         return {}
     f = lambda k: np.array([table[t][k] / table[t]["n"] for t in ts])
-    order = rank_order(f("rp"), f("pts"), f("auto"), f("tower"), np.array([int(t[3:]) for t in ts], float))
+    order = rank_order(f("rp"), f("pts"), f("auto"), f("tower"), np.argsort(sorted(range(len(ts)), key=lambda i: COV.team_order(ts[i]))))
     return {ts[i]: r + 1 for r, i in enumerate(order)}
 
 
-def bonus_probs(sim_rec):
+def bonus_probs(sim_rec, need):
     """per alliance P(win), P(each bonus RP), E[RP] from one simulated match record (simulate_schedule output)."""
     out = {}
     for a in ("red", "blue"):
@@ -82,8 +117,7 @@ def bonus_probs(sim_rec):
         tie = (A["score"] == O["score"]).astype(float)
         d = {"win": float(win.mean())}
         rp = RP_WIN * win + RP_TIE * tie
-        for name, (k, thr) in BONUS.items():
-            hit = A[k] >= thr
+        for name, hit in bonus_hits(A["fuel"], A["tower"], need).items():
             d[name] = float(hit.mean())
             rp = rp + hit
         d["rp_mean"] = float(rp.mean())
@@ -95,6 +129,7 @@ def project(M, E, quals_played, quals_left, n=2000, seed=0):
     """-> ({team: projection dict}, [per remaining match bonus probs])."""
     teams = E["teams"]
     table = actual_table(quals_played, teams)
+    need = bonus_need(E)
     T = {t: i for i, t in enumerate(teams)}
     nT = len(teams)
     RP = np.tile([table[t]["rp"] for t in teams], (n, 1)).astype(float)
@@ -110,8 +145,7 @@ def project(M, E, quals_played, quals_left, n=2000, seed=0):
                 o = "blue" if a == "red" else "red"
                 A, O = s[a], s[o]
                 rp = RP_WIN * (A["score"] > O["score"]) + RP_TIE * (A["score"] == O["score"])
-                for name, (k, thr) in BONUS.items():
-                    rp = rp + (A[k] >= thr)
+                rp = rp + sum(bonus_hits(A["fuel"], A["tower"], need).values())
                 for t in m["teams"][a]:
                     if t not in T or not _counts(m, a, t):
                         continue
@@ -121,7 +155,7 @@ def project(M, E, quals_played, quals_left, n=2000, seed=0):
                     PTS[:, j] += A["score"] - A["fouls"]
                     AU[:, j] += A["auto_fuel"]
                     TW[:, j] += A["tower"]
-            per_match.append({"key": m["key"], **bonus_probs(s)})
+            per_match.append({"key": m["key"], **bonus_probs(s, need)})
     NMs = np.maximum(NM, 1)
     rng = np.random.default_rng(seed + 7)
     ranks = np.zeros((n, nT), int)

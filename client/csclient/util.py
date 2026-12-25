@@ -1,9 +1,11 @@
 """Small helpers: data-dir location, atomic writes, path safety, logging."""
+import errno
 import json
 import logging
 import logging.handlers
 import os
 import re
+import sqlite3
 import sys
 import tempfile
 import time
@@ -28,6 +30,16 @@ def default_data_dir() -> str:
 def ensure_dir(p: str, mode: int = 0o700) -> str:
     os.makedirs(p, mode=mode, exist_ok=True)
     return p
+
+
+DISK_FULL = "This computer's disk is full. Free some space, then try again."
+
+
+def disk_full(e) -> bool:
+    """A write failed because the disk (or the person's quota) is full: files say so with a number, sqlite in words."""
+    if isinstance(e, sqlite3.Error):
+        return "is full" in str(e) or "disk I/O error" in str(e)
+    return isinstance(e, OSError) and e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
 
 
 def fsync_dir(d: str):

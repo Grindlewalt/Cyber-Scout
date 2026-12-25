@@ -1711,7 +1711,8 @@ def accept_auto(ev_dir, sid, by=None, now=None, auto=False):
     (old file kept as .bak-<ts>; calib.accepted_by / accepted_at), its graphics / clock / field boxes -> this
     source in layout.json (the admin's station / inset boxes kept; old file kept as .bak-<ts>), the view reference
     -> view_<sid>.png, the carried pose (pose_latest_<sid>.json, + pose_latest.json for camera.json) moved aside.
-    auto: nobody looked at it (the sweep): marked in the camera file, and boxes a person drew are kept as they are.
+    auto: nobody looked at it (the sweep): marked in the camera file, and boxes a person drew are kept as they are (those
+    from an automatic set-up carry auto: true; saving them in the box editor makes them the person's).
     -> dict(camera=file, layout=True, view=file, at).  Raises ValueError when there is nothing to accept."""
     now = now or time.time()
     d = auto_dir(ev_dir, sid)
@@ -1721,11 +1722,11 @@ def accept_auto(ev_dir, sid, by=None, now=None, auto=False):
     name = accept_target(ev_dir, sid)
     dst = os.path.join(ev_dir, name)
     # undo_ts: the .bak-<ts> files hold what was there before any automatic set-up, so a second automatic one (from a
-    # match clip) keeps the first one's
+    # match clip) keeps the first one's -- but boxes somebody saved in between are theirs, and what an undo brings back
     old_c = camera_calib(dst)
     ts0 = old_c.get("undo_ts") if old_c.get("accepted_auto") and not old_c.get("checked_at") else None
     ts = ts0 or int(now)
-    keep = lambda p: shutil_copy(p, f"{p}.bak-{ts}") if ts0 is None and os.path.exists(p) else None
+    keep = lambda p, new=False: shutil_copy(p, f"{p}.bak-{ts}") if (new or ts0 is None) and os.path.exists(p) else None
     keep(dst)
     cam = dict(cam, source=sid, which="overhead", calib=dict(cam.get("calib") or {}))
     cam["calib"].update(accepted_by=by, accepted_at=now, method=cam["calib"].get("method") or "dynpose auto_setup",
@@ -1739,16 +1740,16 @@ def accept_auto(ev_dir, sid, by=None, now=None, auto=False):
     lp = os.path.join(ev_dir, "layout.json")
     lay = _jread(lp) or {"version": 1, "sources": {}}
     if lay_c:
-        keep(lp)
         old = (lay.get("sources") or {}).get(sid) or {}
+        keep(lp, new=not old.get("from_auto_setup"))
         W, H = lay_c.get("W") or 1920, lay_c.get("H") or 1080
         sx, sy = W / (old.get("W") or W), H / (old.get("H") or H)
         kept = [dict(r, box=[r["box"][0] * sx, r["box"][1] * sy, r["box"][2] * sx, r["box"][3] * sy])
                 for r in old.get("regions") or [] if r.get("kind") not in AUTO_KINDS_LAYOUT or
-                (auto and not old.get("from_auto_setup") and not r.get("suggested"))]
+                (auto and not r.get("auto") and not r.get("suggested"))]
         drawn = {r.get("kind") for r in kept if not r.get("suggested")}
         if "overhead" in drawn: drawn.add("field")
-        regs = [dict(r, suggested=False) for r in lay_c.get("regions") or [] if r.get("kind") not in drawn] + kept
+        regs = [dict(r, suggested=False, auto=True) for r in lay_c.get("regions") or [] if r.get("kind") not in drawn] + kept
         doc = load(ev_dir); src = get(doc, sid) or {}
         lay.setdefault("sources", {})[sid] = dict(W=W, H=H, role=src.get("role") or old.get("role"), regions=regs,
                                                   frame=old.get("frame"), updated_at=now, updated_by=by,
@@ -1901,7 +1902,6 @@ def job_auto_setup(data, ev, p, log=print):
     d = auto_dir(evd, sid)
     os.makedirs(d, exist_ok=True)
     t0 = time.time()
-    prev = _jread(os.path.join(d, "state.json")) or {}
     try:
         s = _source(data, ev, sid)
         media, kind = setup_media(ev, s)
@@ -1929,14 +1929,16 @@ def job_auto_setup(data, ev, p, log=print):
                   scoreboard=rep.get("scoreboard"), clock=rep.get("clock"),
                   field=next((r["box"] for r in regs if r["kind"] == "field"), None), graphics=len(rep.get("overlays") or []),
                   pose=dict((k, (rep.get("pose") or {}).get(k)) for k in ("pose_ok", "shots", "n_cameras", "anchor_rms_px")),
-                  vs_saved=_vs_saved(evd, sid, su), by=p.get("_by"), auto=bool(p.get("auto")),
-                  **{k: prev[k] for k in ("undone_at", "undone_by") if prev.get(k)})      # taken back once: never by itself again
+                  vs_saved=_vs_saved(evd, sid, su), by=p.get("_by"), auto=bool(p.get("auto")))
         doc = load(evd)
         if get(doc, sid) is not None and st["program_feed"] is not None:
             set_program_feed(doc, sid, rep.get("feed")); save(evd, doc)
-        if p.get("auto") and prev.get("accepted_auto") and prev.get("accepted_at") and not (
-                st["status"] == "ok" and (st["fixed"] or {}).get("verdict") == "good"):
-            # the second look (a match clip) at a set-up in use wasn't as good: it stays, with a note to check it
+        prev = _jread(os.path.join(d, "state.json")) or {}         # now: somebody may have undone or confirmed it meanwhile
+        st.update({k: prev[k] for k in ("undone_at", "undone_by") if prev.get(k)})      # taken back once: never by itself again
+        better = st["status"] == "ok" and (st["fixed"] or {}).get("verdict") == "good"
+        if p.get("auto") and prev.get("accepted_at") and not (better and prev.get("accepted_auto") and not prev.get("checked_at")):
+            # the second look (a match clip) replaces only a set-up nobody checked, and only with a good one: else the one
+            # in use stays, with a note
             prev["clip_try"] = dict({k: st[k] for k in ("at", "status", "message", "media", "media_kind")},
                                     verdict=(st["fixed"] or {}).get("verdict"))
             _wjson(os.path.join(d, "state.json"), prev)

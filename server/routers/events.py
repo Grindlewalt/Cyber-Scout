@@ -85,12 +85,16 @@ def event_out(r, db=None, ws=None) -> EventOut:
     s = readiness.site_summary(r["key"])
     x = readiness.readiness(db, r["key"], r, ws) if db is not None else {}
     cal = calibrated(r["key"]) or bool(s.get("calibrated"))
+    try:
+        needs = not readiness.can_track(r["key"], None, r)
+    except Exception:                                  # an odd file: readiness() above logged it and says so
+        needs = True
     return EventOut(key=r["key"], name=r["name"] or s.get("name"), year=r["year"],
                     start_date=r["start_date"] or s.get("start"), end_date=r["end_date"] or s.get("end"),
                     city=r["city"] or s.get("city"), state_prov=r["state_prov"] or s.get("state_prov"),
                     country=r["country"], short_name=s.get("short_name"), added_at=r["added_at"],
                     n_done=s.get("n_done"), n_total=s.get("n_total"),
-                    updated=s.get("updated"), calibrated=cal, needs_setup=not readiness.can_track(r["key"], None, r),
+                    updated=s.get("updated"), calibrated=cal, needs_setup=needs,
                     ready=x.get("ready", False), ready_line=x.get("headline"))
 
 

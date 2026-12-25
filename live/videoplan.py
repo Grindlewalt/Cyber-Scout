@@ -12,8 +12,8 @@ match is looked at once (a few low-res frames, no download) and classified by wh
   broadcast  a switching program feed (camera cuts / pans): trackable only while the overhead camera is on air
              ("limited tracking")
 
-Per match the plan picks: the best `wide` video, else the best `broadcast` (limited) one, else a `stations` one
-(limited: the insets hide the near corners); a `stations` video for the station-camera pass; and the livestream
+Per match the plan picks: the best `wide` video, else a `stations` one (limited: the insets hide the near corners),
+else the best `broadcast` one (limited: only while the overhead camera is on air); a `stations` video for the station-camera pass; and the livestream
 clip when the recorder cut one.  Identical uploads (same duration +-1 s and the same perceptual hashes) are
 deduplicated; a title whose number names another match is not used for this one.  Admin overrides (pin / exclude
 per match, a disabled source = an excluded family) are the exception.

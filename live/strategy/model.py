@@ -48,11 +48,11 @@ TREND = frozenset()
 #            bound -- it is added as an absolute row only where it exceeds the robot's current prediction (one-sided)
 #  rel_noise extra relative noise on video robot rows (attribution / call noise)
 #  v2_only   only v2 (OCR identity) matches give splits (live/coverage.py trust rule)
-#  source    "soft": robot rows = the identity-weighted soft split scaled to TBA (phase 1)
+#  source    "soft": robot rows = the identity-weighted soft split scaled to TBA
 #            "credited": robot rows = shots confidently credited to each robot (data.CRED_CONF) + an equal share of the
 #                        unattributed rest; an alliance-component whose unattributed share of TBA exceeds recon_tol is
 #                        censored: its credited counts are lower bounds only (floor rows), never a split
-# Default chosen on the as-of backtest (README "Video as censored evidence"): credited source, 20% gate, floors.
+# Default chosen on the as-of backtest (docs/guide/strategy.md): credited source, 20% gate, floors.
 VIDEO = {"source": "credited", "mode": "replace", "recon_tol": 0.2, "floor": True, "rel_noise": REL_CALL_NOISE,
          "v2_only": True}
 # less shrinkage per component: team-effect prior sd (EPA prior and tau) multiplied by this (1 = off)

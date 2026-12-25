@@ -157,3 +157,18 @@ def test_audit_changes_filter_and_dry_run(team):
     assert admin.get("/events/2026wasam/picklists/main").json()["data"]["stars"] == ["frc4911"]   # a dry run undoes nothing
     d = admin.post("/audit/revert-user", {"user_id": uid, "since": 0}).json()
     assert d["dry_run"] is False and len(d["reverted"]) >= 1
+
+
+def test_options_an_older_version_does_not_know_are_kept_apart(admin):
+    """After a rollback, Settings answered 500: the older code refuses keys it doesn't know in the stored `options`."""
+    from server import db as DB
+    assert admin.patch("/settings", {"options": {"auto_accept": False, "poll_seconds": 90}}).status_code == 200
+    db = DB.connect()
+    assert "auto_accept" not in DB.get_setting(db, "options") and DB.get_setting(db, "options")["poll_seconds"] == 90
+    assert admin.get("/settings").json()["options"]["auto_accept"] is False
+    DB.set_setting(db, "options", {"poll_seconds": 60})                # saved by the older version
+    o = admin.get("/settings").json()["options"]
+    assert (o["auto_accept"], o["poll_seconds"]) == (False, 60)
+    e = next(e for e in admin.get("/audit?limit=20").json()["entries"] if e["action"] == "settings.update")
+    assert admin.post(f"/audit/{e['id']}/revert", {}).status_code == 200
+    assert admin.get("/settings").json()["options"]["auto_accept"] is not False

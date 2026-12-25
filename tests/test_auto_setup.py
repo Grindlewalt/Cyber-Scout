@@ -1,6 +1,6 @@
 """Automatic set-up of a stream (live/sources.py job_auto_setup / accept_auto / auto_setup_sweep, dynpose.feed_summary)
 and the per-source `program_feed` / `dynamic` flags (sources.dynamic_on, liveingest.trackable / for_processing).
-dynpose.auto_setup itself is replaced by a fake result (it needs a real clip: measured in docs/guide/pipeline.md 15.3);
+dynpose.auto_setup itself is replaced by a fake result (it needs a real clip: see docs/guide/pipeline.md, "Program feeds");
 the job's drawing, comparison and file handling run for real."""
 import json
 import os
@@ -481,6 +481,54 @@ def test_a_set_up_from_the_first_minutes_is_looked_at_again_with_a_match(env, mo
     SRC.undo_auto(str(evd), SID, by="Coach")
     assert SRC.auto_camera(str(evd), SID) is None
     assert json.loads((evd / "camera.json").read_text())["source"] == "tba-uploads-wide"
+
+
+def _boxes(env, sid=SID):
+    regs = json.loads((env["evd"] / "layout.json").read_text())["sources"][sid]["regions"]
+    return {r["kind"]: r["box"] for r in regs}
+
+
+def test_drawn_boxes_survive_the_second_automatic_accept_and_undo_brings_back_later_ones(env):
+    evd, recs = env["evd"], lambda **kw: (recorder_dir(env, seconds=120, **kw), _sweep(env))
+    drawn = {"field": [10, 20, 1900, 700], "clock": [5, 5, 60, 60]}
+    save = lambda b: (evd / "layout.json").write_text(json.dumps({"sources": {SID: dict(W=1920, H=1080, updated_by="Coach", regions=[
+        dict(id=k, kind=k, box=v) for k, v in b.items()])}}))
+    save(drawn); _result(env, kind="sample"); recs()
+    assert _boxes(env) == dict(drawn, scoreboard=[0, 824, 1920, 1080])
+    d = _result(env, kind="clip")                                                      # the look at a match: other boxes
+    lay = json.loads((d / "layout.json").read_text())
+    lay["sources"][SID]["regions"] = [dict(id="a0", kind="scoreboard", box=[0, 800, 1920, 1080]), dict(id="c", kind="clock", box=[9, 9, 99, 99]),
+                                      dict(id="f", kind="field", box=[0, 1, 1920, 800])]
+    (d / "layout.json").write_text(json.dumps(lay)); recs(clip=True)
+    assert _state(env)["accepted_auto"] and _boxes(env) == dict(drawn, scoreboard=[0, 800, 1920, 1080])    # only its own box is new
+    # somebody moves the field box, then a further automatic accept and an undo: their last boxes are back
+    later = {"field": [30, 40, 1800, 600]}
+    save(later); _result(env, kind="clip"); _sweep(env)
+    assert _boxes(env)["field"] == later["field"] and "scoreboard" in _boxes(env)
+    SRC.undo_auto(str(evd), SID, by="Coach")
+    assert _boxes(env) == later
+
+
+@pytest.mark.parametrize("act", ["undo", "confirm"])
+@pytest.mark.parametrize("verdict", ["good", "check"])
+def test_what_a_person_does_during_the_second_look_counts(env, monkeypatch, act, verdict):
+    pytest.importorskip("cv2")
+    import dynpose as DP
+    evd, data = str(env["evd"]), str(env["data"])
+    recorder_dir(env, seconds=120); _result(env, kind="sample"); _sweep(env)
+    recorder_dir(env, seconds=120, clip=True); assert _sweep(env) == SID
+    su = fake_setup(); su["report"]["fixed"]["verdict"] = verdict
+
+    def look(media, **kw):                                                             # minutes: somebody presses the button now
+        (SRC.undo_auto if act == "undo" else SRC.confirm_auto)(evd, SID, by="Coach")
+        return su
+    monkeypatch.setattr(DP, "auto_setup", look)
+    j = SRC.get_job(data, json.loads((env["evd"] / "auto_setup" / SID / "job.json").read_text())["id"])
+    assert SRC._claim(data, j["id"]) and SRC.run_job(data, j, log=lambda *a: None)["state"] == "done"
+    _sweep(env)
+    st, c = _state(env), SRC.auto_camera(evd, SID)
+    if act == "undo": assert c is None and st["undone_by"] == "Coach" and not st.get("accepted_at")
+    else: assert c["checked_by"] == st["checked_by"] == "Coach" and st["accepted_at"] == c["accepted_at"]
 
 
 def test_a_checked_set_up_is_final(env):

@@ -61,7 +61,7 @@ class PicklistMarks(BaseModel):
 
 class PicklistData(PicklistMarks):
     """Strict shape (web/picks.js): team keys and numeric weights only -- anything else is rejected, so a
-    strategist can't store markup that another user's browser renders (security audit finding 1)."""
+    strategist can't store markup that another user's browser renders."""
     stars: list[str] | None = Field(None, max_length=200)
     dnp: list[str] | None = Field(None, max_length=200)
     order: list[str] | None = Field(None, max_length=200, description="custom (dragged) ranking, best first")
@@ -102,6 +102,9 @@ def _pl_list(d):
     return (set(d.get("stars") or []), set(d.get("dnp") or []), d.get("order") or [], d.get("weights") or {})
 
 
+MARKS = ("taken", "tiers")
+
+
 def merge_marks(base: dict, mine: dict, cur: dict) -> dict:
     """-> {"taken", "tiers"}: what `mine` changed since `base`, applied to `cur` (a key `mine` leaves out didn't change)."""
     out = {}
@@ -135,8 +138,13 @@ def _pl_name(name):
     return name
 
 
+def _pl_data(r) -> dict:
+    """A stored list with its marks (kept in their own column: db.py MIGRATIONS)."""
+    return {**json.loads(r["data"]), **json.loads(r["marks"] or "{}")}
+
+
 def _pl_out(db, r):
-    return PicklistOut(event=r["event"], name=r["name"], data=json.loads(r["data"]), version=r["version"],
+    return PicklistOut(event=r["event"], name=r["name"], data=_pl_data(r), version=r["version"],
                        updated_at=r["updated_at"], updated_by=_who(db, r["updated_by"]))
 
 
@@ -144,18 +152,28 @@ def _pl_row(db, ev, name):
     return db.execute("SELECT * FROM picklists WHERE event=? AND name=?", (ev, name)).fetchone()
 
 
-def _pl_save(db, ev, name, blob, user, note=None) -> int:
-    """Store `blob` as the next version (numbers keep counting across deletes). Call inside a transaction."""
+def _pl_version(db, ev, name, v) -> dict | None:
+    """Version v's list. One that an older version of the app saved left the marks as they were: the last known ones."""
+    h = db.execute("SELECT data, (SELECT marks FROM picklist_versions WHERE event=v.event AND name=v.name AND version<=v.version "
+                   "AND marks IS NOT NULL ORDER BY version DESC LIMIT 1) AS marks FROM picklist_versions v "
+                   "WHERE event=? AND name=? AND version=?", (ev, name, v)).fetchone()
+    return _pl_data(h) if h else None
+
+
+def _pl_save(db, ev, name, data, user, note=None) -> int:
+    """Store `data` as the next version (numbers keep counting across deletes). Call inside a transaction."""
+    marks = json.dumps({k: data[k] for k in MARKS if k in data}, separators=(",", ":"))
+    blob = json.dumps({k: x for k, x in data.items() if k not in MARKS}, separators=(",", ":"))
     cur = _pl_row(db, ev, name)
     hist = db.execute("SELECT MAX(version) FROM picklist_versions WHERE event=? AND name=?", (ev, name)).fetchone()[0]
     v = max(cur["version"] if cur else 0, hist or 0) + 1
     now = time.time()
-    db.execute("INSERT INTO picklists(event,name,data,version,updated_at,updated_by) VALUES(?,?,?,?,?,?) "
-               "ON CONFLICT(event,name) DO UPDATE SET data=excluded.data, version=excluded.version, "
+    db.execute("INSERT INTO picklists(event,name,data,marks,version,updated_at,updated_by) VALUES(?,?,?,?,?,?,?) "
+               "ON CONFLICT(event,name) DO UPDATE SET data=excluded.data, marks=excluded.marks, version=excluded.version, "
                "updated_at=excluded.updated_at, updated_by=excluded.updated_by",
-               (ev, name, blob, v, now, user.id))
-    db.execute("INSERT INTO picklist_versions(event,name,version,data,updated_at,updated_by,note) VALUES(?,?,?,?,?,?,?)",
-               (ev, name, v, blob, now, user.id, note))
+               (ev, name, blob, marks, v, now, user.id))
+    db.execute("INSERT INTO picklist_versions(event,name,version,data,marks,updated_at,updated_by,note) VALUES(?,?,?,?,?,?,?,?)",
+               (ev, name, v, blob, marks, now, user.id, note))
     return v
 
 
@@ -169,11 +187,10 @@ def apply_picklist_state(db, request, user, ev, name, state, action, ref=None):
             db.execute("DELETE FROM picklists WHERE event=? AND name=?", (ev, name))
         after = None
     else:
-        h = db.execute("SELECT data FROM picklist_versions WHERE event=? AND name=? AND version=?",
-                       (ev, name, int(state["version"]))).fetchone()
-        if not h:
+        data = _pl_version(db, ev, name, int(state["version"]))
+        if data is None:
             raise HTTPException(404, "that picklist version doesn't exist")
-        after = {"version": _pl_save(db, ev, name, h["data"], user, note=f"restored v{state['version']}")}
+        after = {"version": _pl_save(db, ev, name, data, user, note=f"restored v{state['version']}")}
     return audit.record(db, request, user, action, f"{ev}/{name}", ev, before, after, ref)
 
 
@@ -202,19 +219,16 @@ def put_picklist(name: str, body: PicklistIn, request: Request, ev: str = Depend
     with DB.tx(db):
         r = _pl_row(db, ev, name)
         if r:
-            cur = json.loads(r["data"])
+            cur = _pl_data(r)
             if body.base_version is None or body.base_version == r["version"]:
                 data.update(merge_marks(cur if marks is None else marks, data, cur))
             else:
-                b = db.execute("SELECT data FROM picklist_versions WHERE event=? AND name=? AND version=?",
-                               (ev, name, body.base_version)).fetchone()
-                data = merge_picklist(json.loads(b["data"]) if b else None, data, cur, marks)
+                data = merge_picklist(_pl_version(db, ev, name, body.base_version), data, cur, marks)
                 if data is None:
                     raise HTTPException(409, {"message": "changed by someone else", "current": _pl_out(db, r).model_dump()})
-        blob = json.dumps(data, separators=(",", ":"))
-        if len(blob) > MAX_PICKLIST_BYTES:
+        if len(json.dumps(data, separators=(",", ":"))) > MAX_PICKLIST_BYTES:
             raise HTTPException(413, "picklist too large")
-        v = _pl_save(db, ev, name, blob, user)
+        v = _pl_save(db, ev, name, data, user)
         audit.record(db, request, user, "picklist.save", f"{ev}/{name}", ev,
                      {"version": r["version"]} if r else None, {"version": v})
     return _pl_out(db, _pl_row(db, ev, name))
@@ -255,7 +269,7 @@ def picklist_version(name: str, v: int, ev: str = Depends(valid_event), user: Us
         raise HTTPException(404, "no such version")
     cur = _pl_row(db, ev, name)
     return PicklistVersionOut(version=r["version"], updated_at=r["updated_at"], updated_by=_who(db, r["updated_by"]),
-                              note=r["note"], current=bool(cur and cur["version"] == v), data=json.loads(r["data"]))
+                              note=r["note"], current=bool(cur and cur["version"] == v), data=_pl_version(db, ev, name, v))
 
 
 @router.post("/events/{ev}/picklists/{name}/versions/{v}/restore", response_model=PicklistOut,

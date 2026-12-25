@@ -85,7 +85,7 @@ def _robot_entry(M, sim_r, team, alliance, station):
     hs = D.get("hub_state")
     d = lambda k: D.get(k)
     return {
-        "team": team, "number": int(_num(team)), "alliance": alliance, "station": station,
+        "team": team, "number": COV.team_number(team), "alliance": alliance, "station": station,
         "role": role,
         "expected_fuel": {"total": sim_r["fuel_mean"], "sd": sim_r["fuel_sd"], "by_period": sim_r["fuel_by_period_mean"],
                           "if_won_auto": sim_r["fuel_if_won_auto"], "if_lost_auto": sim_r["fuel_if_lost_auto"]},

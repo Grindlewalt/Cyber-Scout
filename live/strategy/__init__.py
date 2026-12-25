@@ -1,4 +1,4 @@
-"""Cyber-Scout strategy engine, phase 1: robot model, match simulator, backtest, preview (see README.md)."""
+"""Cyber-Scout strategy engine: robot model, match simulator, backtest, match plans, selection (docs/guide/strategy.md)."""
 import os as _os
 
 # Everything here is small dense linear algebra: multi-threaded BLAS only burns CPU (seen: 15 cores on the server).

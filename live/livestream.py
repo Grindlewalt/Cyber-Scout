@@ -56,6 +56,7 @@ import cv2
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import coverage as COV
 
 AUTO_S, PAUSE_S, TELEOP_S = 20.0, 3.0, 140.0            # 2026 REBUILT
 MATCH_S = AUTO_S + PAUSE_S + TELEOP_S
@@ -213,7 +214,7 @@ def apply_layout(L, source_id=None, log=print):
 
 def detect_geometry(frames, min_share=0.2):
     """Which known scoreboard layout these BGR frames show (any size; resized to 1920x1080) -> (Geometry, share of
-    frames) or (None, best share).  Video-page auto set-up uses it for the clock box."""
+    frames) or (None, best share).  The automatic set-up uses it for the clock box."""
     hits = {}
     for im in frames:
         if im is None: continue
@@ -1392,7 +1393,7 @@ class TBACheck:
         m = next((x for x in ms if x["key"] == key), None)
         if not m:
             rec["tba"] = dict(key=key, found=False); return
-        tt = {a: [int(k[3:]) for k in m["alliances"][a]["team_keys"]] for a in ("red", "blue")}
+        tt = {a: [COV.team_order(k)[0] for k in m["alliances"][a]["team_keys"]] for a in ("red", "blue")}
         sc = {a: m["alliances"][a]["score"] for a in ("red", "blue")}
         rec["tba"] = dict(key=key, found=True, teams=tt, score=sc,
                           teams_ok={a: sorted(tt[a]) == sorted(x for x in rec["teams"][a] if x) for a in tt},

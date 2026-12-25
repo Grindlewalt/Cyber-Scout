@@ -1,12 +1,14 @@
 """Admin safety controls: lockdown (read-only), passwordless sign-in policy, scout identity-fix review, "sign
 everyone out", and the audit log (list / filter / revert one change / revert everything an account did)."""
-import json, time
+import asyncio, hashlib, json, os, shutil, time
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import audit, db as DB, readiness
+from .. import audit, db as DB, detector, readiness
 from ..config import SESSION_COOKIE
 from ..deps import EVENT_RE, PASSWORDLESS, User, lockdown_state, passwordless_policy, public_name, require_role
 from ..security import token_hash
@@ -30,17 +32,74 @@ class HealthOut(BaseModel):
 @router.get("/admin/health", response_model=HealthOut, summary="Is everything on the server working, or what is missing? (admin)")
 def get_health(user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
     """The server's tracker, the TBA key, the robot detector file, free disk space (app data, videos), the recorder,
-    helping machines, the updater, and each competition that is on or starts soon (its video set-up and the streams of its
+    helping machines, the updater, the last backup, and each competition that is on or starts soon (its video set-up and the streams of its
     later days).  The setup wizard's last step and Admin poll it, so rows turn green while things start."""
     return readiness.health(db)
+
+
+class DetectorOut(BaseModel):
+    ok: bool
+    bytes: int
+
+
+_sending = asyncio.Lock()       # one upload at a time
+KEEP_FREE = 1 << 30             # the app's own disk: accounts and results come first
+
+
+@router.put("/admin/detector", response_model=DetectorOut, summary="Put the robot detector (robot.onnx) on the server (admin)",
+            openapi_extra={"requestBody": {"required": True, "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}})
+async def put_detector(request: Request, user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
+    """The file as the raw body. Checked before it takes the old one's place (kept as robot.onnx.prev); the tracker and the
+    helping machines take the new one by themselves."""
+    big = f"That file is too large: a robot detector has at most {detector.MAX_BYTES >> 20} MB."
+    n = request.headers.get("content-length") or ""
+    if n.isdecimal() and int(n) > detector.MAX_BYTES:
+        raise HTTPException(413, big)
+    if _sending.locked():
+        raise HTTPException(409, "Another detector is being uploaded right now. Try again in a minute.")
+    async with _sending:
+        dst = detector.path()
+        tmp, size, sha = f"{dst}.upload", 0, hashlib.sha256()
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if shutil.disk_usage(os.path.dirname(dst)).free < (int(n) if n.isdecimal() else detector.MAX_BYTES) + KEEP_FREE:
+                raise HTTPException(507, "The server's disk is nearly full: free some space first.")
+            with open(tmp, "wb") as f:
+                async for b in request.stream():
+                    size += len(b)
+                    if size > detector.MAX_BYTES:
+                        raise HTTPException(413, big)
+                    sha.update(b)
+                    await run_in_threadpool(f.write, b)
+                f.flush()
+                await run_in_threadpool(os.fsync, f.fileno())
+            if await run_in_threadpool(detector.problem, tmp):
+                raise HTTPException(422, "That isn't a whole robot detector file, so nothing was changed. Take data/models/robot.onnx from a "
+                                         "Cyber-Scout server where tracking works.")
+
+            def put():
+                os.chmod(tmp, 0o644)
+                before = os.path.getsize(dst) if os.path.exists(dst) else None
+                detector.install(tmp)
+                with DB.tx(db):
+                    audit.record(db, request, user, "server.detector", "robot.onnx", None, None if before is None else {"bytes": before},
+                                 {"bytes": size, "sha256": sha.hexdigest()})
+            await run_in_threadpool(put)
+        except ClientDisconnect:
+            raise HTTPException(400, "The upload stopped halfway, so nothing was changed.")
+        except OSError as e:
+            raise HTTPException(507, f"The server couldn't save the file ({e.strerror or e.__class__.__name__}).")
+        finally:
+            if os.path.exists(tmp): os.remove(tmp)
+    return DetectorOut(ok=True, bytes=size)
 
 
 # ------------------------------------------------------------------ security switches
 class SecurityOut(BaseModel):
     lockdown: dict | None = Field(description="null, or {on, at, by:{id,display_name}}: non-admin writes are refused (423)")
     passwordless_login: Literal["never", "lan", "everywhere"] = Field(
-        description="where accounts without a password may sign in: never | lan (direct from a private/Tailscale "
-                    "address, not through the tunnel; default) | everywhere")
+        description="where accounts without a password may sign in: never (default) | lan (direct from a private/Tailscale "
+                    "address, not through the tunnel) | everywhere")
     scout_overrides: Literal["review", "direct"] = Field(
         description="review (default): scouts' robot corrections wait for a strategist/admin; direct: applied at once")
 

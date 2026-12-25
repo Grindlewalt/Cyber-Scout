@@ -11,7 +11,7 @@ container; at most every GPU_S, 3 s timeout, absent / failing -> omitted); gpu_i
 process, so the Machines page can say which card it uses.
 
 role = "worker", "recorder" or "processor-<id>".  `at` is refreshed every HEART_S even when nothing is logged (the process is
-alive), so the app tells "alive but quiet" from "stopped".  `also` = other threads' activities (the Video-page job thread).
+alive), so the app tells "alive but quiet" from "stopped".  `also` = other threads' activities (the video set-up job thread).
 The api reads these files (server/routers/logs.py: GET /admin/logs).
 
 start(data, role, secrets=()) tees sys.stdout / sys.stderr into the buffer (everything the process prints, tracebacks and other

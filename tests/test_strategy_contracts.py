@@ -1,8 +1,10 @@
 """What the numbers behind the pages promise: one stop rule, floors for undercounts, honest replay, playoff phase, and the
 extra facts on a match plan.  Synthetic data only."""
 import copy
+import json
 import os
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -15,7 +17,8 @@ from live.strategy import dashboard as D  # noqa: E402
 from live.strategy import goals as G  # noqa: E402
 from live.strategy import matchday as MD  # noqa: E402
 from live.strategy import timeline as TL  # noqa: E402
-from live.strategy.data import PERIODS  # noqa: E402
+from live.strategy import rank as RANK  # noqa: E402
+from live.strategy.data import PERIODS, load_event, our_team  # noqa: E402
 
 
 # ------------------------------------------------------------------------------------------------- stops
@@ -276,7 +279,6 @@ def test_credited_shots_reach_team_files_and_the_event_table():
 
 # ------------------------------------------------------------------------------------------ how to defend it
 def test_advice_says_it_in_plain_words_with_its_evidence():
-    from types import SimpleNamespace
     p = lambda n=0, succ=0, sig=0, ratio=None: {"n": n, "tested": n, "succ": succ, "sig": sig, "ratio": ratio}
     B = SimpleNamespace(pts_rate=.5, act_s=408.0)
     sp = {"lanes": {"own": {"n": 47, "counts": {"trench_L": 17, "bump_R": 12}}}, "first_shot": {"moving": .24, "n": 26}}
@@ -302,3 +304,43 @@ def test_the_model_counts_only_credited_shots():
     assert MO.DESC["accuracy"]({"an": {"scoring": {"accuracy": .9}}}) == .9            # a site file from before the field
     assert MO.DESC["accuracy"]({"an": {"scoring": {"accuracy": .9, "credited": {"accuracy": None}}}}) is None      # fewer than 3 credited
     assert MO.DESC["auto_made"]({"by_period": {"auto": {"att": 0, "made": 0, "pass": 0}}}) is None and MO.DESC["auto_made"]({}) is None
+
+
+def test_one_number_for_how_much_a_defended_robot_keeps():
+    """the team page reads targets[].received, the defense page teams[].retention: the same share, the same interval"""
+    ep = lambda t, d, obs, exp: {"target": t, "defender": d, "method": "shadow", "zone": "hub", "side": "left", "active": True, "m": "Q1",
+                                 "dur": 5.0, "verdict": "", "effect": {"metric": "points", "pts_obs": obs, "pts_exp": exp, "pts_ci": [0, 2 * exp]}}
+    eps = [ep("frc1", d, 5, 8.0) for d in ("frc7", "frc9", "frc8", "frc7")]
+    wins = [(8, 10.0)] * 30                                                          # undefended, the same measure reads 80%
+    assert round(SC._control(wins), 6) == 0.8 and SC._control(wins[:5]) is None and SC._control(None) is None
+    B = SimpleNamespace(pts_rate=1.0, att_rate=1.0, free_s=100, act_s=100)
+    T, D = SC.summaries(eps, {"frc1": B}, {}, SC._control(wins))
+    rows, _ = SC.team_retention(eps, wins)
+    keeps = next(r for r in rows if r["team"] == "frc1")["retention"]["est"]
+    assert T["frc1"]["received"]["ratio"] == T["frc1"]["by_method"]["shadow"]["ratio"] == keeps == 0.78
+    assert [x["team"] for x in T["frc1"]["defenders"]] == ["frc7", "frc8", "frc9"]    # equal ones in a fixed order
+
+
+# ------------------------------------------------------------------------------------------------- team keys
+def test_a_second_robot_with_a_letter_is_a_team_like_any_other(tmp_path):
+    """off-season events have teams like 9990B: one of them used to stop the whole dashboard and rankings build"""
+    assert [COV.team_number(t) for t in ("frc4911", "frc9990B", "4911")] == [4911, "9990B", 4911]
+    assert sorted(["frc9991", "frc9990B", "frc254", "frc9990"], key=COV.team_order) == ["frc254", "frc9990", "frc9990B", "frc9991"]
+    al = lambda *t: {"team_keys": list(t), "score": -1}
+    (tmp_path / "tba").mkdir()
+    (tmp_path / "tba" / "event__2026x__matches.json").write_text(json.dumps([
+        {"key": "2026x_qm1", "comp_level": "qm", "time": 1, "alliances": {"red": al("frc9990B", "frc254", "frc1"), "blue": al("frc9990", "frc2", "frc3")}}]))
+    E = load_event(str(tmp_path), "2026x")
+    assert E["teams"] == ["frc1", "frc2", "frc3", "frc254", "frc9990", "frc9990B"]
+    row = {"n": 1, "rp": 3, "pts": 10, "auto": 1, "tower": 0}
+    assert RANK.current_ranks({t: row for t in E["teams"]}, E["teams"])["frc9990B"] == 6     # all level: by number
+
+
+def test_the_numbers_are_for_the_team_set_in_the_app(tmp_path, monkeypatch):
+    monkeypatch.delenv("DASH_TEAM", raising=False)
+    assert our_team(str(tmp_path)) == "frc4911"
+    monkeypatch.setenv("DASH_TEAM", "frc254")
+    assert our_team(str(tmp_path)) == "frc254"
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "worker.json").write_text('{"team_number": 1678}')
+    assert our_team(str(tmp_path)) == "frc1678"

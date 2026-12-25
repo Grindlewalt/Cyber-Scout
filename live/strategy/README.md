@@ -72,6 +72,7 @@ credited), `over` (robots over 120 % of TBA) or `no_tba`. The limit is `RECON_GA
 ## `defense.json`: `teams[]` and `teams_meta`
 
 Use `significant` before you call a team's number measured. Otherwise use `teams_meta.event`, and call it an assumption.
+Every `ratio` in `targets` and `defenders` (and in the spec sheets) is on the same scale as `est`: divided by `teams_meta.placebo_ratio`, so all pages say one number.
 
 ```jsonc
 "teams": [{ "team",

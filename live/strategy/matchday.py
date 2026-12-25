@@ -1,4 +1,4 @@
-"""Match-day helpers for the dashboard (docs/STRATEGIST_REVIEW.md, "Agent M"):
+"""Match-day helpers for the dashboard:
 
   * coverage_asof    -- verified-video coverage per team as of a replay time (shared rule: live/coverage.py)
   * backtest rows    -- prequential predictions for every played qual (blend, blend without video, local EPA),
@@ -24,6 +24,7 @@ from .baselines import S_PRIOR, S_PRIOR_N
 from .behavior import SIDE_CLEAR, side_of
 from .data import COV, LEN, PERIODS, PKEY, SHIFTS, TOWER_AUTO_PTS, TOWER_TELEOP_PTS, WID, shot_zone
 from . import model as MODEL
+from . import rank as RANK
 from .model import fit_event_model
 from .sim import simulate
 
@@ -123,7 +124,7 @@ def backtest_rows(ctx, sims=1500, cache_path=None, log=None):
         h = hashlib.sha1(json.dumps([b.get("v2"), b.get("recon"), {c: {k: v.get(k) for k in ("cred", "unc", "hp_raw", "tba",
                          "coverage", "y", "usable")} for c, v in b["comp"].items()}], sort_keys=True, default=float).encode())
         vdig[b["match"]] = hashlib.sha1((vdig.get(b["match"], "") + h.hexdigest()).encode()).hexdigest()
-    cfg = json.dumps([MODEL.VIDEO, sorted(MODEL.TREND), MODEL.SHRINK_MULT, sims], sort_keys=True, default=str)
+    cfg = json.dumps([MODEL.VIDEO, sorted(MODEL.TREND), MODEL.SHRINK_MULT, sims, RANK.RULES, E["info"].get("event_type")], sort_keys=True, default=str)
     cepa = EPA.local_epa(E, [], [], prior_events=ctx.prior_events)
     done = set()
     rows = []
@@ -141,7 +142,8 @@ def backtest_rows(ctx, sims=1500, cache_path=None, log=None):
         red, blue = m["teams"]["red"], m["teams"]["blue"]
         ce = [sum(cepa.value(t)["total"] for t in tl) for tl in (red, blue)]
         Mv = fit_event_model(E, m["time"], use_video=True, epa_prior=ctx.prior)
-        sv = simulate(Mv, red, blue, n=sims, seed=1000 + i)
+        sv = simulate(Mv, red, blue, n=sims, seed=1000 + i, raw=True)
+        need = RANK.bonus_need(dict(E, tba=prior))
         Mt = fit_event_model(E, m["time"], use_video=False, epa_prior=ctx.prior)
         st = simulate(Mt, red, blue, n=sims, seed=1000 + i)
         rows.append({"key": m["key"], "short": COV.short(m["key"]), "time": m["time"], "post": posted(m), "sig": sig,
@@ -149,6 +151,8 @@ def backtest_rows(ctx, sims=1500, cache_path=None, log=None):
                      "epa_margin": _r(ce[0] - ce[1], 2), "margin": m["red"]["score"] - m["blue"]["score"],
                      "auto_pred": {a: sv["alliances"][a]["fuel_by_period_mean"]["auto"] for a in ("red", "blue")},
                      "auto_act": {a: m[a]["comp"]["auto"] for a in ("red", "blue")},
+                     "rp_odds": [bonus_odds(sv["raw"]["alliances"][a], need) for a in ("red", "blue")],
+                     "rp_got": [m[a]["bonus"] if m[a].get("rp") is not None else None for a in ("red", "blue")],
                      "n_video": len(Mv.video_matches)})
         if log:
             log(f"  backtest {m['key']}: blend {sv['p_red_win']:.2f} no-video {st['p_red_win']:.2f}")
@@ -176,6 +180,23 @@ def epa_sd(rows, asof):
     return math.sqrt((S_PRIOR_N * S_PRIOR ** 2 + sum(sq)) / (S_PRIOR_N + len(sq)))
 
 
+def rp_record(rows):
+    """how often the bonus RP odds came true: {bonus: {n: alliances, said: what the odds add up to, got: how many earned
+    it, off: said and got differ by more than chance}} + text, one plain sentence; None without posted RP."""
+    pairs = [(o, g) for r in rows for o, g in zip(r.get("rp_odds") or [], r.get("rp_got") or []) if g]
+    if not pairs:
+        return None
+    out, say = {}, []
+    for b in RANK.BONUS:
+        p, got = np.array([o[b] for o, _ in pairs]), sum(bool(g.get(b)) for _, g in pairs)
+        said = float(p.sum())
+        out[b] = {"n": len(pairs), "said": _r(said, 1), "got": got, "off": bool(abs(said - got) > 2 * math.sqrt((p * (1 - p)).sum() + 1))}
+        if said >= 0.5 or got:
+            say.append(f"{b.upper()} about {said:.0f} times, it came {got}")
+    out["text"] = f"Our RP odds against {len(pairs) // 2} quals: " + "; ".join(say) + "." if say else None
+    return out
+
+
 def _boot(d, nb=2000, seed=0):
     if len(d) < 2:
         return None
@@ -200,6 +221,7 @@ def backtest_asof(rows, asof, min_n=8):
                        for k, k2 in (("p_blend", "blend"), ("p_epa", "epa"))}
     out["blend_minus_epa"] = _boot(br["p_blend"] - br["p_epa"])
     out["video_increment"] = _boot(br["p_blend"] - br["p_novideo"], seed=1)
+    out["rp"] = rp_record(rs)
     out["n_with_video"] = sum(1 for r in rs if r.get("n_video"))
     last = rs[-10:]
     res = [r["auto_act"][a] - r["auto_pred"][a] for r in last for a in ("red", "blue")]
@@ -227,8 +249,11 @@ def load_library(site_dir):
         return None
 
 
-def library_asof(lib, V):
-    """the defense library, or None when it knows matches this (replayed) view can't have seen yet"""
+def library_asof(lib, V, asof):
+    """the defense library; in a replay (asof) None when it knows matches the view V can't have seen yet.  Live, a match
+    tracked from the stream before TBA posts it is news, not the future: the library stays."""
+    if asof is None:
+        return lib
     seen = {m["key"] for m in V["tba"] if m["played"]}
     return lib if lib and all(k in seen for k in lib.get("matches") or []) else None
 
@@ -329,7 +354,8 @@ def event_extras(V, cov, cov_keys_full, lib=None):
         if ld and isinstance(ld.get("matches"), list):
             vis = {COV.short(k) for k in cov_keys_full.get(t, ())}
             d["def"] = [k for k in ld["matches"] if k in vis]
-    return {"bonus_ever": ever, "fouls_given": given, "fouls_event": float(np.mean(all_given)) if all_given else None,
+    return {"bonus_ever": ever, "bonus_need": RANK.bonus_need(V),
+            "fouls_given": given, "fouls_event": float(np.mean(all_given)) if all_given else None,
             "defense_effect": eff, "defend_by": defend_by, "lib_teams": lib_teams,
             "has_library": bool(lib)}
 
@@ -472,15 +498,19 @@ def defended_text(d, wp, team):
         f"Even if it slows {who} (about {d['fuel_lost']:.0f} FUEL), it barely changes.")
 
 
-def rp_odds(raw, us, wp):
-    """ranking-point odds of both alliances from the match's own simulation; wp = our win chance."""
+def bonus_odds(A, need):
+    """{bonus: share of the simulations (one alliance's raw arrays) that reach it}"""
+    return {b: _r(h.mean(), 3) for b, h in RANK.bonus_hits(A["fuel"], A["ta"] + A["te"], need).items()}
+
+
+def rp_odds(raw, us, wp, need):
+    """ranking-point odds of both alliances from the match's own simulation; wp = our win chance; need = rank.bonus_need()."""
     out = {}
     for side, a in (("us", us), ("them", "blue" if us == "red" else "red")):
         A = raw[a]
         win = wp if side == "us" else 1 - wp
-        d = {"win": _r(win, 3), "energized": _r((A["fuel"] >= 100).mean(), 3),
-             "supercharged": _r((A["fuel"] >= 360).mean(), 3), "traversal": _r(((A["ta"] + A["te"]) >= 50).mean(), 3)}
-        d["rp_mean"] = _r(3 * win + sum(d[b] for b in ("energized", "supercharged", "traversal")), 2)
+        d = {"win": _r(win, 3), **bonus_odds(A, need)}
+        d["rp_mean"] = _r(3 * win + sum(d[b] for b in RANK.BONUS), 2)
         d["fuel"] = {"mean": _r(A["fuel"].mean(), 0), "lo": _r(np.percentile(A["fuel"], 10), 0),
                      "hi": _r(np.percentile(A["fuel"], 90), 0)}
         out[side] = d
@@ -497,7 +527,7 @@ def actual_periods(m, a):
 
 
 def last_match(m, S, team, V, short):
-    """our last played match in at most four plain sentences: against what the model expected before it (S = its
+    """our last played match in at most five plain sentences: against what the model expected before it (S = its
     pre-match simulation, raw=True) and TBA's per-period counts; stops only from verified video."""
     us = "red" if team in m["teams"]["red"] else "blue"
     them = "blue" if us == "red" else "red"
@@ -512,6 +542,14 @@ def last_match(m, S, team, V, short):
     fa = {a: m[a]["fuel"]["auto"] for a in (us, them)}
     won_auto = m[us]["won_auto"]
     on = "2 and 4" if won_auto else "1 and 3"
+    if m.get("comp_level") == "qm" and m[us].get("rp") is not None:                # the RP the plan went for, when the win was as good as decided before it
+        V0 = dict(V, tba=[x for x in V["tba"] if x["time"] < m["time"]])
+        ever = any(x[a]["bonus"]["traversal"] for x in V0["tba"] if x["played"] for a in ("red", "blue"))
+        goal = goal_bonus(bonus_odds(R[us], RANK.bonus_need(V0)), S["p_red_win"] if us == "red" else 1 - S["p_red_win"], _shown_bonus(ever))
+        if goal:
+            made, unit = (m[us]["tower_total"], "tower points") if goal == "traversal" else (m[us]["fuel_count"], "FUEL")
+            lines.append(f"We went for the {goal.upper()} RP and " +
+                         ("got it." if m[us]["bonus"][goal] else f"missed it: {made} {unit}, it takes {RANK.bonus_need(V)[goal]['need']}."))
     lines.append(f"Auto was a tie at {fa[us]}; our hub was on in shifts {on}." if fa[us] == fa[them] else
                  f"We {'won' if won_auto else 'lost'} auto {fa[us]} to {fa[them]}, so our hub was on in shifts {on}.")
     act = {a: actual_periods(m, a) for a in (us, them)}
@@ -541,7 +579,7 @@ def last_match(m, S, team, V, short):
     elif max(gave, got) >= 15:
         lines.append(f"Our fouls gave them {gave} points." if gave >= got else f"Their fouls gave us {got} points.")
     return {"key": m["key"], "short": short, "time": m["time"], "won": ours > theirs, "tie": ours == theirs,
-            "ours": ours, "theirs": theirs, "expected": {"ours": _r(ex[us], 0), "theirs": _r(ex[them], 0)}, "lines": lines[:4]}
+            "ours": ours, "theirs": theirs, "expected": {"ours": _r(ex[us], 0), "theirs": _r(ex[them], 0)}, "lines": lines}
 
 
 def field_xy_ours(xc, yc):
@@ -594,8 +632,33 @@ def pick_defender(robots_us, X):
     return {"team": best["team"], "why": why, "basis": basis, "candidates": cands}
 
 
-def _ever_bonus_names(X):
-    return [b for b in ("energized", "supercharged", "traversal") if b != "traversal" or X["bonus_ever"]["traversal"]]
+def _shown_bonus(ever):
+    """the bonus RPs worth naming at this event: TRAVERSAL only once somebody earned it"""
+    return [b for b in RANK.BONUS if b != "traversal" or ever]
+
+
+def goal_bonus(odds, wp, shown):
+    """the bonus RP to play for when the win is as good as decided (goal mode): the one that is most open, or ENERGIZED when
+    it is as good as ours; None when the win is open or no bonus RP is in reach"""
+    if GOAL_LO <= wp <= GOAL_HI:
+        return None
+    mid = [b for b in shown if 0.03 <= odds[b] <= 0.97]
+    return min(mid, key=lambda b: abs(odds[b] - 0.5)) if mid else "energized" if odds["energized"] > 0.97 else None
+
+
+def goal_lever(rp_us, wp, needs, shown):
+    """the headline of goal mode: which bonus RP to play for, what it takes and what we expect; None = play to win"""
+    b = goal_bonus(rp_us, wp, shown)
+    if not b:
+        return None
+    n, f = needs[b], rp_us["fuel"]
+    assumed = " (assumed: no result here has settled it yet)" if n["need_basis"] == "assumed" else ""
+    return {"bonus": b, "needed": n["need"], **n, "unit": "FUEL" if b != "traversal" else "tower pts",
+            "expected": f["mean"] if b != "traversal" else None, "lo": f["lo"], "hi": f["hi"], "p": rp_us[b],
+            "text": (f"{'Win is likely' if wp > GOAL_HI else 'A win is unlikely'} — play for the "
+                     f"{b.upper()} RP: we expect ~{f['mean']:.0f} counted FUEL (10–90%: {f['lo']:.0f}–{f['hi']:.0f}) vs "
+                     f"{n['need']} needed{assumed}." if b != "traversal" else
+                     f"Play for TRAVERSAL: needs {n['need']} tower points{assumed}.")}
 
 
 def queue_card(nm, P, raw, X, cov, epa_wp, auto_bias, V, team):
@@ -605,23 +668,12 @@ def queue_card(nm, P, raw, X, cov, epa_wp, auto_bias, V, team):
     wp = pr["win_prob"]
     robots = {r["team"]: r for r in P["robots"]}
     # ---- RP odds (us / them) from the plan's own simulation
-    rp = rp_odds(raw, us, wp)
-    shown = _ever_bonus_names(X)
+    needs = X["bonus_need"]
+    rp = rp_odds(raw, us, wp, needs)
+    shown = _shown_bonus(X["bonus_ever"]["traversal"])
     # ---- headline / goal mode
-    mode = "goal" if (wp < GOAL_LO or wp > GOAL_HI) else "win"
-    lever = None
-    if mode == "goal":
-        cands = [b for b in shown if b != "traversal" or X["bonus_ever"]["traversal"]]
-        mid = [b for b in cands if 0.03 <= rp["us"][b] <= 0.97]
-        b = min(mid, key=lambda b: abs(rp["us"][b] - 0.5)) if mid else "energized"
-        need = {"energized": 100, "supercharged": 360, "traversal": 50}[b]
-        f = rp["us"]["fuel"]
-        lever = {"bonus": b, "needed": need, "unit": "FUEL" if b != "traversal" else "tower pts",
-                 "expected": f["mean"] if b != "traversal" else None, "lo": f["lo"], "hi": f["hi"], "p": rp["us"][b],
-                 "text": (f"{'Win is likely' if wp > GOAL_HI else 'A win is unlikely'} — play for the "
-                          f"{b.upper()} RP: we expect ~{f['mean']:.0f} counted FUEL (10–90%: {f['lo']:.0f}–{f['hi']:.0f}) vs "
-                          f"{need} needed." if b != "traversal" else
-                          f"Play for TRAVERSAL: needs {need} tower points.")}
+    lever = goal_lever(rp["us"], wp, needs, shown)
+    mode = "goal" if lever else "win"
     # ---- line 1: auto -> our active shifts, and the swap
     pa = pr["p_win_auto"] or 0.5
     ours = P["alliances"][us]["fuel_by_period"]["auto"]
@@ -728,7 +780,7 @@ def queue_card(nm, P, raw, X, cov, epa_wp, auto_bias, V, team):
         defenders["if_defended"] = if_defended(raw, us, wp, likely[0]["team"], top["team"], loss, kind)
         defenders["ignores"] = defended_text(defenders["if_defended"], wp, team)
     # ---- line 4: RP
-    rp_line = {"us": rp["us"], "them": rp["them"], "shown": shown,
+    rp_line = {"us": rp["us"], "them": rp["them"], "shown": shown, "need": needs,
                "hidden": [b for b in ("traversal",) if b not in shown],
                "hidden_why": "nobody at this event has earned TRAVERSAL yet" if "traversal" not in shown else None}
     # ---- line 5: fouls

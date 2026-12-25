@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASH = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash")
 pytestmark = pytest.mark.skipif(os.name == "nt" or not BASH or not shutil.which("curl"), reason="needs bash and curl")
 
-# the "program": --join answers like the Client does; otherwise it serves the page + PUT client/v1/processing on --port
+# the "program": --join answers like the Client does; otherwise it serves the page + PUT client/v1/* on --port
 PROGRAM = r'''#!%(py)s
 import http.server, json, os, sys
 a, home = sys.argv[1:], os.environ["HOME"]
@@ -28,6 +28,7 @@ data = os.path.join(home, %(data)r)
 if "--join" in a:
     os.makedirs(data, exist_ok=True)
     if os.path.exists(os.path.join(home, "refuse")): sys.exit("That machine key isn't valid (it works once and expires).")
+    if os.path.exists(os.path.join(data, "machine.json")): print('This computer joined before as "laptop", so it goes on helping.'); sys.exit(0)
     open(os.path.join(data, "machine.json"), "w").write("{}"); print('Joined http://x as "laptop".'); sys.exit(0)
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self): self.send_response(200); self.send_header("Set-Cookie", "cs_client=t"); self.end_headers(); self.wfile.write(b"ok")
@@ -180,16 +181,41 @@ def test_a_refused_machine_key_is_said_last_and_fails(box):
     (box.home / "refuse").touch()
     r = box.run("--key", f"cyberscout:http://192.168.1.20:7560#{MKEY}")
     assert r.returncode == 1
-    assert "not helping yet: That machine key isn't valid" in r.stderr.splitlines()[-1]
+    assert "the machine key didn't work: That machine key isn't valid" in r.stderr.splitlines()[-1]
 
 
 def test_running_the_same_line_again_updates_and_goes_on(box):
     line = ["--key", f"cyberscout:http://192.168.1.20:7560#{MKEY}"]
     assert box.run(*line).returncode == 0
-    (box.home / "refuse").touch()                               # the key is used up now
     r = box.run(*line)
     assert r.returncode == 0, r.all
-    assert "this computer joined before, so it goes on helping" in r.stdout
+    assert 'This computer joined before as "laptop", so it goes on helping.' in r.stdout
+    # an admin removed it meanwhile: what the Client says counts, not that it had joined once
+    (box.home / "refuse").touch()
+    r = box.run(*line)
+    assert r.returncode == 1 and "goes on helping" not in r.stdout
+    assert "the machine key didn't work: That machine key isn't valid" in r.stderr.splitlines()[-1]
+
+
+NEW = "https://scout.example.org"
+
+
+def test_the_server_asked_for_beats_the_one_in_the_key(box):
+    """The key names the address the admin's browser used; --server is the one that works from here."""
+    r = box.run("--key", f"cyberscout:http://192.168.1.20:7560#{MKEY}", "--server", NEW)
+    assert r.returncode == 0, r.all
+    assert box.lines("calls")[0] == ["--join", f"cyberscout:{NEW}#{MKEY}", "--join-process", "auto", "--server", NEW]
+    assert json.loads((box.home / box.data / "config.json").read_text()) == {"server": NEW}
+    assert box.lines("puts") == []
+
+
+def test_server_moves_a_client_that_is_set_up_for_another(box):
+    assert box.run("--no-open").returncode == 0
+    assert box.run("--no-open").returncode == 0                 # a plain update changes nothing
+    assert box.lines("puts") == []
+    r = box.run("--no-open", "--server", NEW)
+    assert r.returncode == 0, r.all
+    assert box.lines("puts") == [["/client/v1/config", "cs_client=t", {"server": NEW, "confirm": True}]]
 
 
 def test_uninstall_removes_what_install_made(box):

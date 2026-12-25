@@ -7,6 +7,7 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 
@@ -157,6 +158,71 @@ class TestFailure(Base):
         self.assertIn(f"{EV}_qm1", P.claim_bodies[-1]["skip"])
         # the server lists qm2 as completed before the client's own count goes up
         self.assertTrue(wait_for(lambda: (self.pstatus()["failed"], self.pstatus()["done"]) == (1, 1)), self.pstatus())
+
+
+class TestServerAway(Base):
+    """The server goes away when a match is tracked, before its result is sent (CL-2): that hour of work isn't lost."""
+    modes = ("ok", "ok")
+    K = f"{EV}_qm1"
+
+    def outage(self):
+        """Tracks qm1; the server is gone when the result should go out -> the processor once it waits."""
+        pr = self.app.processor
+        pr._retry = lambda fn, tries=6: fn()                  # (without its minute of trying again)
+        keep = pr._keep
+
+        def down(*a):
+            keep(*a)
+            self.fs.state.down = True
+        pr._keep = down
+        self.login()
+        self.turn_on()
+        self.assertTrue(wait_for(lambda: "1 finished match waiting to be sent" in self.pstatus()["line"]), self.pstatus())
+        self.assertEqual((self.proc.completed, self.proc.uploads), ([], {}))
+        pr._keep = keep
+        return pr
+
+    def kept(self):
+        return os.listdir(os.path.join(self.app.data_dir, "processing", "results"))
+
+    def test_the_result_is_kept_and_sent_after_a_restart(self):
+        self.outage()
+        self.app.shutdown()
+        self.assertEqual(self.kept(), [self.K])
+        self.app = App(self.app.data_dir, port=0, server_url=self.fs.url, bundled_web=os.path.join(HERE, "nonexistent"))
+        self.app.config.update(interval=3600, probe_interval=3600)
+        self.c = Local(self.app)
+        self.fs.state.down = False
+        self.app.start()
+        P = self.proc
+        self.assertTrue(wait_for(lambda: len(P.completed) == 2), self.pstatus())
+        self.assertEqual(P.completed, [self.K, f"{EV}_qm2"])
+        self.assertEqual(sorted(P.uploads[self.K]), ["analytics", "fuel", "matches", "shots"])
+        self.assertEqual(P.released, [])                      # tracked once, never given back
+        self.assertTrue(wait_for(lambda: self.kept() == []))
+
+    def test_a_match_somebody_else_took_is_dropped(self):
+        self.outage()
+        P = self.proc
+        P.claims[self.K] = "another-laptop"
+        self.fs.state.down = False
+        self.app.processor.wake.set()
+        self.assertTrue(wait_for(lambda: P.completed == [f"{EV}_qm2"]), self.pstatus())
+        self.assertNotIn(self.K, P.uploads)
+        self.assertEqual((P.claims[self.K], self.kept()), ("another-laptop", []))
+
+    def test_giving_a_match_back_waits_for_the_server(self):
+        self.proc.modes[self.K] = "slow"
+        self.login()
+        self.turn_on()
+        self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "processing" and (self.pstatus()["pct"] or 0) > 5))
+        self.fs.state.down = True
+        self.c.req("PUT", "/client/v1/processing", {"enabled": False})
+        self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "off"), self.pstatus())
+        self.assertEqual(self.proc.released, [])
+        self.fs.state.down = False
+        self.app.processor.wake.set()
+        self.assertTrue(wait_for(lambda: self.proc.released == [(self.K, False, "stopped")]), self.proc.released)
 
 
 class TestLostClaim(Base):
@@ -445,6 +511,22 @@ class TestClipOnly(Base):
         self.c.req("PUT", "/client/v1/processing", {"enabled": False})
         self.assertTrue(wait_for(lambda: P.stream_released == ["turned off"]), P.stream_released)
         self.assertTrue(wait_for(lambda: self.pstatus()["state"] == "off"))
+
+    def test_an_outage_does_not_end_the_recording(self):
+        P, st = self.proc, self.fs.state
+        up = PR_C.ClipJob._upload
+
+        def gone(job, *a):
+            PR_C.ClipJob._upload = up
+            st.down = True
+            threading.Timer(1.5, setattr, (st, "down", False)).start()
+            return up(job, *a)
+        PR_C.ClipJob._upload = gone
+        self.addCleanup(setattr, PR_C.ClipJob, "_upload", up)
+        self.login()
+        self.c.req("PUT", "/client/v1/processing", {"python": sys.executable, "mode": "clip", "enabled": True})
+        self.assertTrue(wait_for(lambda: len(P.clips_done) == 2, 40), self.pstatus())
+        self.assertEqual(P.stream_released, [])
 
     def test_waits_are_shown_and_a_lost_stream_stops(self):
         os.environ["CS_FAKE_CUT_WAIT"] = "the recording does not cover this match"

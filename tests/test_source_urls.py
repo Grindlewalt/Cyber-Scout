@@ -1,4 +1,4 @@
-"""Security audit findings 2 + 4: source URL normalisation, '--' before URLs, SSRF guard (live/sources.py)."""
+"""Source URL normalisation, '--' before URLs, SSRF guard (live/sources.py)."""
 import os
 import socket
 import subprocess
@@ -42,7 +42,7 @@ def fake_dns(monkeypatch, tmp_path):
     SRC._PUBLIC_OK.clear()
 
 
-# ---------------------------------------------------------------- classify_url (finding 2)
+# ---------------------------------------------------------------- classify_url
 @pytest.mark.parametrize("bad", [
     "-o", "--config-location=/data/x", "-Iexec", " --batch-file /etc/passwd",
     "file:///etc/passwd", "FILE:/etc/passwd", "javascript:alert(1)", "JavaScript://%0aalert(1)",
@@ -113,7 +113,7 @@ def test_media_for_revalidates_stored_values():
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
 
-# ---------------------------------------------------------------- SSRF guard (finding 4)
+# ---------------------------------------------------------------- SSRF guard
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1/", "http://127.1/", "http://2130706433/", "http://0x7f000001/", "http://0.0.0.0:8000/",
     "http://10.0.0.5:7560/", "http://192.168.1.1/", "http://172.25.0.1:9443/", "http://172.17.0.1:8200/",

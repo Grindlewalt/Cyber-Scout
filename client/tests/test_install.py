@@ -84,7 +84,7 @@ class TestKeyLogin(Base):
         code, d = self.c.req("POST", "/client/v1/login-key", {"key": KEY})
         self.assertEqual((code, d["ok"], d.get("offline")), (503, False, True), d)
         self.fs.state.down = False
-        self.assertEqual(self.c.req("PUT", "/client/v1/config", {"server": None})[0], 200)
+        self.assertEqual(self.c.req("PUT", "/client/v1/config", {"server": None, "confirm": True})[0], 200)
         code, d = self.c.req("POST", "/client/v1/login-key", {"key": KEY})
         self.assertEqual((code, d["ok"]), (400, False), d)
 

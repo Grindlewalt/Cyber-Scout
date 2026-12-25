@@ -32,13 +32,14 @@ $env:CS_KEY='<key>'; irm http://192.168.1.20:7560/downloads/get-client.ps1 | iex
 ```
 
 It fetches the program for this computer, compares its checksum, puts it in `~/CyberScout` (Windows: `%LOCALAPPDATA%\CyberScout`),
-starts it at every sign-in, adds an icon and opens the page. Run it again to update. No admin rights needed.
+starts it at every sign-in, adds an icon and opens the page. Run it again to update: a machine key that this computer already
+used is fine then. No admin rights needed.
 
 | option | on Windows | |
 |---|---|---|
 | `--key KEY` | `$env:CS_KEY` | a connection key (signs you in) or a machine key (this computer helps) |
 | `--process [auto\|track\|clip]` | `$env:CS_CLIENT_PROCESS` | also help |
-| `--server URL` | `$env:CS_SERVER` | the server, if the key doesn't name it |
+| `--server URL` | `$env:CS_SERVER` | the server, if the key doesn't name it. Moves a Client that is set up for another one |
 | `--no-autostart` | `$env:CS_CLIENT_AUTOSTART='0'` | don't start at sign-in |
 | `--no-open` | | don't open the browser |
 | `--dir`, `--data`, `--port` | | other folders, another port |
@@ -68,7 +69,11 @@ now**. **This device** has the settings:
 Two people changed the same picklist? The app shows both and asks: **Save mine over theirs** or **Use theirs**. A change the
 server refused stays in the list, with **Try again** and **Discard**.
 
-**Changing the server** signs you out. Changes made for the old one wait until you switch back.
+**A shared computer:** what you change offline is sent as you and nobody else. If somebody else signs in first, your changes wait
+on this computer until you sign in here again. The one exception is an update from a Client that didn't note who made a change
+yet: what it left goes to whoever is signed in then, or signs in next.
+
+**Changing the server** asks first and signs you out. Changes made for the old one wait until you switch back.
 
 ## Help with this computer
 
@@ -90,6 +95,8 @@ only**; under **Details** you can choose, and allow a slow card anyway.
   a **Data limit** under Details. It says so when the connection is too slow to be of use.
 * **Keep the lid open** and the charger in. It keeps the computer awake while it works and 2 hours after its last match.
 * **Stopping** gives the match back at once. If the computer disappears, somebody else gets the match after 10 minutes.
+* **The server is away** when a match is done? The result is kept here, for up to 7 days, and sent when the server is back, also
+  after a restart. If somebody else tracked the match meanwhile, theirs counts.
 * A match that fails twice on Clients is left to the server.
 * Only matches from the livestream are handed out. YouTube uploads stay with the server.
 
@@ -115,11 +122,11 @@ Of `--join`:
 
 | | |
 |---|---|
-| 0 | joined |
-| 2 | not a machine key, or no usable server address |
+| 0 | joined, or it had joined with this key before and still helps |
+| 2 | not a machine key, no usable server address, or a key for another server than the Client's (add `--server`) |
 | 3 | a Client is running on this data folder: stop it first (the key wasn't used) |
 | 4 | the server can't be reached |
-| 5 | the server refused: key wrong, used or too old, or too many tries |
+| 5 | the server refused: key wrong, used or too old, too many tries, or an admin removed this computer |
 
 ### How fast
 
@@ -141,7 +148,7 @@ Developers can point it at another Python (`--process-python`), and test the ins
 | option | environment | default |
 |---|---|---|
 | `--server URL` | | set in the app |
-| `--alt-server URL` | | more addresses of the same server, up to 5; it also learns them by itself. `''` clears them |
+| `--alt-server URL` | | more addresses of the same server, up to 5; it also learns them by itself, but never one that is less safe than yours. `''` clears them |
 | `--port` | `CYBERSCOUT_PORT` | 7600 |
 | `--host` | `CYBERSCOUT_HOST` | 127.0.0.1: only this computer |
 | `--data` | `CYBERSCOUT_DATA` | see [Storage](#storage) |
@@ -169,7 +176,8 @@ site/ state/      the copy, and what it has of each event
 web/              the web app
 parts/ tmp/       downloads in progress
 logs/client.log
-processing/       everything for helping: Python, code, detector, recordings; safe to delete when it isn't running
+processing/       everything for helping: Python, code, detector, recordings. Safe to delete when it isn't running and
+                  processing/results/ is empty (finished matches the server doesn't have yet)
 ```
 
 Deleting the folder resets the Client; changes that weren't sent are lost. **Uninstall** in the app removes the program, the icon

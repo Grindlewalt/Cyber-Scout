@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
-from .. import db as DB, syncindex
+from .. import db as DB, mediadisk, syncindex
 from ..config import cfg
 from ..deps import EVENT_RE, User, check_csrf, load_session, require_role
 from .events import event_out
@@ -185,4 +185,7 @@ class MediaItem(BaseModel):
             summary="Videos of one event: proxies (small previews), full wide videos, insets, livestream clips (viewer+)")
 def sync_media(ev: str = Query(..., max_length=24), user: User = Depends(require_role("viewer")), db=Depends(DB.get_db)):
     ev = _sync_event(ev, db)
-    return JSONResponse(syncindex.media(ev))
+    got = syncindex.media(ev)
+    if got is None:
+        raise HTTPException(503, mediadisk.HANGS)
+    return JSONResponse(got)

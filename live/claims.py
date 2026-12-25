@@ -25,6 +25,7 @@ CLAIM_S = float(os.environ.get("CLAIM_S", "1800"))      # a claim older than thi
 APP_CLAIM_S = min(CLAIM_S, float(os.environ.get("APP_CLAIM_S", "600")))    # ... held by a Client: ten missed beats
 LOCK_S = 5.0
 UNREADABLE_S = 10.0                                      # a just-created, not yet written claim file is held this long
+AHEAD_S = 120.0                                          # a claim dated further ahead: the server's clock was set back
 
 
 def ev_dir(data, ev): return os.path.join(data, "events", ev)
@@ -64,8 +65,9 @@ def _age(c, now=None):
 
 
 def is_stale(c, now=None, claim_s=None):
+    """(A claim from the future is stale too: its holder's next heartbeat dates it again, one that is gone won't.)"""
     lim = UNREADABLE_S if c.get("unreadable") else (limit(c.get("by")) if claim_s is None else claim_s)
-    return _age(c, now) >= lim
+    return not -AHEAD_S < _age(c, now) < lim
 
 
 def claimed_elsewhere(data, ev, key, by, now=None, claim_s=None):
@@ -224,3 +226,21 @@ def time_order(ms):
 def order(data, ev, ms):
     """The order processors work down an event: time order, then priority.json first."""
     return prioritized(data, ev, time_order(ms))
+
+
+def asked_first(data, events):
+    """The competitions in the order processors go through them: one with a match somebody put first (put_first) that can
+    be tracked now, by its row in the site's event.json, goes before the others, the latest request first."""
+    def asked_at(ev):
+        try:
+            keys = set(priority_order(data, ev))
+            if not keys: return 0.0
+            with open(os.path.join(data, "site", "api", ev, "event.json")) as f:
+                ready = {r["key"] for r in json.load(f)["matches"] if r.get("wait") in ("queued", "retry")} & keys
+            if any(not os.path.exists(os.path.join(ev_dir(data, ev), "matches", f"{k}.json")) and
+                   not claimed_elsewhere(data, ev, k, None) for k in ready):
+                return os.path.getmtime(os.path.join(ev_dir(data, ev), "priority.json"))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        return 0.0
+    return sorted(events, key=asked_at, reverse=True)      # (stable: the rest keep their order)

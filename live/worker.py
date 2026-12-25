@@ -7,7 +7,7 @@ the environment is the fallback for anything not set there:
   DATA           state directory (default /data)
   MODEL          ONNX detector (default $DATA/models/robot.onnx)
   POLL_SECONDS   seconds between TBA polls (default 120)
-  ONCE=1         run one sync pass and exit
+  ONCE=1         exit when nothing is left to track (with MAX_NEW=n: after one pass, at most n matches)
 
 Everything stateful lives under $DATA:
   events/<key>/camera.json        calibration (falls back to the repo's events/<key>/)
@@ -196,7 +196,7 @@ def processors_alive(now=None):
     for n in sorted(names):
         if not n.endswith(".json"): continue
         p = jload(os.path.join(d, n))
-        if isinstance(p, dict) and now - float(p.get("at") or 0) < PROC_ALIVE_S and p.get("state") != "unhealthy" \
+        if isinstance(p, dict) and abs(now - float(p.get("at") or 0)) < PROC_ALIVE_S and p.get("state") != "unhealthy" \
                 and not p.get("paused"):
             out.append(p.get("id") or n[:-5])
     return out
@@ -206,7 +206,8 @@ def dead_processor(by, now=None):
     """`by` is a local process-only processor (it has a heartbeat file) that stopped beating PROC_DEAD_S ago."""
     if not by: return False
     p = jload(_proc_file(by))
-    return isinstance(p, dict) and p.get("id", by) == by and (now or time.time()) - float(p.get("at") or 0) >= PROC_DEAD_S
+    return isinstance(p, dict) and p.get("id", by) == by and \
+        abs((now or time.time()) - float(p.get("at") or 0)) >= PROC_DEAD_S      # (abs: the clock was set back)
 
 
 def _void_dead_claim(ev, key):
@@ -685,7 +686,6 @@ def queue_summary(rows, setup, now=None):
                 next=dict(key=nx[0]["key"], short=nx[0]["short"], time=t(nx[0])) if nx else None, setup=bool(setup))
 
 
-def team_num(k): return int(k[3:])
 
 
 def build_site(ev, tba):
@@ -879,7 +879,7 @@ def build_site(ev, tba):
         def avg(f):
             v = [x[f] for x in mm if x.get(f) is not None]
             return round(float(np.mean(v)), 2) if v else None
-        row = dict(key=tk, number=team_num(tk), nickname=t.get("nickname"), rank=rk.get(tk),
+        row = dict(key=tk, number=COV.team_number(tk), nickname=t.get("nickname"), rank=rk.get(tk),
                    opr=round(oprs.get("oprs", {}).get(tk, 0), 1) if oprs.get("oprs") else None,
                    tracked=len(mm), distance_m=avg("distance_m"), auto_distance_m=avg("auto_distance_m"),
                    max_speed=avg("max_speed"), time_own_zone=avg("time_own_zone"),
@@ -1258,15 +1258,17 @@ def delegating():
 
 
 def sync(ev, tba, max_new=None, track=True):
-    """track=False (no detector model yet): TBA results, livestream fast results and the site only.  While
-    process-only processors are alive (delegating()), this worker does everything but the tracking itself."""
+    """max_new: track at most this many matches (0: publish only; None: all that are ready).  track=False (no detector
+    model yet): TBA results, livestream fast results and the site only.  While process-only processors are alive
+    (delegating()), this worker does everything but the tracking itself."""
     runlog.doing(f"polling TBA for {ev}")
+    conf = _conf_mtime()
     tba_ms = tba.matches(ev)
     lv = live_view(ev)                                 # livestream records (live/liveingest.py)
     ms = match_order(ev, tba_ms, lv)
     status = load_status(ev)                           # (+ processors' per-match states)
     cfg = event_cfg(ev)
-    delegate = track and delegating()
+    delegate = track and (delegating() or max_new == 0)
     only_live = cfg.get("video_mode") == "livestream"
     if only_live and ev not in _LIVE_ONLY_LOGGED:
         _LIVE_ONLY_LOGGED.add(ev)
@@ -1305,54 +1307,40 @@ def sync(ev, tba, max_new=None, track=True):
             if not track:                              # no detector model: the clip waits for it
                 dirty = note_wait(status, k, "clip ready; robot tracking waits for the detector model") or dirty
                 continue
-            if delegate: continue                      # a processor takes it (the clip / TBA-time cut is ready)
-            if not claim(ev, k): continue
-            t_try = time.time()
-            try:
-                with _Beat(ev, k, _what(m, live)):
-                    ok = process_match(ev, m, cfg, status, meta_cache, live=live)
-            finally:
-                release(ev, k)
-            if ok:
-                done_any = True; n += 1
-                build_site(ev, tba)
-                if max_new and n >= max_new:
-                    more = True; break
-            elif _OOM_AT[0] >= t_try:
-                break                                  # GPU full: the next match would fail the same way
-            continue
-        live = live_input(lv, m, played, status)       # trackable livestream clip: process now, TBA or not
-        why = None
-        if live is None and played and can_cut and not (m.get("videos") or []) \
-                and not os.path.exists(os.path.join(ev_dir(ev), "matches", f"{m['key']}.json")) \
-                and status.get(m["key"], {}).get("state") != "failed":
-            # no match upload and the stream analyser missed it: cut it from the recording by TBA's start time, as
-            # livestream-only mode does (2026wamil: the stream shows no running clock during a match, so only Q1 was
-            # found and 15 played matches sat "queued" in auto mode)
-            live, lv, why = live_only_input(ev, lv, m, played, status)
-        if played and (why or status.get(m["key"], {}).get("live_why")):
-            dirty = note_live_why(status, m["key"], why) or dirty        # the row says what is missing
-        if not has_cam and live is None: continue
-        if not played and live is None: continue
-        if os.path.exists(os.path.join(ev_dir(ev), "matches", f"{m['key']}.json")): continue
-        if status.get(m["key"], {}).get("state") == "failed": continue
-        if not track: continue                         # no detector model: robot tracking waits, the rest publishes
-        if delegate: continue                          # the processors track it
-        if claimed_elsewhere(ev, m["key"]) or not claim(ev, m["key"]): continue     # a processor has it
+        else:
+            live = live_input(lv, m, played, status)       # trackable livestream clip: process now, TBA or not
+            why = None
+            if live is None and played and can_cut and not (m.get("videos") or []) \
+                    and not os.path.exists(os.path.join(ev_dir(ev), "matches", f"{m['key']}.json")) \
+                    and status.get(m["key"], {}).get("state") != "failed":
+                # no match upload and the stream analyser missed it: cut it from the recording by TBA's start time, as
+                # livestream-only mode does (2026wamil: the stream shows no running clock during a match, so only Q1 was
+                # found and 15 played matches sat "queued" in auto mode)
+                live, lv, why = live_only_input(ev, lv, m, played, status)
+            if played and (why or status.get(m["key"], {}).get("live_why")):
+                dirty = note_live_why(status, m["key"], why) or dirty        # the row says what is missing
+            if not has_cam and live is None: continue
+            if not played and live is None: continue
+            if os.path.exists(os.path.join(ev_dir(ev), "matches", f"{m['key']}.json")): continue
+            if status.get(m["key"], {}).get("state") == "failed": continue
+        if not track or delegate: continue             # no detector model: the rest publishes / a processor tracks it
+        if claimed_elsewhere(ev, m["key"]) or not claim(ev, m["key"]): continue     # another machine has it
         t_try = time.time()
         try:
             with _Beat(ev, m["key"], _what(m, live)):
                 ok = process_match(ev, m, cfg, status, meta_cache, live=live)
         finally:
             release(ev, m["key"])
-        if not ok and _OOM_AT[0] >= t_try:
-            break                                      # GPU full: the next match would fail the same way
         if ok:
             done_any = True; n += 1
             jsave(os.path.join(DATA, "cache", "ytmeta.json"), meta_cache)
             build_site(ev, tba)
             if max_new and n >= max_new:
                 more = True; break
+        elif _OOM_AT[0] >= t_try:
+            break                                      # GPU full: the next match would fail the same way
+        elif _conf_mtime() != conf:
+            more = True; break                         # a pause or a setting changed while it failed: start over with it
     if dirty:
         save_status(ev, status)
     jsave(os.path.join(DATA, "cache", "ytmeta.json"), meta_cache)
@@ -1381,9 +1369,9 @@ def comp_dates(ev, tba):
 
 
 def comp_order(events, tba, today=None):
-    """-> (ordered events, live set). Processing order: competitions on now first (earliest start first), then
-    upcoming ones (soonest first), then finished ones (most recent first), unknown dates last. Each competition keeps
-    its own data, calibration and site; the order only decides who gets the GPU first."""
+    """The events in processing order: competitions on now first (earliest start first), then upcoming ones (soonest first),
+    then finished ones (most recent first), unknown dates last. Each competition keeps its own data, calibration and site;
+    the order only decides who gets the GPU first."""
     import datetime as _dt
     today = today or _dt.date.today().isoformat()
     live, upcoming, done, unknown = [], [], [], []
@@ -1393,28 +1381,27 @@ def comp_order(events, tba, today=None):
         elif s <= today <= (e or s): live.append((s, ev))
         elif today < s: upcoming.append((s, ev))
         else: done.append((e or s, ev))
-    order = [ev for _, ev in sorted(live)] + [ev for _, ev in sorted(upcoming)] + \
-            [ev for _, ev in sorted(done, reverse=True)] + unknown
-    return order, {ev for _, ev in live}
+    return [ev for _, ev in sorted(live)] + [ev for _, ev in sorted(upcoming)] + [ev for _, ev in sorted(done, reverse=True)] + unknown
 
 
-# while a competition is on, others get at most this many new matches per pass, so the loop comes back to the
-# live one within a match or two (a backlog at a finished event never holds up today's matches)
-BACKLOG_BATCH = int(os.environ.get("COMP_BACKLOG_BATCH", "2"))
+OTHERS_S = 900.0      # while matches are tracked one after the other, the other competitions' pages are renewed this often
+_SYNCED = {}          # event -> when its last sync ended
 
 
 def sync_all(events, tba, max_new=None, track=True):
-    """One pass over every followed competition (live first). True when work was left over (don't sleep long)."""
-    order, live = comp_order(events, tba)
+    """One pass over every followed competition, in the order of comp_order + claims.asked_first: results, clips and pages,
+    and ONE match tracked, the first that is ready.  The next pass follows at once, so a pause, "track next", a processor
+    that starts and new results count from the next match on.  max_new (MAX_NEW, by hand): that many per competition.
+    -> True when there may be more to track (don't sleep long)."""
     more = False
-    for ev in order:
-        cap = max_new
-        if live and ev not in live:
-            cap = min(cap, BACKLOG_BATCH) if cap else BACKLOG_BATCH
+    for ev in CL.asked_first(DATA, comp_order(events, tba)):
+        if more and not max_new and time.time() - _SYNCED.get(ev, 0) < OTHERS_S: continue
+        cap = max_new or (0 if more else 1)
         try:
             more = bool(sync(ev, tba, cap) if track else sync(ev, tba, cap, track=False)) or more
         except Exception:
             traceback.print_exc()
+        _SYNCED[ev] = time.time()
     return more
 
 
@@ -1525,7 +1512,7 @@ def process_only():
                 log("processing matches of", ", ".join(events)); waiting = None
             proc_beat(state="idle")
             tba, job, ev = SharedTBA(key), None, None
-            for ev in comp_order(events, tba)[0]:
+            for ev in CL.asked_first(DATA, comp_order(events, tba)):
                 try:
                     job = next_job(ev, tba)
                 except Exception:
@@ -1715,7 +1702,7 @@ def main():
         def run_job(data, j, log=print):               # (run_pending looks run_job up here) -> "also doing" in the Machines log
             kind = j.get("kind")
             runlog.doing(f"auto set-up of {(j.get('params') or {}).get('source') or 'a source'} ({j.get('ev')})" if kind == "auto_setup"
-                         else f"Video-page job {kind} ({j.get('ev')})", key="job")
+                         else f"Video set-up job {kind} ({j.get('ev')})", key="job")
             try:
                 return _run_job(data, j, log)
             finally:
@@ -1745,9 +1732,11 @@ def main():
                 "robot tracking starts when the model file appears")
         if tba is None or tba.key != key:
             tba = TBA(key, os.path.join(DATA, "tba"))
-        more = sync_all(events, tba, int(os.environ["MAX_NEW"]) if os.environ.get("MAX_NEW") else None, track=track)
+        cap = int(os.environ.get("MAX_NEW") or 0)
+        more = sync_all(events, tba, cap or None, track=track) and not cap
+        if more: continue                              # a match was tracked: the next one, with fresh settings
         if os.environ.get("ONCE") == "1": break
-        _sleep(5 if more and not os.environ.get("MAX_NEW") else POLL, events)   # backlog left: next pass soon
+        _sleep(POLL, events)
 
 
 if __name__ == "__main__":

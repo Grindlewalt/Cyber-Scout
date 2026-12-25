@@ -7,11 +7,11 @@ import pytest
 
 from server import db as DB, readiness as RD, workerstatus
 
-from .conftest import FAKE_TBA, GOOD_KEY
+from .conftest import FAKE_MODEL, FAKE_TBA, GOOD_KEY
 
 EV = "2026waahs"                    # (not 2026wasam: the repo ships that one's camera)
 SID = "tba-webcast-0"
-SHAPE = {"key", "label", "state", "detail", "href"}
+SHAPE = {"key", "label", "state", "detail", "href", "cmd", "upload"}
 
 
 def day(n): return (datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(n)).isoformat()
@@ -76,7 +76,7 @@ def st(admin, data, monkeypatch):
     monkeypatch.delenv("LIVE_DIR", raising=False)
     assert admin.put("/settings/tba-key", {"key": GOOD_KEY}).status_code == 200
     assert admin.post("/events", {"key": EV}).status_code == 201
-    (data / "models").mkdir(); (data / "models" / "robot.onnx").write_bytes(b"onnx")
+    (data / "models").mkdir(); (data / "models" / "robot.onnx").write_bytes(FAKE_MODEL)
     s = Stage(admin, data)
     s.worker(); s.dates(0, 1); s.streams(); s.live()
     return s
@@ -110,13 +110,14 @@ def test_the_one_missing_thing_is_named_first(st):
     st.worker(paused=True, reason="paused", paused_by="app")
     r = st.get()
     assert r["ready"] is False and r["headline"] == "One thing left: turn tracking back on."
-    assert r["next"]["action"] == "Resume tracking" and r["next"]["href"] == "#/admin/settings"
+    assert r["next"]["action"] == "Resume processing" and r["next"]["href"] == "#/machines"
     (st.data / "models" / "robot.onnx").unlink()
     r = st.get()
     assert r["headline"] == "2 things left. First: turn tracking back on."
     st.worker()
     r = st.get()
     assert "robot detector" in r["headline"] and "robot.onnx" in r["next"]["detail"] and r["next"]["href"] is None
+    assert r["next"]["upload"] == "detector"                      # the page offers PUT /admin/detector
 
 
 def test_worker_states_are_one_sentence(st, monkeypatch):
@@ -133,6 +134,94 @@ def test_worker_states_are_one_sentence(st, monkeypatch):
     assert r["ready"] is False and r["next"] is None and "starting" in r["headline"]
     monkeypatch.setattr(workerstatus, "STARTED", time.time() - workerstatus.FIRST_S - 5)
     assert line()["state"] == "never" and st.checks()["worker"]["state"] == "bad"
+
+
+def test_a_check_carries_the_command_that_fixes_it(st, monkeypatch):
+    st.camera()
+    st.worker(at=time.time() - workerstatus.DOWN_S - 60)
+    assert st.get()["next"]["cmd"] == "cyber-scout restart worker"
+    # with the updater, Docker's own reason comes with it: a command where one is enough, else what to do in words
+    from server.routers import update
+    for c, cmd, text in ((dict(state="exited", exit_code=0), "cyber-scout restart worker", "It was stopped."),
+                         (dict(state="exited", exit_code=2), "cyber-scout logs worker", "(exit code 2)."),
+                         (dict(state="created", error="could not select device driver"), None, "sudo nvidia-ctk runtime configure")):
+        monkeypatch.setattr(update, "container", lambda svc, now, c=c: dict(c, problem=update.explain(dict(c, service=svc))))
+        n = st.admin.get("/admin/health").json()["next"]
+        assert n["cmd"] == cmd and text in n["detail"] and not (cmd and cmd in n["detail"])
+    st.worker(); st.live(updated=time.time() - 900); wj(st.data / "recorder-status.json", dict(at=time.time() - 900, events=[EV]))
+    r = st.get()
+    assert r["next"]["cmd"] == "cyber-scout restart recorder" and "cyber-scout" not in r["next"]["detail"]
+    h = st.admin.get("/admin/health").json()
+    assert h["ok"] is False and h["next"]["cmd"] == "cyber-scout restart recorder"
+
+
+@pytest.mark.parametrize("last", [dict(state="stream_over"), dict(state="no_source"), dict(state="idle", message="outside the event dates"), None])
+def test_nothing_to_do_is_never_said_over_a_dead_recorder(st, last):
+    """Its last word before it died, or none (the stream isn't listed yet): it will record nothing."""
+    if last: st.camera(); st.live(**last, updated=time.time() - 7000)
+    else: (st.evd / "sources.json").unlink(); (st.evd / "livestream.json").unlink()
+    wj(st.data / "recorder-status.json", dict(at=time.time() - 900, events=[EV]))
+    r = st.get()
+    assert r["ready"] is False and r["headline"].endswith("tart the recorder.") and r["next"]["cmd"] == "cyber-scout restart recorder"
+
+
+def test_ready_only_when_something_that_is_on_can_track(st):
+    """Everything set up, the tracker's process runs, and nobody takes the matches: the strip said "Ready"."""
+    st.camera(accepted_by="Coach")
+    card = lambda age=5, **kw: wj(st.data / "processors" / "gpu1-a.json", dict(dict(id="gpu1-a", tag="gpu1", at=time.time() - age, state="idle", host_gpu="1", gpu="0"), **kw))
+    def says():
+        r, h = st.get(), st.admin.get("/admin/health").json()
+        w = next(c for c in r["checks"] if c["key"] == "worker")
+        assert w == next(c for c in h["checks"] if c["key"] == "worker") and r["ready"] == (w["state"] == "ok") == st.row()["ready"]
+        assert h["ok"] == (w["state"] != "bad") and (w["state"] == "ok" or not r["headline"].startswith("Ready"))
+        return w["state"], w["detail"]
+    assert says()[0] == "ok"
+    assert st.admin.patch("/machines/server", {"paused": True}).status_code == 200
+    state, line = says()                                           # before the tracker has seen it, and after
+    assert state == "bad" and line == "This server is paused on the Machines page and no other machine is on that can track, so no match is tracked."
+    st.worker(tracks_here=False)
+    assert says()[0] == "bad" and st.get()["next"]["href"] == "#/machines"
+    card(); assert says()[0] == "ok"                               # a graphics card's own program does it
+    card(paused=True); assert st.admin.patch("/machines/gpu-gpu1", {"paused": True}).status_code == 200
+    assert says()[0] == "bad"
+    # not paused here, the tracker left the matches to a card that stopped: it takes over within a pass, not a fault yet
+    st.admin.patch("/machines/server", {"paused": False}); st.admin.patch("/machines/gpu-gpu1", {"paused": False}); card(age=900)
+    assert says()[0] == "waiting"
+    conf = st.data / "config" / "machines.json"
+    os.utime(conf, (time.time() - 3000,) * 2)
+    assert says() == ("bad", "No machine is on that can track, so no match is tracked.")
+    st.worker(tracks_here=True); assert says()[0] == "ok"
+
+
+def test_other_computers_count_when_there_is_a_livestream(st, monkeypatch):
+    from server.routers import machines as M
+    st.camera(); st.admin.patch("/machines/server", {"paused": True})
+    monkeypatch.setattr(M, "_takers", lambda ms: ([], ["Sam's laptop"]))
+    assert st.checks()["worker"]["state"] == "ok"
+    (st.evd / "sources.json").unlink(); st.camera("tba-uploads-wide", box=False)      # they only get livestream clips
+    assert st.checks()["worker"]["state"] == "bad" and "only this server can" in st.checks()["worker"]["detail"]
+
+
+@pytest.mark.parametrize("name,content", [("sources.json", "null"), ("sources.json", "[]"), ("layout.json", '"x"'), ("camera.json", "[1]"),
+                                          ("livestream.json", '{"state":"recording","updated":"soon","source":"x"}'),
+                                          ("../../site/api/2026waahs/event.json", '{"n_done":"x","n_total":[1],"name":5,"start":{},"updated":"y"}')])
+def test_one_odd_file_is_one_competitions_problem(st, monkeypatch, name, content):
+    """GET /events answered 500 for everybody."""
+    monkeypatch.setitem(FAKE_TBA, "/event/2026wasam/simple", dict(key="2026wasam", name="Sammamish", year=2026, start_date="2026-03-06"))
+    assert st.admin.post("/events", {"key": "2026wasam"}).status_code == 201
+    st.camera(); wj(st.evd / name, None); (st.evd / name).write_text(content)
+    for p in ("/events", "/sync/events", f"/events/{EV}/readiness", "/admin/health", "/machines"):
+        assert st.admin.get(p).status_code == 200, p
+    assert {e["key"] for e in st.admin.get("/events").json()} == {EV, "2026wasam"}
+
+
+def test_a_competition_that_cant_be_checked_says_so(st, monkeypatch):
+    monkeypatch.setattr(RD, "_today_streams", lambda *a: 1 / 0)
+    r = st.get()
+    assert r["ready"] is False and r["headline"] == "Couldn't check this competition." and r["next"]["cmd"] == "cyber-scout logs api"
+    assert st.row()["ready"] is False
+    h = st.admin.get("/admin/health").json()
+    assert h["ok"] is False and next(c for c in h["checks"] if c["key"] == f"event:{EV}")["state"] == "bad"
 
 
 def test_before_the_event_it_says_when_recording_starts(st):
@@ -305,6 +394,38 @@ def test_health_says_what_is_missing(st, monkeypatch):
     monkeypatch.setattr(RD, "_disk", lambda p: (0.4e9, 100e9, 1))
     C = {c["key"]: c for c in st.admin.get("/admin/health").json()["checks"]}
     assert C["disk"]["state"] == "bad" and "0.4 GB free" in C["disk"]["detail"]
+
+
+def test_a_video_disk_that_is_gone_is_bad_everywhere(st, monkeypatch):
+    st.camera()
+    monkeypatch.setattr(RD.cfg, "MEDIA", str(st.data.parent / "not-mounted"))
+    r, h = st.get(), st.admin.get("/admin/health").json()
+    for x in (r, h):
+        c = next(c for c in x["checks"] if c["key"] == "disk_media")
+        assert c["state"] == "bad" and x["headline"] == "One thing left: connect the server's video disk."
+    assert r["ready"] is False and h["ok"] is False
+
+
+def test_commands_are_the_ones_that_work_on_this_server(st):
+    """Only ever updated from the web app: the command was never linked, the updater says how to call it."""
+    from server.routers import update
+    st.camera()
+    wj(st.data / "config" / update.STATUS_FILE, dict(heartbeat=time.time(), state="idle", command="bash /srv/cyber-scout/app/deploy/cyber-scout"))
+    assert next(c for c in st.admin.get("/admin/health").json()["checks"] if c["key"] == "backup")["cmd"] == "bash /srv/cyber-scout/app/deploy/cyber-scout backup"
+
+
+def test_the_backup_row(st):
+    st.camera()
+    row = lambda: next(c for c in st.admin.get("/admin/health").json()["checks"] if c["key"] == "backup")
+    p = st.data / "config" / "last-backup.json"
+    assert row()["state"] == "warn" and row()["detail"].startswith("No backup was made yet. A competition is on") and row()["cmd"] == "cyber-scout backup"
+    assert st.admin.get("/admin/health").json()["next"]["cmd"] == "cyber-scout backup"
+    for d, state, text in ((0, "ok", "today"), (1, "ok", "yesterday"), (5, "ok", "5 days ago"), (30, "warn", "30 days ago")):
+        wj(p, dict(at=time.time() - d * 86400 - 60))
+        assert (row()["state"], text in row()["detail"]) == (state, True)
+    st.dates(60, 61); assert row()["state"] == "ok"               # nothing soon: only the date
+    for odd in ("null", "{}", '{"at":"x"}', ""):
+        p.write_text(odd); assert row()["detail"].startswith("No backup was made yet.")
 
 
 def test_health_names_the_event_and_its_later_streams(st):

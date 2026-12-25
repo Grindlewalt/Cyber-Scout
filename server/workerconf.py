@@ -17,13 +17,29 @@ from .config import cfg
 from .security import atomic_write_json
 
 OPTION_KEYS = ("poll_seconds", "gpu_device", "cpu_only", "hubcam", "paused", "auto_accept")
+# options newer than the first release are settings of their own: an older version of the app (an update rolled back) refuses
+# an `options` value with a key it doesn't know
+OWN_KEYS = ("auto_accept",)
+
+
+def options(db) -> dict:
+    """The worker options as the app shows them."""
+    own = {k: DB.get_setting(db, k) for k in OWN_KEYS}
+    return {**(DB.get_setting(db, "options", {}) or {}), **{k: v for k, v in own.items() if v is not None}}
+
+
+def set_options(db, changes: dict):
+    new = {**options(db), **changes}
+    for k in OWN_KEYS:
+        DB.set_setting(db, k, new.pop(k, None))
+    DB.set_setting(db, "options", new)
 
 
 def build(db) -> dict:
     events = None
     if DB.get_setting(db, "events_configured", False):
         events = [r["key"] for r in db.execute("SELECT key FROM events ORDER BY start_date, key")]
-    opts = DB.get_setting(db, "options", {}) or {}
+    opts = options(db)
     return {"version": 1, "updated": time.time(),
             "tba_key": DB.get_setting(db, "tba_key"),
             "events": events,

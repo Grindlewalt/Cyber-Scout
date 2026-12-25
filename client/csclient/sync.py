@@ -3,6 +3,7 @@ verified, atomic, resumable) -> media -> outbox flush. At most 2 concurrent back
 import collections
 import concurrent.futures
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -10,12 +11,12 @@ import random
 import shutil
 import threading
 import time
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 from .mirror import extract_bundle, remove_file, sha256_file, write_stream_verified
 from .net import HTTPError, NetError, detail_text
-from .store import PICKLIST_RE, EventState, list_event_states, normalize_server, picklist_own
-from .util import ensure_dir, read_json, safe_relpath, target_path, write_json
+from .store import EventState, list_event_states, normalize_server
+from .util import DISK_FULL, disk_full, ensure_dir, read_json, safe_relpath, target_path, write_json
 
 log = logging.getLogger("cyberscout.sync")
 
@@ -37,18 +38,27 @@ class Stopped(Exception):
     pass
 
 
+def _tailnet(url):
+    host = urlsplit(url).hostname or ""
+    try:
+        return ipaddress.ip_address(host) in ipaddress.ip_network("100.64.0.0/10")
+    except ValueError:
+        return host.endswith(".ts.net")
+
+
 def merge_addresses(server, alts, learned, urls):
     """The addresses the server says it has (GET /addresses) merged into alt_servers -> {alt_servers, learned_servers} or
     None (nothing new).  What the user typed stays; one they removed doesn't come back; one the server dropped goes.
-    An http address is only taken when the main one is http too: signing in over https must not end up in the clear."""
-    new = []
+    An http address is only taken when the main one is http too, and from a Tailscale one only another of those (encrypted
+    without https): the sign-in must not end up in the clear, or with whoever has that address on another network."""
+    new, plain = [], (server or "").startswith("http://")
     for u in urls or ():
         u = u.get("url") if isinstance(u, dict) else u
         try:
             u = normalize_server(u)
         except ValueError:
             continue
-        if u != server and u not in new and (u.startswith("https://") or (server or "").startswith("http://")):
+        if u != server and u not in new and (u.startswith("https://") or plain and (_tailnet(u) or not _tailnet(server))):
             new.append(u)
     keep = [a for a in alts if a not in learned or a in new]
     add = [u for u in new if u not in keep and u not in learned]
@@ -245,6 +255,8 @@ class SyncEngine:
                 if isinstance(e, NetError):
                     self.set_online(False, str(e))
                     self.note_error("network", f"sync interrupted ({e}); retrying in {delay:.0f} s")
+                elif disk_full(e):
+                    self.note_error("sync", DISK_FULL)
                 else:
                     if not isinstance(e, (HTTPError, RuntimeError)):
                         log.exception("sync failed")
@@ -820,23 +832,31 @@ class SyncEngine:
             ev.set()
 
     def _flush_all(self):
-        servers = self.server.addresses()         # only what was written for this server (CLIENT-24)
-        while True:
-            row = self.db.next_queued(servers=servers)
-            if row is None or not self.server.base:
+        servers = self.server.addresses()
+        while self.server.base:
+            cred = self.session.credentials()     # (read again for every change: somebody else may have signed in)
+            if cred["uid"] is None:
+                n = self.db.count("queued", servers=servers, uid=(self.session.who or {}).get("id"))
+                if n:
+                    self.note_error("auth", f"sign in to send {n} queued change(s)")
                 return
-            if not self.session.cookie_header():
-                self.note_error("auth", f"sign in to send {self.db.count('queued', servers)} queued change(s)")
+            row = self.db.next_queued(servers, cred["uid"])       # only theirs, for this server (CLIENT-24, CL-1)
+            if row is None:
                 return
             oid = row["id"]
             row = self.db.claim(oid)              # (re-read: a picklist save may have merged into it meanwhile)
             if row is None:
                 continue
             try:
-                r = self._send(row)
+                r = self._send(row, cred)
                 if r.status == 403 and "csrf" in detail_text(r.body).lower():
                     self.server.refresh_session()
-                    r = self._send(row)
+                    again = self.session.credentials()
+                    if again["uid"] != cred["uid"]:
+                        self.db.set_state(oid, "queued", error="signed out")
+                        self._notify(oid)
+                        continue
+                    r = self._send(row, again)
             except NetError as e:
                 self.db.set_state(oid, "queued", error=str(e))
                 self.set_online(False, str(e))
@@ -850,9 +870,8 @@ class SyncEngine:
             st, body = r.status, r.body or b""
             what = f"{row['method']} {row['path']}"
             if 200 <= st < 300:
-                self.db.set_state(oid, "sent", status=st, response=body, error=None)
-                log.info("outbox #%d sent: %s -> %d", oid, what, st)
-                self._rebase_after(row, body)
+                n = self.db.accepted(row, st, body)
+                log.info("outbox #%d sent: %s -> %d%s", oid, what, st, f" ({n} later save(s) now build on it)" if n else "")
             elif st == 409 and (r.header("Retry-After") or "still being processed" in detail_text(body)):
                 # the server is still running the first copy of this request (same Idempotency-Key): retry later
                 self.db.set_state(oid, "queued", status=st, error=detail_text(body) or "busy")
@@ -868,8 +887,8 @@ class SyncEngine:
                     self.server.refresh_session()
                 except (NetError, HTTPError):
                     pass
-                self.note_error("auth", f"signed out by the server: sign in again to send "
-                                        f"{self.db.count('queued', servers)} queued change(s)")
+                self.note_error("auth", "signed out by the server: sign in again to send "
+                                        f"{self.db.count('queued', servers=servers, uid=cred['uid'])} queued change(s)")
                 self._notify(oid)
                 return
             elif st == 429 or st >= 500:
@@ -886,26 +905,6 @@ class SyncEngine:
                 log.warning("outbox #%d rejected: %s -> %d %s", oid, what, st, detail_text(body))
             self._notify(oid)
 
-    def _rebase_after(self, row, answer):
-        """A picklist save was accepted: later queued saves of the same list that were made on top of it (offline,
-        same base_version) are rebased onto the version it created, so they don't conflict with it (CLIENT-2).
-        Not when the server put it together with someone else's list: the later save doesn't know theirs, and on the new
-        version it would undo it without a word. It keeps its base, so the server compares it with what it was made from
-        (web/sync.js and sw.js do the same)."""
-        if row["method"] != "PUT" or not PICKLIST_RE.match(row["path"]):
-            return
-        try:
-            sent = json.loads(bytes(row["body"] or b"").decode("utf-8"))
-            got = json.loads(bytes(answer or b"").decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            return
-        if not isinstance(sent, dict) or not isinstance(got, dict) or not isinstance(got.get("version"), int) \
-                or picklist_own(got.get("data")) != picklist_own(sent.get("data")):
-            return
-        n = self.db.rebase_picklist(row["path"], row["id"], sent.get("base_version"), got["version"], row["server"])
-        if n:
-            log.info("outbox: %d later save(s) of %s now build on version %d", n, row["path"], got["version"])
-
     def _retry_soon(self, retry_after=None):
         try:
             d = float(retry_after) if retry_after else 5.0
@@ -917,9 +916,9 @@ class SyncEngine:
             self.next_sync = min(self.next_sync, t)
         self.wake.set()
 
-    def _send(self, row):
+    def _send(self, row, cred):
         return self.server.call(row["method"], row["path"], body=bytes(row["body"]) if row["body"] else None,
-                                ctype=row["ctype"], headers={"Idempotency-Key": row["key"]}, timeout=60)
+                                ctype=row["ctype"], headers={"Idempotency-Key": row["key"]}, timeout=60, cred=cred)
 
     def flush_async(self):
         threading.Thread(target=self._flush_safe, name="flush", daemon=True).start()
@@ -943,7 +942,7 @@ class SyncEngine:
     def status_errors(self):
         with self.lock:
             errs = list(self.errors)
-        for it in self.db.items():
+        for it in self.app.my_changes():
             if it["state"] in ("conflict", "failed"):
                 errs.append({"time": it["updated"], "kind": it["state"], "id": it["id"],
                              "message": f"{it['method']} {it['path'].replace('/app/v1/', '')}: {it['error']}",

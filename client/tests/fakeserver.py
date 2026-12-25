@@ -30,9 +30,9 @@ WEB = {
 }
 
 
-def pl_merge(base, mine, cur):
+def pl_merge(base, mine, cur, marks=None):
     """server/routers/scouting.py merge_picklist in short: a late save keeps the list of whoever changed it, None when both
-    did (409); taken marks are put together"""
+    did (409); taken marks are put together (compared with `marks`, base_marks of the save, when it says so)"""
     own = lambda d: (set((d or {}).get("stars") or []), d and d.get("order") or [], d and d.get("weights") or {})
     if own(mine) in (own(base), own(cur)):
         out = dict(cur)
@@ -40,7 +40,7 @@ def pl_merge(base, mine, cur):
         out = dict(mine)
     else:
         return None
-    b, m, c = ((d or {}).get("taken") or [] for d in (base, mine, cur))
+    b, m, c = ((d or {}).get("taken") or [] for d in (base if marks is None else marks, mine, cur))
     return {**out, "taken": [t for t in c if t in m or t not in b] + [t for t in m if t not in b and t not in c]}
 
 
@@ -231,7 +231,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not rec or rec[0] != d.get("password"):
                 return self.send(401, {"detail": "invalid username or password"})
             tok, csrf = secrets.token_urlsafe(24), secrets.token_urlsafe(18)
-            sess = {"user": {"id": 1, "username": d["username"], "display_name": rec[2], "role": rec[1]}, "csrf": csrf}
+            sess = {"user": {"id": list(st.users).index(d["username"]) + 1, "username": d["username"], "display_name": rec[2], "role": rec[1]}, "csrf": csrf}
             st.sessions[tok] = sess
             return self.send(200, self.session_out(sess, csrf),
                              cookies=[f"cs_session={tok}; HttpOnly; Path=/; SameSite=lax",
@@ -249,7 +249,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                                  "your admin for a new one)"})
             pw, role, disp = st.users[name]
             tok, csrf = secrets.token_urlsafe(24), secrets.token_urlsafe(18)
-            sess = {"user": {"id": 2, "username": name, "display_name": disp, "role": role}, "csrf": csrf}
+            sess = {"user": {"id": list(st.users).index(name) + 1, "username": name, "display_name": disp, "role": role}, "csrf": csrf}
             st.sessions[tok] = sess
             return self.send(200, self.session_out(sess, csrf),
                              cookies=[f"cs_session={tok}; HttpOnly; Path=/; SameSite=lax",
@@ -379,8 +379,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.send(code, out)
                 st.pl_hist[st.picklist["version"]] = st.picklist["data"]
                 data = d["data"]
-                if d.get("base_version") is not None and d["base_version"] != st.picklist["version"]:
-                    data = pl_merge(st.pl_hist.get(d["base_version"]), data, st.picklist["data"])
+                if d.get("base_version") is not None and (d["base_version"] != st.picklist["version"] or d.get("base_marks")):
+                    data = pl_merge(st.pl_hist.get(d["base_version"]), data, st.picklist["data"], d.get("base_marks"))
                 if data is None:
                     out = {"detail": {"message": "changed by someone else", "current": st.picklist}}
                     if key:

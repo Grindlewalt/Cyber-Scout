@@ -3,7 +3,7 @@
     python -m live.strategy.goals DATA_DIR EVENT [--team frc4911] [--goal DCMP|Worlds|rank:N] [--asof TS] [--sims 800]
                                   [--out-dir DIR] [--offline] [--no-matches]
     python -m live.strategy.goals DATA_DIR EVENT --replay          # goal odds at several points of the season vs outcome
-Worker entry point:  goals.site_build(DATA_DIR, EVENT, team=DASH_TEAM)  (writes api/<ev>/rankings.json + schedule.json)
+Worker entry point:  goals.site_build(DATA_DIR, EVENT, team)  (writes api/<ev>/rankings.json + schedule.json)
 
 Model (everything vectorised over n Monte-Carlo seasons; contract in README.md):
   * Team strength  theta_t (points an alliance gets per robot): the dashboard's blended rating (EPA prior + TBA + video)
@@ -33,9 +33,9 @@ from scipy.optimize import minimize
 
 from . import district as DI
 from . import epa as EPA
+from .data import COV, our_team
 
 SCHEMA = "cyber-scout/goals@1"
-DEFAULT_TEAM = os.environ.get("DASH_TEAM", "frc4911")
 SIGMA_FALLBACK = 38.0
 THETA_SD0 = 11.0
 # 8-alliance double elimination (2023+): (set, a, b) with W<n>/L<n> = winner/loser of set n, A<k> = alliance k
@@ -43,10 +43,6 @@ BRACKET = [(1, "A1", "A8"), (2, "A4", "A5"), (3, "A2", "A7"), (4, "A3", "A6"), (
            (7, "W1", "W2"), (8, "W3", "W4"), (9, "L7", "W6"), (10, "L8", "W5"), (11, "W7", "W8"), (12, "W10", "W9"),
            (13, "L11", "W12")]
 ELIM_OUT = {12: 7, 13: 13}       # loser of set -> points (sets 5, 6, 9, 10 losers get 0)
-
-
-def _num(t):
-    return int(t[3:])
 
 
 def _r(x, nd=1):
@@ -890,7 +886,7 @@ def blend_theta(b):
     return float(b["total"]), max(float(b.get("sd") or 6.0), 3.0)
 
 
-def build_event_json(data_dir, ev, team=DEFAULT_TEAM, goal="DCMP", sims=800, asof=None, offline=False, ctx=None,
+def build_event_json(data_dir, ev, team=None, goal="DCMP", sims=800, asof=None, offline=False, ctx=None,
                      with_matches=True, log=None, seed=0):
     """-> (rankings dict, schedule dict).  ctx = dashboard.Context (built here if None and with_matches)."""
     from . import dashboard as DASH
@@ -900,6 +896,7 @@ def build_event_json(data_dir, ev, team=DEFAULT_TEAM, goal="DCMP", sims=800, aso
     from .model import fit_event_model
     from .sim import simulate
     t0 = time.time()
+    team = team or our_team(data_dir)
     dk = district_key_of(data_dir, ev)
     api_dir = os.path.join(data_dir, "site", "api", ev)
     dash = _read(os.path.join(api_dir, f"dashboard.{team}.json")) or _read(os.path.join(api_dir, "dashboard.json"))
@@ -941,11 +938,9 @@ def build_event_json(data_dir, ev, team=DEFAULT_TEAM, goal="DCMP", sims=800, aso
                 comps = {r["team"]: r.get("blend") or {} for r in dash["ratings"]}
             elif M is not None:
                 comps = {t: DASH.blend_rating(M, t) for t in V["teams"]}
-            sc = _read(os.path.join(api_dir, "scout.json")) or {}
-            if asof is not None:                       # replay: the scout snapshot as of then, if built
-                ss = os.path.join(api_dir, "scout", f"{int(asof)}.json")
-                sc = _read(ss) or sc
-            dfj = _read(os.path.join(api_dir, "defense.json")) or {}
+            # a replay reads the scout snapshot as of then (none built: no video facts) and only a library from before then
+            sc = _read(os.path.join(api_dir, "scout.json" if asof is None else os.path.join("scout", f"{int(asof)}.json"))) or {}
+            dfj = MD.library_asof(MD.load_library(api_dir), V, asof) or {}
             selection = SEL.selection_block(S, ev, team, goal_out if goal.upper() == "DCMP" else None, asof=asof,
                                             nick=(ctx.nick if ctx is not None else {}), comps=comps,
                                             scout={r["team"]: r for r in sc.get("teams") or []},
@@ -978,7 +973,7 @@ def build_event_json(data_dir, ev, team=DEFAULT_TEAM, goal="DCMP", sims=800, aso
     for t in E["teams"]:
         s = (table or {}).get(t, {})
         pj = (proj or {}).get(t, {})
-        row = {"team": t, "number": _num(t), "nickname": nick.get(t),
+        row = {"team": t, "number": COV.team_number(t), "nickname": nick.get(t),
                "rank": ranks_now.get(t), "rp": s.get("rp"), "matches_played": s.get("n"),
                "record": f"{s.get('w', 0)}-{s.get('l', 0)}-{s.get('t', 0)}" if s else None,
                "rs": round(s["rp"] / s["n"], 3) if s and s.get("n") else None,
@@ -989,12 +984,13 @@ def build_event_json(data_dir, ev, team=DEFAULT_TEAM, goal="DCMP", sims=800, aso
     rk = {"schema": SCHEMA, "kind": "rankings", "generated": int(time.time()), "event": ev, "team": team, "asof": asof,
           "quals_played": sum(1 for m in allq if m["played"]), "quals_total": len(allq),
           "district": dk, "teams": teams_out, "goal": goal_out,
+          "bonus_need": RANK.bonus_need(V),
           "notes": ["Rank projection: Monte Carlo of remaining quals (dashboard model).",
                     "District points: manual rules, exact vs TBA; projection and goal odds from goals.py (see README)."]}
     # ---- schedule.json
     sched = {"schema": SCHEMA, "kind": "schedule", "generated": int(time.time()), "event": ev, "team": team, "asof": asof,
              "matches": []}
-    pm = {d["key"]: d for d in (per_match or [])}
+    pm, need = {d["key"]: d for d in (per_match or [])}, RANK.bonus_need(V)
     for m in V["tba"]:
         us = "red" if team in m["teams"]["red"] else "blue" if team in m["teams"]["blue"] else None
         lbl, short = DASH.label(m)
@@ -1019,7 +1015,7 @@ def build_event_json(data_dir, ev, team=DEFAULT_TEAM, goal="DCMP", sims=800, aso
             if us:
                 row["breakdown"] = period_breakdown(S2, us)
                 if m["key"] in pm:
-                    o = MD.rp_odds(S2["raw"]["alliances"], us, S2["p_red_win"] if us == "red" else 1 - S2["p_red_win"])
+                    o = MD.rp_odds(S2["raw"]["alliances"], us, S2["p_red_win"] if us == "red" else 1 - S2["p_red_win"], need)
                     row["pred"]["rp"] = {us: o["us"]["rp_mean"], "blue" if us == "red" else "red": o["them"]["rp_mean"]}
         sched["matches"].append(row)
     sched["build_s"] = None
@@ -1032,7 +1028,7 @@ def build_event_json(data_dir, ev, team=DEFAULT_TEAM, goal="DCMP", sims=800, aso
     return rk, sched
 
 
-def site_build(data_dir, event, team=DEFAULT_TEAM, out_dir=None, goal=None, sims=800, offline=False, ctx=None, log=None,
+def site_build(data_dir, event, team=None, out_dir=None, goal=None, sims=800, offline=False, ctx=None, log=None,
                asof=None, snapshot_only=False):
     """Worker entry point: writes <out_dir or DATA/site/api/<ev>>/rankings.json and schedule.json.  `goal` defaults to env
     DASH_GOAL or DCMP (or 'Worlds', 'rank:N').  Exceptions in the district part never prevent the files being written."""
@@ -1053,7 +1049,7 @@ def site_build(data_dir, event, team=DEFAULT_TEAM, out_dir=None, goal=None, sims
     return {"rankings_kb": a // 1024, "schedule_kb": b // 1024, "selection_kb": c // 1024, "build_s": rk["build_s"]}
 
 
-def selection_snapshots(data_dir, event, team=DEFAULT_TEAM, out_dir=None, sims=800, offline=False, only_missing=True,
+def selection_snapshots(data_dir, event, team=None, out_dir=None, sims=800, offline=False, only_missing=True,
                         times=None, log=None):
     """Dated selection views for replay: one api/<ev>/selection/<ts>.json per dashboard snapshot time (dash/<ts>.json)
     or per `times`.  Each uses goals --asof <ts> (only data posted before ts)."""
@@ -1082,7 +1078,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("data_dir")
     ap.add_argument("event")
-    ap.add_argument("--team", default=DEFAULT_TEAM)
+    ap.add_argument("--team")
     ap.add_argument("--goal", default=os.environ.get("DASH_GOAL", "DCMP"))
     ap.add_argument("--asof", type=float)
     ap.add_argument("--sims", type=int, default=800)
@@ -1094,7 +1090,7 @@ def main(argv=None):
                     help="write selection/<ts>.json for every dash/<ts>.json snapshot (or --asof) for replay")
     ap.add_argument("--all", action="store_true", help="with --selection-snapshots: rebuild existing snapshots too")
     a = ap.parse_args(argv)
-    team = a.team if a.team.startswith("frc") else f"frc{a.team}"
+    team = "frc" + (a.team or our_team(a.data_dir)).removeprefix("frc")
     if a.replay:
         dk = district_key_of(a.data_dir, a.event)
         D = DI.load_district(a.data_dir, dk, offline=a.offline)

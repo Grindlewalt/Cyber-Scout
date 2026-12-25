@@ -7,6 +7,7 @@
   WorkServer  the server as the processor talks to it: with that token, else with the session of a signed-in admin.
   CheckIn     every ~30 s, whatever state the computer is in: how it is.  So the server's Machines page lists a
               computer that is stuck, and what it answers (paused, by whom) is shown here."""
+import hashlib
 import logging
 import os
 import platform
@@ -94,8 +95,13 @@ def parse_key(text, server=None):
     return base, key
 
 
+def _mark(key):
+    """What machine.json remembers of the key it was made with, to know the same install line when it runs again."""
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
 class Machine:
-    """machine.json: {server, id, name, token}.  The token goes to the server it was made for and nobody else."""
+    """machine.json: {server, id, name, token, key}.  The token goes to the server it was made for and nobody else."""
     FILE = "machine.json"
 
     def __init__(self, data_dir):
@@ -110,8 +116,8 @@ class Machine:
     def info(self, server):
         return {"id": self.d.get("id"), "name": self.d.get("name")} if self.token(server) else None
 
-    def save(self, server, mid, name, token):
-        self.d = {"server": server, "id": mid, "name": name, "token": token, "joined_at": time.time()}
+    def save(self, server, mid, name, token, key):
+        self.d = {"server": server, "id": mid, "name": name, "token": token, "key": _mark(key), "joined_at": time.time()}
         self.refused = None
         write_json(self.path, self.d, mode=0o600)
 
@@ -136,9 +142,31 @@ class Machine:
 
 def join(cfg, machine, server, text, mode="auto", name=None):
     """Spend a machine key: this computer gets its token, checks that it works, and the next normal start sets itself
-    up and helps.  server: a net.Server on `cfg`."""
+    up and helps.  server: a net.Server on `cfg`.  -> {machine_id, name, again: it had joined before and still counts}
+    (the same install line run again is an update: its key is used up)."""
     base, key = parse_key(text, cfg["server"])
-    have = cfg["server"]
+    have, name, pid = cfg["server"], name or computer_name(), cfg["process_id"] or default_processor_id()
+
+    def taken(token):
+        """Does the server take this token?  (a lost connection says nothing: yes)"""
+        try:
+            r = server.call("POST", CHECKIN, {"processor": pid, "name": name, "mode": mode, "state": "checking",
+                                              "line": "Starting", "client_version": VERSION, "platform": platform_name()},
+                            headers={"Authorization": "Bearer " + token}, auth=False, timeout=20)
+        except NetError as e:
+            log.warning("the check didn't get through: %s", e)
+            return True
+        return r.status not in (401, 403)
+
+    old = machine.token(have)
+    before = {"machine_id": machine.d.get("id"), "name": machine.d.get("name"), "again": True}
+    if old and machine.d.get("key") == _mark(key):
+        if not taken(old):
+            raise JoinError("an admin removed this computer on the Machines page, and its key works only once: ask for a new "
+                            "one.", 5)
+        if mode != "auto":
+            cfg.update(process_mode=mode)
+        return before
     if have and base != have and base not in (cfg.get("alt_servers") or []):
         raise JoinError(f"this computer's Cyber-Scout Client is set up for {have}, and the key is for {base}. To move it "
                         f"there, add --server {base}", 2)
@@ -152,9 +180,9 @@ def join(cfg, machine, server, text, mode="auto", name=None):
         raise JoinError(f"can't reach {base}: {e}. The key wasn't used, so it still works.{hint}", 4)
     except HTTPError as e:
         raise JoinError(f"{e}. The key wasn't used.", 4)
-    body = {"key": key, "name": name or computer_name(), "platform": platform_name(), "client_version": VERSION}
     try:
-        r = server.call("POST", JOIN, body, auth=False, timeout=30)
+        r = server.call("POST", JOIN, {"key": key, "name": name, "platform": platform_name(), "client_version": VERSION},
+                        auth=False, timeout=30)
     except NetError as e:
         raise JoinError(f"lost the connection to {base} while joining: {e}. Try again; if the key is refused then, ask an "
                         "admin for a new one.", 4)
@@ -163,25 +191,19 @@ def join(cfg, machine, server, text, mode="auto", name=None):
         raise JoinError(f"the server at {base} is too old for machine keys: ask an admin to update it. The key wasn't "
                         "used.", 5)
     if not r.ok or not isinstance(d, dict) or not TOKEN_RE.match(str(d.get("token") or "")):
-        raise JoinError((detail_text(d) or f"the server answered HTTP {r.status}").rstrip(".") + ".", 5)
+        why = (detail_text(d) or f"the server answered HTTP {r.status}").rstrip(".") + "."
+        if old and taken(old):
+            if not machine.d.get("key"):       # (joined with an older Client: most likely that same line again)
+                return before
+            why += f" This computer goes on helping as \"{before['name']}\"."
+        raise JoinError(why, 5)
     have = have or base
-    machine.save(have, d.get("machine_id"), d.get("name"), d["token"])
-    cfg.update(server=have, process=True, process_mode=mode, process_autosetup=True)
-    if not cfg["process_id"]:
-        cfg.update(process_id=default_processor_id())
-    try:                                       # the token works?  (the key is spent: a lost connection here is no failure)
-        r = server.call("POST", CHECKIN, {"processor": cfg["process_id"], "name": body["name"], "mode": mode,
-                                          "state": "checking", "line": "Joined, starting", "client_version": VERSION,
-                                          "platform": body["platform"]},
-                        headers={"Authorization": "Bearer " + d["token"]}, auth=False, timeout=20)
-    except NetError as e:
-        log.warning("joined, but the check didn't get through: %s", e)
-        return d
-    if r.status in (401, 403):
+    machine.save(have, d.get("machine_id"), d.get("name"), d["token"], key)
+    cfg.update(server=have, process=True, process_mode=mode, process_autosetup=True, process_id=pid)
+    if not taken(d["token"]):
         machine.forget()
         cfg.update(process=False)
-        raise JoinError(f"the server gave this computer a token and then refused it ({detail_text(r.body) or r.status}). Ask "
-                        "an admin for a new key.", 5)
+        raise JoinError("the server gave this computer a token and then refused it. Ask an admin for a new key.", 5)
     return d
 
 

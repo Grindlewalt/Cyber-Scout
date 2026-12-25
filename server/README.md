@@ -30,9 +30,9 @@ A running server shows the same to admins at `/app/v1/openapi.json`. There is no
 ## From a terminal on the server
 
 ```bash
-docker compose exec api python -m server.manage users
-docker compose exec api python -m server.manage reset-password <username>      # prints a new password, ends their sessions
-docker compose exec api python -m server.manage make-admin <username>
+cyber-scout password                 # the accounts
+cyber-scout password <username>      # prints a new password, ends their sessions
+docker compose exec api python -m server.manage make-admin <username>       # in the Cyber-Scout folder
 ```
 
 ## Files
@@ -40,4 +40,4 @@ docker compose exec api python -m server.manage make-admin <username>
 `main.py` puts it together. `config.py` settings from the environment, `db.py` tables, `deps.py` sessions and roles, `security.py`
 hashes and limits, `audit.py` the log, `idempotency.py` changes sent twice, `textrules.py` what text is allowed, `tba.py` The Blue
 Alliance, `workerconf.py` settings for the worker, `workerstatus.py`, `jobs.py` and `readiness.py` what the machines are doing and
-whether an event is ready, `syncindex.py` files for offline copies, `manage.py` the commands above, `routers/` the endpoints.
+whether an event is ready, `mediadisk.py` the only way pages look at the videos' disk, `detector.py` the robot detector file, `syncindex.py` files for offline copies, `manage.py` the commands above, `routers/` the endpoints.

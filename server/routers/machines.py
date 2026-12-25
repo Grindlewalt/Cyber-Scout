@@ -30,7 +30,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import audit, db as DB, textrules, workerstatus
+from .. import audit, db as DB, mediadisk, textrules, workerstatus
 from ..config import PREFIX, cfg
 from ..deps import EVENT_RE, MATCH_RE, User, client_ip, require_role
 from ..security import atomic_write_json, consteq, login_limiter, new_connect_key, new_token, normalize_connect_key, token_hash
@@ -391,7 +391,7 @@ def _own(c, claims, videos, all_paused):
         elif all(x.get("state") == "unhealthy" for x in up):
             g.update(state="attention", line="Stopped for a while after failed matches", last_error=note or None)
         elif note.startswith("no detector model"):
-            g.update(state="attention", line="Waits for the tracking model")
+            g.update(state="attention", line=NO_MODEL)
         elif note.startswith("no events"):
             g["line"] = "No competition is followed yet"
         out.append(g)
@@ -412,16 +412,41 @@ def _own(c, claims, videos, all_paused):
     return out
 
 
+NO_MODEL = "Waits for the tracking model"
 REASON = {"queued": "Ready to track", "retry": "Failed once: tried again soon", "video": "No match video yet", "stream": "Waiting for the livestream clip",
           "setup": "The video isn't set up yet", "model": "Waiting for the tracking model", "failed": "Tracking failed: machines gave up"}
+
+
+def _takers(machines):
+    """Who takes a match now -> (names of this server's own machines, names of other computers: those need its livestream)."""
+    on = [m for m in machines if m["state"] in ("working", "idle") and not m["paused"] and m["mode"] == "track"]
+    return ([m["name"] for m in on if m["kind"] == "gpu" or (m["kind"] == "server" and m["tracks"])],
+            [m["name"] for m in on if m["kind"] == "client"])
+
+
+SETTLE_S = 150          # the worker takes over from a graphics card that stopped or was paused within a pass; tracks_here is old until then
+
+
+def trackers(db) -> tuple:
+    """For server/readiness.py, while the server's tracker runs -> (*_takers(), settling: the tracker is about to take over)."""
+    J, off = _jobs(), paused_here()
+    if "server" not in off and J._dict(J._read(os.path.join(cfg.DATA, "worker-status.json"), 20000)).get("tracks_here") is not False:
+        return ["This server"], [], False
+    c, ms, _, _ = _all(db)
+    here, away = _takers(ms)
+    here = here or [m["name"] for m in ms if m["line"] == NO_MODEL and not m["paused"]]       # (the missing file is a check of its own)
+    try:
+        at = os.path.getmtime(_conf_path())
+    except OSError:
+        at = 0
+    at = max([at] + [m["last_seen"] + J.PROC_ALIVE_S for m in ms if m["kind"] == "gpu" and m["state"] == "offline"])
+    return here, away, "server" not in off and c["now"] - at < SETTLE_S
 
 
 def _queue(c, machines, paused):
     """What waits, grouped by why, with the machines that can take it (names, only ones that are on)."""
     J = _jobs()
-    on = [m for m in machines if m["state"] in ("working", "idle") and not m["paused"] and m["mode"] == "track"]
-    here = [m["name"] for m in on if m["kind"] == "gpu" or (m["kind"] == "server" and m["tracks"])]
-    away = [m["name"] for m in on if m["kind"] == "client"]
+    here, away = _takers(machines)
     groups, order = {}, []
     for r in c["rows"]:
         if r["claimed"]: continue
@@ -452,11 +477,12 @@ def _queue(c, machines, paused):
             f"{ready} ready to track once this server's tracker has started" if ready and server.get("starting") else
             f"{ready} ready to track, but no machine is on that can take them" if ready and not any(g["takers"] for g in gs) else
             f"{ready} ready to track" if ready else f"Nothing is ready to track; {total} still wait for something" if total else
-            "Nothing waits: every played match with video is tracked")
+            "Nothing waits: every played match with video is tracked" if any(c["tracked"].values()) else "Nothing waits yet")
     return dict(total=total, line=line, groups=gs)
 
 
-def snapshot(db, admin: bool) -> dict:
+def _all(db):
+    """-> (what is going on: jobs.collect(), every machine, the pause of all processing, the Clients' rows)."""
     J = _jobs()
     c = J.collect(db)
     now, rows = c["now"], c["clients"]
@@ -477,6 +503,13 @@ def snapshot(db, admin: bool) -> dict:
         xs = claims.get(mid, []) + streams.get(mid, [])
         ms.append(_entry(mid, "client", label, state="working", now=[_now(x) for x in claims.get(mid, [])], last_seen=max(x["at"] for x in xs),
                          line=f"Tracking {xs[0].get('label') or 'a stream'}"))
+    return c, ms, paused, rows
+
+
+def snapshot(db, admin: bool) -> dict:
+    J = _jobs()
+    c, ms, paused, rows = _all(db)
+    now = c["now"]
     # ---- who did what: minutes per match (measured, median of the last ten), matches today, recent list
     names = {m["id"]: m["name"] for m in ms}
     names.update({f"m{r['id']}": name_of(r) for r in rows.values()})
@@ -491,8 +524,10 @@ def snapshot(db, admin: bool) -> dict:
         if x["at"] >= day: today[mid] = today.get(mid, 0) + 1
         if len(recent) < J.RECENT:
             who = names.get(mid) or (f"This server, {t}" if t and t not in tags else None)
-            recent.append(dict(event=x["ev"], match=x["key"], label=x["label"], by=who, took_s=x["took_s"], at=x["at"],
-                               media=os.path.isfile(os.path.join(cfg.MEDIA, x["ev"], f"{x['key']}.mp4"))))
+            recent.append(dict(event=x["ev"], match=x["key"], label=x["label"], by=who, took_s=x["took_s"], at=x["at"], media=False))
+    videos = [os.path.join(cfg.MEDIA, x["event"], f"{x['match']}.mp4") for x in recent]
+    kept = mediadisk.look(("recent",), lambda: {p for p in videos if os.path.isfile(p)}, set())
+    for x, p in zip(recent, videos): x["media"] = p in kept
     for m in ms:
         m["done_today"] = today.get(m["id"], 0)
         if took.get(m["id"]):

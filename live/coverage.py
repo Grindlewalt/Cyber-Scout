@@ -34,6 +34,18 @@ DEAD_TBA_FRAC = 0.85     # "the alliance score dropped too": under 85% of what i
 SHOTS_SEEN_MIN = 0.10    # under a tenth of the official FUEL seen = the shot tracking did not work in that match
 
 
+def team_number(key):
+    """"frc4911" -> 4911; a second robot keeps its letter: "frc9990B" -> "9990B" """
+    n = str(key).removeprefix("frc")
+    return int(n) if n.isdigit() else n
+
+
+def team_order(key):
+    """sort key: by number, a second robot right after the first"""
+    m = re.match(r"(?:frc)?(\d+)(.*)", str(key))
+    return (int(m[1]), m[2]) if m else (10 ** 9, str(key))
+
+
 def is_v2(match):
     return str(((match or {}).get("identity") or {}).get("method") or "").startswith("ocr")
 

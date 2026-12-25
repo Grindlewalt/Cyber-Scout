@@ -38,12 +38,14 @@ class User:
     role: str
     csrf: str = ""
     net_locked: bool = False             # signed in without a password: this session only works on the team network
+    password_set: bool = True            # False: no password, or one that only the admin who made the account knows
 
     def can(self, role: str) -> bool:
         return RANK[self.role] >= RANK[role]
 
     def public(self):
-        return {"id": self.id, "username": self.username, "display_name": self.display_name, "role": self.role}
+        return {"id": self.id, "username": self.username, "display_name": self.display_name, "role": self.role,
+                "password_set": self.password_set}
 
 
 def client_ip(request: Request) -> str:
@@ -133,7 +135,7 @@ def load_session(db, request: Request) -> User | None:
         return None
     th = token_hash(tok)
     r = db.execute("SELECT s.token_hash, s.csrf, s.last_seen, s.expires_at, s.net_locked, u.id, u.username, "
-                   "u.display_name, u.role, u.disabled "
+                   "u.display_name, u.role, u.disabled, u.pw_known AND u.pw_strength>0 AS password_set "
                    "FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash=?", (th,)).fetchone()
     if not r:
         return None
@@ -151,7 +153,7 @@ def load_session(db, request: Request) -> User | None:
             return None
     if now - r["last_seen"] > 300:                       # throttle writes (auth_request hits this per file)
         db.execute("UPDATE sessions SET last_seen=? WHERE token_hash=?", (now, th))
-    return User(r["id"], r["username"], r["display_name"], r["role"], r["csrf"], bool(r["net_locked"]))
+    return User(r["id"], r["username"], r["display_name"], r["role"], r["csrf"], bool(r["net_locked"]), bool(r["password_set"]))
 
 
 def close_sessions(db, uid: int):
@@ -203,6 +205,9 @@ def require_role(role: str):
             if request.url.path not in LOCKDOWN_EXEMPT and lockdown_state(db):
                 raise HTTPException(423, "the site is read-only right now (an admin turned on lockdown)")
             rate_limit(u, "write")
+        elif request.method not in SAFE_METHODS:
+            from .routers.settings import learn_address      # (that module needs this one)
+            learn_address(db, request)
         request.state.user = u
         return u
     dep.__name__ = f"require_{role}"

@@ -55,6 +55,7 @@ from datetime import datetime, timedelta, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+import coverage as COV
 
 MATCH_S = 163.0
 BAD_FLAGS = ("aborted_", "clock_lost_", "timeout_countdown", "zero_score_no_auto", "no_results_screen", "clip_failed")
@@ -313,7 +314,7 @@ def tba_cut(ev, m, root=None, now=None, log=print, ocr=None, cut=None, measure=N
         log(f"{m['key']}: auto-start measurement failed: {e!r:.120}")
     if auto is None or not (0.0 <= auto <= 60.0) or abs(auto - est) > 45:
         auto = round(est, 3); flags.append("start_from_tba_time")
-    tk = {a: [int(t[3:]) for t in ((m.get("alliances") or {}).get(a) or {}).get("team_keys") or [] if t[3:].isdigit()]
+    tk = {a: [COV.team_number(t) for t in ((m.get("alliances") or {}).get(a) or {}).get("team_keys") or []]
           for a in ("red", "blue")}
     sc = {a: ((m.get("alliances") or {}).get(a) or {}).get("score") for a in ("red", "blue")}
     sc = sc if all(v is not None and v >= 0 for v in sc.values()) else None

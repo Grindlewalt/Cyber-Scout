@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tarfile
 import tempfile
@@ -112,8 +113,8 @@ class Base(unittest.TestCase):
             time.sleep(0.05)
         self.fail("timed out waiting for " + what)
 
-    def login(self):
-        code, d = self.c.req("POST", "/client/v1/login", {"username": "scout", "password": "pw-scout-1"})
+    def login(self, user="scout", pw="pw-scout-1"):
+        code, d = self.c.req("POST", "/client/v1/login", {"username": user, "password": pw})
         self.assertEqual(code, 200, d)
         return d
 
@@ -414,8 +415,9 @@ class TestOutbox(Base):
         self.assertEqual(code, 204)
         self.assertEqual([e for e in self.status()["errors"] if e["kind"] == "conflict"], [])
 
-    def pl_put(self, stars, base=1, **data):
-        return self.c.req("PUT", f"/app/v1/events/{EV}/picklists/main", {"base_version": base, "data": {"stars": stars, **data}})
+    def pl_put(self, stars, base=1, marks=None, **data):
+        return self.c.req("PUT", f"/app/v1/events/{EV}/picklists/main", {"base_version": base, "data": {"stars": stars, **data},
+                                                                         **({} if marks is None else {"base_marks": {"taken": marks}})})
 
     def test_offline_picklist_saves_are_merged(self):
         """Two picklist clicks offline (both based on version 1): one change to send, no conflict with ourselves."""
@@ -488,6 +490,14 @@ class TestOutbox(Base):
         self.assertEqual(self.fs.state.picklist["data"]["stars"], ["frc1", "frc9"])
         self.assertEqual(self.app.db.count("conflict"), 1, self.app.db.items())
 
+    def test_a_mark_taken_back_while_its_save_was_on_the_way_is_taken_back(self):
+        """Marked taken (the save was tried when the connection dropped), then undone, with a teammate's mark in between
+        (CL-3): the undo compares with the marks the first save left, not with the ones before it."""
+        self.tried_then(dict(stars=["frc1"], taken=["frc7"], marks=[]), {"stars": ["frc1"], "taken": ["frc3"]},
+                        dict(stars=["frc1"], taken=[], marks=[]))
+        self.assertEqual(self.fs.state.picklist["data"]["taken"], ["frc3"])
+        self.assertEqual(self.app.db.count("conflict"), 0, self.app.db.items())
+
     def test_later_save_on_a_newer_base_is_not_rebased(self):
         """A queued save made after the page saw a newer version (another base) is left alone: a real conflict stays
         a conflict for the user to resolve."""
@@ -514,7 +524,7 @@ class TestOutbox(Base):
         self.assertEqual(code, 202)
         other = FakeServer().start()
         self.addCleanup(other.stop)
-        code, _ = self.c.req("PUT", "/client/v1/config", {"server": other.url})
+        code, _ = self.c.req("PUT", "/client/v1/config", {"server": other.url, "confirm": True})
         self.assertEqual(code, 200)
         s = self.status()
         self.assertEqual(s["outbox"], 0)
@@ -527,11 +537,72 @@ class TestOutbox(Base):
         self.assertEqual(self.app.db.pending(), 1)
         # back to the first server: sent there
         self.fs.state.down = False
-        self.c.req("PUT", "/client/v1/config", {"server": self.fs.url})
+        self.c.req("PUT", "/client/v1/config", {"server": self.fs.url, "confirm": True})
         self.wait(lambda: self.app.engine.online, "back")
         self.login()
         self.wait(lambda: [n["text"] for n in self.fs.state.notes] == ["for the first server"], "sent to its server")
         self.assertEqual(other.state.notes, [])
+
+    def test_queued_changes_stay_with_their_person(self):
+        """A shared pit laptop (CL-1): what a scout wrote offline is never sent as the coach who signs in next."""
+        self.login()
+        self.settle()
+        self.fs.state.down = True
+        self.app.engine.set_online(False, "test")
+        self.assertEqual(self.post_note("by the scout")[0], 202)
+        self.fs.state.down = False
+        self.login("coach", "pw-admin-1")
+        s = self.sync()
+        self.assertEqual((self.fs.state.notes, s["outbox"]), ([], 0))
+        self.assertEqual(s["outbox_others"], [{"name": "Scout One", "n": 1}])
+        self.assertEqual(self.c.req("GET", "/client/v1/outbox")[1], [])      # (not the coach's to read or discard)
+        self.assertEqual(self.post_note("by the coach")[0], 201)
+        self.login()
+        self.wait(lambda: len(self.fs.state.notes) == 2, "the scout's note")
+        self.assertEqual([(n["text"], n["by"]) for n in self.fs.state.notes],
+                         [("by the coach", "Coach"), ("by the scout", "Scout One")])
+        self.assertEqual(self.status()["outbox_others"], [])
+        # nobody here to write it for: refused, not kept for whoever signs in next
+        self.c.req("POST", "/client/v1/logout", {})
+        self.assertEqual(self.post_note("by nobody")[0], 401)
+        self.assertEqual(self.app.db.pending(), 0)
+
+    def test_a_file_of_an_older_client_is_taken_over(self):
+        """Its queued changes have no owner: they are the person's who is signed in when it is updated."""
+        self.login()
+        self.app.shutdown()
+        path = os.path.join(self.app.data_dir, "client.sqlite3")
+        db = sqlite3.connect(path)
+        db.executescript("""DROP TABLE outbox;
+            CREATE TABLE outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE NOT NULL, method TEXT NOT NULL,
+            path TEXT NOT NULL, ctype TEXT, body BLOB, created REAL NOT NULL, updated REAL NOT NULL,
+            state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0, status INTEGER, response BLOB,
+            error TEXT, server TEXT);""")
+        db.execute("INSERT INTO outbox(key,method,path,ctype,body,created,updated,server) VALUES(?,?,?,?,?,1,1,?)",
+                   ("k-old", "POST", f"/app/v1/events/{EV}/notes", "application/json", b'{"text": "from before"}', self.fs.url))
+        db.commit()
+        db.close()
+        self.app = App(self.app.data_dir, port=0, server_url=self.fs.url, bundled_web=os.path.join(HERE, "x"))
+        self.app.config.update(interval=3600, probe_interval=3600)
+        self.c = Local(self.app)
+        self.app.start()
+        self.wait(lambda: self.fs.state.notes, "sent after the update")
+        self.assertEqual(self.fs.state.notes, [{"id": 1, "text": "from before", "by": "Scout One"}])
+
+    def test_a_full_disk_sends_directly_or_says_so(self):
+        """Nothing can be queued on a full disk (CL-8): online the change goes straight out, offline the page hears why."""
+        self.login()
+        self.settle()
+
+        def full(*a, **kw):
+            raise sqlite3.OperationalError("database or disk is full")
+        self.app.db.enqueue = full
+        self.assertEqual(self.post_note("online")[0], 201)
+        self.assertEqual([n["text"] for n in self.fs.state.notes], ["online"])
+        self.fs.state.down = True
+        self.app.engine.set_online(False, "test")
+        code, d = self.post_note("offline")
+        self.assertEqual((code, d["detail"]), (507, "This computer's disk is full. Free some space, then try again."))
 
     def test_online_conflict_answered_directly(self):
         self.login()
@@ -768,7 +839,7 @@ class TestLocalServer(Base):
         other = FakeServer().start()
         self.addCleanup(other.stop)
         other.state.latency = 0.5
-        code, _ = self.c.req("PUT", "/client/v1/config", {"server": other.url})
+        code, _ = self.c.req("PUT", "/client/v1/config", {"server": other.url, "confirm": True})
         self.assertEqual(code, 200)
         s = self.status()
         self.assertTrue(s["connecting"] or s["online"], s)
@@ -950,6 +1021,20 @@ class TestDeadWifi(Base):
 
 
 class TestServerAddresses(Base):
+    def test_another_server_needs_a_yes(self):
+        """A page or a link can't quietly point this computer at somebody else's server (SEC-1)."""
+        other = FakeServer().start()
+        self.addCleanup(other.stop)
+        for body in ({"server": other.url}, {"server": other.url, "confirm": "yes"}, {"server": None}):
+            code, d = self.c.req("PUT", "/client/v1/config", body)
+            self.assertEqual(code, 409, body)
+            self.assertIn("Nothing was changed", d["detail"])
+        self.assertEqual(self.app.config["server"], self.fs.url)
+        self.assertEqual(other.state.requests, [])
+        self.assertEqual(self.c.req("PUT", "/client/v1/config", {"server": self.fs.url})[0], 200)     # (the same one)
+        self.assertEqual(self.c.req("PUT", "/client/v1/config", {"server": other.url, "confirm": True})[0], 200)
+        self.assertEqual(self.app.config["server"], other.url)
+
     def test_learned_after_signing_in(self):
         lan = "http://192.168.1.20:7560"
         self.fs.state.addresses = [self.fs.url, lan, "https://scout.example.org"]
@@ -968,6 +1053,12 @@ class TestServerAddresses(Base):
         self.assertIsNone(mg(S, [], [T], [T]))                                    # the user removed it: it stays away
         self.assertEqual(mg(S, [L, T], [T], []), {"alt_servers": [L], "learned_servers": []})    # typed stays, stale goes
         self.assertIsNone(mg(S, [], [], ["not a url", 5, None]))
+        # from a Tailscale address (encrypted by itself) not to a plain one some other network may have too (SEC-4)
+        for ts in ("http://100.101.102.103:7560", "http://pit.tail1234.ts.net:7560"):
+            self.assertIsNone(mg(ts, [], [], [L]))
+            self.assertEqual(mg(ts, [L], [L], [L, S]), {"alt_servers": [S], "learned_servers": [S]})   # (learned before: goes)
+            self.assertEqual(mg(ts, [], [], ["http://100.64.0.9:7560"])["alt_servers"], ["http://100.64.0.9:7560"])
+        self.assertEqual(mg("http://100.128.0.1:7560", [], [], [L])["alt_servers"], [L])              # (not Tailscale's)
 
 
 class TestStoredSettings(unittest.TestCase):

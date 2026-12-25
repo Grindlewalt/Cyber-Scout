@@ -8,15 +8,17 @@ Both give {ready | ok, headline, next, checks, at}.  A check is {key, label, sta
     waiting  happens by itself; the detail says when.  Nobody has to do anything
     warn     works, but somebody should look
     bad      tracking doesn't work until somebody does something
-next {text, detail, href, action}: the first thing a person has to do (bad), else the first worth a look (warn with a
-page to open), else null.  Ready = nothing in the chain is bad or still waiting, i.e. a match played now is tracked.
+A check may carry `cmd` (a command to type on the server) and upload: "detector" (the page offers PUT /admin/detector).
+next {text, detail, href, action, cmd, upload}: the first thing a person has to do (bad), else the first worth a look (warn
+with a page to open or a command), else null.  Ready = nothing in the chain is bad or still waiting, i.e. a match played now
+is tracked.  The headline names what is bad before anything else: nobody reads "nothing to do" over a dead recorder.
 
 The rules aren't second versions: whether a stream can be tracked is live/liveingest.py trackable() (the worker asks the
 same function), which stream is today's is its live_sources() (the recorder's order), when recording starts is its
 record_window(), the automatic set-up's state is live/sources.py auto_state().  No numpy / cv2 here."""
-import datetime, json, os, re, shutil, sys, time
+import datetime, json, logging, os, re, shutil, sys, time
 
-from . import db as DB, workerstatus
+from . import db as DB, detector, mediadisk, workerstatus
 from .config import cfg
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -33,6 +35,7 @@ except Exception:                  # pragma: no cover - only when the image lack
 
 UNCHECKED = "Set up automatically, not checked by a person yet"
 SOON_DAYS = 14          # GET /admin/health looks at competitions on now or starting this soon
+BACKUP_DAYS = 7         # an older backup is worth a new one before a competition
 GB = 1e9
 DATA_LOW, DATA_FULL = 5 * GB, 1 * GB            # app data: accounts, results, the site
 MEDIA_LOW, MEDIA_FULL = 30 * GB, 5 * GB         # videos: under LIVE_MIN_FREE_GB (30) the recorder deletes old recordings
@@ -94,8 +97,9 @@ def site_summary(ev):
     if c and c[0] == mt:
         return c[1]
     d = _json(p)
-    out = {k: d.get(k) for k in ("name", "short_name", "start", "end", "city", "state_prov", "n_done", "n_total", "updated",
-                                 "calibrated")} if isinstance(d, dict) else {}
+    d = d if isinstance(d, dict) else {}
+    out = {k: d[k] for k, t in dict(name=str, short_name=str, start=str, end=str, city=str, state_prov=str, n_done=int, n_total=int,
+                                    updated=(int, float), calibrated=(bool, int)).items() if isinstance(d.get(k), t)}
     _SITE[p] = (mt, out)
     return out
 
@@ -120,7 +124,8 @@ LIVE_STALE_S = 60      # the recorder service rewrites the status every ~10 s
 LIVE_BUSY_MAX_S = 300  # ... or says it's busy (a stream-link check, expect_next_s) for up to this long
 LIVE_FIRST_S = 90      # no heartbeat this long after the api started (a fresh stack still starting) = not running
 API_STARTED = time.time()
-NOT_RUNNING = "The recorder isn't running. On the server, in a terminal, this starts it: cyber-scout restart recorder"
+HOW = " On the server, in a terminal, this starts it:"
+NOT_RUNNING = f"The recorder isn't running.{HOW} cyber-scout restart recorder"
 
 
 def _live_limit(st):
@@ -197,8 +202,7 @@ def recorder_status(ev):
         err = plain_error(hb.get("error")) if hb_ok else ""
         st["message"] = (f"The recorder is running but hasn't reported this stream for {_ago(age)}. {err + ' ' if err else ''}Its log says "
                          "more: cyber-scout logs recorder" if hb_ok else
-                         f"The recorder hasn't reported for {_ago(age)}. On the server, in a terminal, this starts it: cyber-scout "
-                         "restart recorder")
+                         f"The recorder hasn't reported for {_ago(age)}.{HOW} cyber-scout restart recorder")
     return st
 
 
@@ -207,19 +211,19 @@ class _Checks(list):
     """[check]; block: tracking a match needs it; todo: what to do, for the headline ("One thing left: <todo>."); wait:
     the headline while it is the thing we wait for."""
 
-    def add(self, key, label, state, detail, href=None, action=None, todo=None, wait=None, block=True, **extra):
-        self.append(dict(key=key, label=label, state=state, detail=detail, href=href, _action=action, _todo=todo, _wait=wait,
-                         _block=block, **extra))
+    def add(self, key, label, state, detail, href=None, action=None, todo=None, wait=None, block=True, cmd=None, upload=None):
+        self.append(dict(key=key, label=label, state=state, detail=detail, href=href, cmd=cmd, upload=upload, _action=action,
+                         _todo=todo, _wait=wait, _block=block))
 
     def by(self, *states, block=None):
         return [c for c in self if c["state"] in states and (block is None or c["_block"] == block)]
 
     def next(self):
         bad = self.by("bad")
-        c = next(iter(bad), None) or next((c for c in self.by("warn") if c["_action"]), None)
+        c = next(iter(bad), None) or next((c for c in self.by("warn") if c["_action"] or c["cmd"]), None)
         if c is None: return None
         t = c["_todo"] or c["label"]
-        return dict(text=t[:1].upper() + t[1:], detail=c["detail"], href=c["href"], action=c["_action"])
+        return dict(text=t[:1].upper() + t[1:], detail=c["detail"], href=c["href"], action=c["_action"], cmd=c["cmd"], upload=c["upload"])
 
     def headline(self, good):
         bad = self.by("bad")
@@ -248,16 +252,35 @@ def _sentence(t):
     return (t[:1].upper() + t[1:]).rstrip(".") + "." if t else ""
 
 
-def _worker_check(C, ws):
+def _worker_check(C, db, ws, uploads_only=False):
+    """The server's tracker, and whether anything that is on takes matches at all."""
     w = ws["worker"]
+    if w["state"] == "running" and not ws["reason"]:
+        from .routers import machines as M
+        if "trackers" not in ws: ws["trackers"] = M.trackers(db)
+        here, away, settling = ws["trackers"]
+        if not here and (uploads_only or not away):
+            page = dict(href="#/machines", action="Open Machines")
+            if settling:
+                C.add("worker", "Tracking on the server", "waiting", "A machine was just switched on or off: this server's tracker takes it up within "
+                      "two minutes.", wait="Nothing to do now: this server's tracker takes up the change on the Machines page within two minutes.")
+            elif "server" in M.paused_here() and not away:
+                C.add("worker", "Tracking on the server", "bad", "This server is paused on the Machines page and no other machine is on that can "
+                      "track, so no match is tracked.", todo="turn tracking on this server back on", **page)
+            else:
+                C.add("worker", "Tracking on the server", "bad", ("Only other computers are on, and they can't track uploaded match videos: only this "
+                      "server can." if away else "No machine is on that can track, so no match is tracked."), todo="turn on a machine that can track", **page)
+            return
     dk = ((ws.get("worker_down") or {}).get("docker") or {}).get("problem") or {}     # admins, updater installed
-    more = " ".join(_sentence(dk[k]) for k in ("why", "fix") if dk.get(k))
+    m = re.match(r"On the server, in a terminal: (cyber-scout \w+ worker)", dk.get("fix") or "")      # (routers/update.py explain())
+    more = " ".join(_sentence(dk[k]) for k in ("why", "fix") if dk.get(k) and not (m and k == "fix"))
     st = {"running": "ok", "starting": "waiting"}.get(w["state"], "bad")
     paused = w["state"] == "paused"
     C.add("worker", "Tracking on the server", st, f"{w['line']} {more}".strip(),
-          "#/admin/settings" if paused else "#/machines/log/worker" if st == "bad" else None,
-          "Resume tracking" if paused else "See why" if st == "bad" else None,
-          "turn tracking back on" if paused else "start the server's tracker", wait=w["line"])
+          "#/machines" if paused else "#/machines/log/worker" if st == "bad" else None,
+          "Resume processing" if paused else "See why" if st == "bad" else None,
+          "turn tracking back on" if paused else "start the server's tracker", wait=w["line"],
+          cmd=None if st != "bad" or paused else m[1] if m else None if dk.get("fix") else "cyber-scout restart worker")
 
 
 def _key_check(C, db, ws, n=None, need_list=False):
@@ -274,13 +297,14 @@ def _key_check(C, db, ws, n=None, need_list=False):
 
 
 def _detector_check(C):
-    from .routers.processing import _model_path
-    if os.path.isfile(_model_path()):
+    why = detector.problem()
+    if why is None:
         C.add("detector", "Robot detector", "ok", "The file is on the server.")
     else:
-        C.add("detector", "Robot detector", "bad", "The file that finds robots in the video (data/models/robot.onnx) isn't on the "
-              "server, so no robot is tracked. Copy it from another Cyber-Scout server, or run the installer again. No restart needed.",
-              todo="put the robot detector file on the server")
+        C.add("detector", "Robot detector", "bad", ("The file that finds the robots in the video (robot.onnx) isn't on the server" if why == "missing" else
+              "The file that finds the robots in the video (robot.onnx) is damaged or incomplete") + ", so no match can be tracked. Upload the one "
+              "from another Cyber-Scout server (there it is data/models/robot.onnx). No restart needed.",
+              todo="put the robot detector file on the server", upload="detector")
 
 
 def _helper_records(db, ev):
@@ -311,6 +335,13 @@ def uploads_camera(ev, doc=None):
     base = os.path.join(_evd(ev), "auto_setup")
     undone = [(_json(os.path.join(base, x, "state.json")) or {}).get("undone_at") or 0 for x in (os.listdir(base) if os.path.isdir(base) else [])]
     return not any(u > (s.get("updated") or 0) for u in undone)
+
+
+def setup_ready(ev, s):
+    """live/sources.py setup_ready(): is enough recorded for the automatic set-up? (Looks at the video disk.)"""
+    root = live_root()
+    return mediadisk.look(("setup", root, ev, s.get("id"), s.get("url")), lambda s=dict(s): SRC.setup_ready(ev, s, root),
+                          (None, "the video disk doesn't answer"))
 
 
 def _stream_camera(ev, s, on_now, rec, after, href):
@@ -358,7 +389,7 @@ def _stream_camera(ev, s, on_now, rec, after, href):
     if a.get("status") == "no_camera":
         return dict(state="waiting", detail="The first minutes didn't show the whole field. It tries again with the first match.",
                     wait="Nothing to do now: the camera sets itself up from the first match.")
-    kind, why = SRC.setup_ready(ev, s, live_root())
+    kind, why = setup_ready(ev, s)
     if kind:
         return dict(state="waiting", detail="Enough is recorded: the automatic set-up starts within a minute or two.",
                     wait="Nothing to do now: the camera sets itself up from the recording (a few minutes).")
@@ -436,17 +467,28 @@ def _recorder_error(m):
     return plain_error(m, "The recording stopped with an error.")
 
 
+RECORDER_FIX = dict(href="#/machines/log/recorder", action="See why", todo="start the recorder", cmd="cyber-scout restart recorder")
+
+
+def recorder_dead(now=None) -> bool:
+    now = now or time.time()
+    hb, ok = recorder_beat(now)
+    return not ok and not (hb is None and now - API_STARTED < LIVE_FIRST_S)
+
+
 def _recorder_check(C, db, ev, s, phase, first, needed):
     st = recorder_status(ev)
     state = st.get("state")
     label = "Recorder"
-    see = dict(href="#/machines/log/recorder", action="See why", todo="start the recorder")
+    see = RECORDER_FIX
+    if st.get("stale") and state not in ("recording", "waiting", "starting", "disabled") and recorder_dead():
+        state, st = "not_running", {}                  # its last word was "the stream has ended", "idle", ...
     helper = _helper_records(db, ev)
     if helper and state != "recording":
         C.add("recorder", label, "ok", f"{helper} records this stream.")
         return "recording"
     if state in ("not_running",) or (st.get("stale") and state in ("recording", "waiting", "starting")):
-        C.add("recorder", label, "bad" if needed else "warn", _sentence(st.get("message") or NOT_RUNNING), **see)
+        C.add("recorder", label, "bad" if needed else "warn", _sentence((st.get("message") or NOT_RUNNING).split(HOW)[0]) + " No livestream is recorded.", **see)
     elif state == "recording":
         b, dk = st.get("behind_live_s"), st.get("disk") or {}
         low = isinstance(dk.get("free_gb"), (int, float)) and dk["free_gb"] < (dk.get("min_free_gb") or 0)
@@ -478,7 +520,19 @@ def _recorder_check(C, db, ev, s, phase, first, needed):
 
 
 def readiness(db, ev, row=None, ws=None):
-    """One competition: can the tracker run on its matches, and if not, what is missing (see the module docstring)."""
+    """One competition: can the tracker run on its matches, and if not, what is missing (see the module docstring).  Its files
+    are read by many programs and may have been edited by hand: an odd one is this competition's problem, not every page's."""
+    try:
+        return _readiness(db, ev, row, ws)
+    except Exception:
+        logging.getLogger("cyberscout.api").exception("readiness of %s", ev)
+        c = dict(key="files", label="This competition's files", state="bad", detail="One of the files about this competition can't be read, "
+                 "so it can't be checked. The server's log says more.", href=None, cmd="cyber-scout logs api", upload=None)
+        return dict(event=ev, ready=False, headline="Couldn't check this competition.", checks=[c], phase="on", at=time.time(),
+                    next=dict(text="Couldn't check this competition", action=None, **{k: c[k] for k in ("detail", "href", "cmd", "upload")}))
+
+
+def _readiness(db, ev, row, ws):
     if SRC is None or LI is None:                      # pragma: no cover
         return dict(event=ev, ready=False, headline="Video set-up isn't installed in this server image.", next=None, checks=[], phase="on", at=time.time())
     row = db.execute("SELECT * FROM events WHERE key=?", (ev,)).fetchone() if row is None else row
@@ -493,13 +547,13 @@ def readiness(db, ev, row=None, ws=None):
     if row is None:
         C.add("followed", "Followed", "bad", "This competition isn't followed, so its matches aren't tracked.", "#/admin/events", "Follow it",
               "follow this competition")
-    _worker_check(C, ws)
-    _key_check(C, db, ws, n, need_list=True)
-    _detector_check(C)
-
     # ---- the stream of the day, its recorder and its camera
     ls = _today_streams(ev, doc, today, info)
     s = ls[0] if ls else None
+    _worker_check(C, db, ws, uploads_only=uploads and s is None)
+    _key_check(C, db, ws, n, need_list=True)
+    _detector_check(C)
+    if phase != "after": _video_disk(C)
     fams = [x for x in doc.get("sources", []) if x.get("kind") == "per_match" and x.get("enabled", True)]
     rec = c = None
     if s is None:
@@ -516,6 +570,8 @@ def readiness(db, ev, row=None, ws=None):
             C.add("source", "Livestream", "waiting", "The Blue Alliance lists no livestream yet. It is added by itself when it does. "
                   "If you have the link, you can add it now.", video, "Add the stream link",
                   wait="Nothing to do now: the livestream is added by itself once The Blue Alliance lists it.")
+        if phase != "after" and not uploads and not fams and recorder_dead():     # (before the stream is known: it won't be recorded)
+            C.add("recorder", "Recorder", "bad", "The recorder isn't running, so no livestream will be recorded.", **RECORDER_FIX)
     else:
         d = LI.webcast_day(s)
         other = phase == "on" and d and d not in _event_day(info, today)
@@ -590,9 +646,24 @@ def _disk(p):
         return None
 
 
+def _media_disk():
+    m = _disk(cfg.MEDIA)
+    inside = not m and os.path.realpath(cfg.MEDIA).startswith(os.path.realpath(cfg.DATA) + os.sep)        # made with the first video
+    return _disk(cfg.DATA) if inside else m
+
+
+def _video_disk(C):
+    """-> its (free, total, device), or None with a check that says so."""
+    m = None if mediadisk.hangs() else mediadisk.look(("disk",), _media_disk)
+    if not m:
+        C.add("disk_media", "Disk space for videos", "bad", "The server's video disk doesn't answer, so no video can be read or saved. "
+              "It is tried again by itself." if mediadisk.hangs() else "The server's video folder can't be read, so no video can be read or saved.",
+              todo="connect the server's video disk")
+    return m
+
+
 def _disk_checks(C):
-    d, m = _disk(cfg.DATA), _disk(cfg.MEDIA)
-    if not m and os.path.realpath(cfg.MEDIA).startswith(os.path.realpath(cfg.DATA) + os.sep): m = d      # made with the first video
+    d, m = _disk(cfg.DATA), _video_disk(C)
     size = lambda u: f"{u[0] / GB:.0f} GB free of {u[1] / GB:.0f} GB" if u[0] >= 10 * GB else f"{u[0] / GB:.1f} GB free of {u[1] / GB:.0f} GB"
     same = d and m and d[2] == m[2]
 
@@ -602,7 +673,21 @@ def _disk_checks(C):
     if d and not same: add("disk", "Disk space for the app's data", d, DATA_LOW, DATA_FULL, "When it is full, nothing can be saved.")
     if m: add("disk" if same else "disk_media", "Disk space" if same else "Disk space for videos", m, MEDIA_LOW, MEDIA_FULL,
               "Old recordings are deleted to make room, and recording stops when it is full.")
-    else: C.add("disk_media", "Disk space for videos", "warn", "The server's video folder can't be read.")
+
+
+def _backup_check(C, db, soon):
+    """When `cyber-scout backup` last ran (it writes DATA/config/last-backup.json {at}); it matters before a competition."""
+    try:
+        at = float(_json(os.path.join(cfg.DATA, "config", "last-backup.json"))["at"])
+    except (KeyError, TypeError, ValueError):
+        at = None
+    days = None if at is None else max(0, int((time.time() - at) // 86400))
+    old = days is None or days > BACKUP_DAYS
+    C.add("backup", "Backup", "warn" if old and soon else "ok", ("No backup was made yet." if days is None else
+          f"The last one was made {'today' if not days else 'yesterday' if days == 1 else f'{days} days ago'}.")
+          + (" A competition is on or starts soon: make one now." if old and soon else "") +
+          " A backup holds the accounts, notes, picklists, settings and results, not the videos.",
+          todo="make a backup", cmd="cyber-scout backup", block=False)
 
 
 def _machines_check(C, db):
@@ -616,7 +701,7 @@ def _machines_check(C, db):
     bad = next((m for m in ms if m["state"] == "attention"), None)
     C.add("machines", "Helping machines", "warn" if bad else "ok", f"{bad['name']}: {_sentence(bad.get('line'))}" if bad else
           (f"{len(help_)} machine{'s help' if len(help_) != 1 else ' helps'} this server: {', '.join(m['name'] for m in help_[:4])}." if help_ else
-           "No other machine helps right now: this server tracks on its own. You can add one on the Machines page."),
+           "No other machine helps right now. You can add one on the Machines page."),
           "#/machines", "Open Machines" if bad else None, f"look at {bad['name']}" if bad else None, block=False)
 
 
@@ -630,6 +715,7 @@ def _updater_check(C):
               "look at the last update")
     else:
         C.add("updater", "Updates", "ok", "The updater is running.", "#/admin/updates")
+    return u
 
 
 def health(db):
@@ -638,7 +724,7 @@ def health(db):
     now = time.time()
     ws = workerstatus.processing_state(now, admin=True)
     C = _Checks()
-    _worker_check(C, ws)
+    _worker_check(C, db, ws)
     _key_check(C, db, ws)
     _detector_check(C)
     _disk_checks(C)
@@ -646,39 +732,44 @@ def health(db):
     evs = []
     for r in rows:
         if LI is None: break
-        info = event_info(r["key"], r)
-        _, phase, first = _phase(info)
-        if phase == "on" or (phase == "before" and first and (first - datetime.date.today()).days <= SOON_DAYS): evs.append((r, phase))
+        try:
+            _, phase, first = _phase(event_info(r["key"], r))
+        except Exception:
+            phase = "on"                               # (readiness() says what is wrong)
+        if phase == "on" or (phase == "before" and first and (first - datetime.date.today()).days <= SOON_DAYS): evs.append(r)
+    _backup_check(C, db, bool(evs))
     hb, hb_ok = recorder_beat(now)
     if hb_ok:
         C.add("recorder", "Recorder", "warn" if hb.get("error") else "ok", " ".join(filter(None, ["Running, but something in it keeps failing.",
               plain_error(hb["error"]), "Its log says more."])) if hb.get("error") else
               "Running. It records the streams of followed competitions by itself.", *(("#/machines/log/recorder", "See why", "look at the recorder's error")
               if hb.get("error") else ()))
-    elif hb is None and now - API_STARTED < LIVE_FIRST_S:
+    elif not recorder_dead(now):
         C.add("recorder", "Recorder", "waiting", "Starting: it hasn't reported yet.", wait="The recorder is starting.")
     else:
-        C.add("recorder", "Recorder", "bad" if evs else "warn", NOT_RUNNING, "#/machines/log/recorder", "See why", "start the recorder")
+        C.add("recorder", "Recorder", "bad" if evs else "warn", "The recorder isn't running, so no livestream is recorded.", **RECORDER_FIX)
     _machines_check(C, db)
-    _updater_check(C)
+    typed = _updater_check(C).get("command") or "cyber-scout"           # (it may not be linked on this server)
     if not rows:
         C.add("events", "Competitions", "bad", "No competition is followed, so there is nothing to track.", "#/admin/events", "Follow one",
               "follow a competition")
     elif not evs:
         C.add("events", "Competitions", "ok", "No followed competition is on or starts soon.", "#/admin/events")
-    for r, phase in evs:
+    for r in evs:
         ev = r["key"]
         x = readiness(db, ev, r, ws)
         # what is this event's own (the server's own checks are above): the worst of its video checks
-        own = [c for c in x["checks"] if c["key"] in ("source", "camera") or (c["key"] == "recorder" and hb_ok)]
+        own = [c for c in x["checks"] if c["key"] in ("source", "camera", "files") or (c["key"] == "recorder" and hb_ok)]
         worst = next((c for st in ("bad", "waiting", "warn") for c in own if c["state"] == st), None)
         C.add(f"event:{ev}", r["name"] or ev, worst["state"] if worst else "ok",
-              f"{worst['label']} · {worst['detail']}" if worst else "The stream, the recorder and the camera are set.",
+              f"{worst['label']} · {worst['detail']}" if worst else "Its video and its camera are set up.",
               (worst or {}).get("href") or f"#/{ev}/sources", "Open video set-up" if worst and worst["state"] in ("bad", "warn") else None,
-              f"finish the video set-up of {r['name'] or ev}", block=False)
+              f"finish the video set-up of {r['name'] or ev}", block=False, cmd=(worst or {}).get("cmd"))
         for c in x["checks"]:
             if c["key"].startswith("day:"):
                 C.add(f"{ev}:{c['key']}", c["label"], c["state"], c["detail"], f"#/{ev}/sources", block=False)
+    for c in C:
+        if c["cmd"]: c["cmd"] = re.sub(r"^cyber-scout(?= )", lambda _: typed, c["cmd"])
     ok = not C.by("bad")
     good = "Everything is working."
     return dict(ok=ok, headline=C.headline(good) if not ok or C.by("waiting", block=True) else good, next=C.next(), checks=C.out(), at=now)

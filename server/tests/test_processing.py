@@ -8,6 +8,9 @@ import pytest
 
 from server import db as DB
 from server.config import cfg
+from server.routers import processing as PR
+
+from .conftest import FAKE_MODEL
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "live"))
 import claims as CL  # noqa: E402
@@ -323,9 +326,12 @@ def test_pipeline_code_and_model(admin, setup):
     assert admin.get(P + "/pipeline").json()["version"] == p["version"]          # stable
     assert admin.get(P + "/pipeline/model.onnx").status_code == 404
     (setup["data"] / "models").mkdir()
-    (setup["data"] / "models" / "robot.onnx").write_bytes(b"onnx" * 100)
+    mp = setup["data"] / "models" / "robot.onnx"
+    mp.write_bytes(FAKE_MODEL[:-9])                            # a half copy isn't handed on
+    assert admin.get(P + "/pipeline").json()["model"] is None and admin.get(P + "/pipeline/model.onnx").status_code == 404
+    mp.write_bytes(FAKE_MODEL)
     m = admin.get(P + "/pipeline").json()["model"]
-    assert m["size"] == 400 and admin.tc.get(m["url"]).content == b"onnx" * 100
+    assert m["size"] == len(FAKE_MODEL) and admin.tc.get(m["url"]).content == FAKE_MODEL
 
 
 def test_never_handed_a_match_it_already_holds(admin, setup):
@@ -335,11 +341,40 @@ def test_never_handed_a_match_it_already_holds(admin, setup):
     assert r["job"]["key"] == f"{EV}_qm2" and r["counts"]["yours"] == 1
     p = setup["evd"] / "claims" / f"{k1}.json"
     p.write_text(json.dumps({"by": "app-u1-lap1", "at": time.time() - CL.CLAIM_S - 5}))
-    r = claim(admin)                                          # not even its own stale claim
+    r = claim(admin)                                          # not even its own stale claim (a laptop that slept may go on)
     assert r["job"]["key"] == f"{EV}_qm3" and r["counts"]["yours"] == 2
     assert claim(admin, "lap2")["job"]["key"] == k1           # someone else takes the stale one over
     assert admin.post(f"{P}/{EV}/{k1}/release", {"processor": "lap2", "reason": "restarted"}).json()["released"]
     assert claim(admin, "lap2")["job"]["key"] == k1           # released, then a fresh claim: fine
+
+
+def test_a_match_its_machine_forgot_comes_back_to_it(admin, setup):
+    """The only laptop crashed or was reinstalled mid-match: its own old claim must not keep the match from it for good."""
+    k1 = f"{EV}_qm1"
+    assert claim(admin)["job"]["key"] == k1
+    p = setup["evd"] / "claims" / f"{k1}.json"
+    c = json.loads(p.read_text())
+    p.write_text(json.dumps(dict(c, at=time.time() - PR.OWN_GONE_S - 5)))
+    assert claim(admin)["job"]["key"] == k1
+
+
+def test_track_this_match_next_beats_the_other_competition(admin, setup):
+    """Two competitions followed: the asked-for match of the second one came after every ready match of the first."""
+    ev2, data = "2026zzqt", setup["data"]
+    c = DB.connect()
+    c.execute("INSERT INTO events(key,name,year,start_date,added_at) VALUES(?,?,?,?,?)", (ev2, "Other", 2026, "2026-10-10", time.time()))
+    import shutil
+    text = lambda p: p.write_text(p.read_text().replace(EV, ev2).replace("vid1", "vid2"))
+    shutil.copytree(setup["evd"], data / "events" / ev2)
+    shutil.copytree(setup["media"] / "live" / EV / "vid1", setup["media"] / "live" / ev2 / "vid2")
+    for p in (setup["media"] / "live" / ev2).rglob("*.json"): text(p)
+    for n in ("matches", "teams__simple"):
+        shutil.copy(data / "tba" / f"event__{EV}__{n}.json", data / "tba" / f"event__{ev2}__{n}.json"); text(data / "tba" / f"event__{ev2}__{n}.json")
+    w_ready(setup)
+    p = data / "site" / "api" / ev2 / "event.json"
+    p.parent.mkdir(parents=True); p.write_text((data / "site" / "api" / EV / "event.json").read_text().replace(EV, ev2))
+    assert admin.put("/machines/next", {"event": ev2, "match": f"{ev2}_qm3"}).status_code == 200
+    assert [claim(admin)["job"]["key"] for _ in range(3)] == [f"{ev2}_qm3", f"{EV}_qm1", f"{EV}_qm2"]
 
 
 def test_clip_outside_media_is_not_handed_out(admin, setup):
@@ -389,7 +424,6 @@ def _mp4(n, faststart=True):
 
 
 def test_benchmark_sample(admin, setup, monkeypatch):
-    from server.routers import processing as PR
     monkeypatch.setattr(PR, "SAMPLE_BYTES", 4096)
     assert admin.get(P + "/sample").json()["clip"] is None                 # the fixture's clips are tiny
     clips = setup["media"] / "live" / EV / "vid1" / "clips"
@@ -585,9 +619,22 @@ def test_clip_upload_validation(team, admin, streams, monkeypatch):
                 _record(4, auto_start_in_clip=99), _record(4, t_start_utc="yesterday"), _record(4, clip="/etc/passwd")):
         assert upload(admin, EV, aid, "tba-qm4", data, record=bad).status_code == 422, bad
     assert upload(admin, EV, aid, "tba-qm4", b"\0" * 5000).status_code == 422          # not an mp4
-    from server.routers import processing as PR
     import collections
     monkeypatch.setattr(PR.shutil, "disk_usage", lambda p: collections.namedtuple("u", "total used free")(1, 1, 1 << 20))
     r = admin.post(f"{base}/tba-qm5", dict(ok, size=len(data)))
     assert r.status_code == 507 and "nearly full" in r.json()["detail"]
     assert not (streams["media"] / "live" / EV / aid / "matches" / "tba-qm4.json").exists()
+
+
+def test_clip_uploads_cant_fill_the_disk(admin, streams, monkeypatch):
+    """The recorder writes to the same disk: the room is checked for every piece, and unfinished uploads don't pile up."""
+    import collections
+    aid = sclaim(admin)["assignment"]["aid"]
+    base, free = f"{P}/streams/{EV}/{aid}/clips", [100 << 30]
+    monkeypatch.setattr(PR.shutil, "disk_usage", lambda p: collections.namedtuple("u", "total used free")(200 << 30, 0, free[0]))
+    begin = lambda n: admin.post(f"{base}/tba-qm{n}", {"processor": "lap1", "size": 1 << 30, "sha256": "%064x" % n}).status_code
+    piece = lambda n: admin.tc.put(f"/app/v1{base}/tba-qm{n}/data?processor=lap1&offset=0", content=b"x" * 1000, headers=admin._h()).status_code
+    assert [begin(n) for n in range(1, 8)] == [200] * 7
+    assert piece(1) == 409 and piece(7) == 200                    # only the newest few are kept
+    free[0] = 0
+    assert piece(6) == 507 and begin(8) == 507

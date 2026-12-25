@@ -14,6 +14,8 @@ from server.security import login_limiter, write_limiter  # noqa: E402
 LAN = ("10.0.0.23", 50000)          # test clients connect like a phone on the shop Wi-Fi (direct, private address)
 
 GOOD_KEY = "k" * 60
+# as much of a robot detector as the server looks at: ONNX's outer shape (format version, producer, graph, opset) and a size
+FAKE_MODEL = b"\x08\x0a\x12\x04test" + b"\x3a\x80\x80\x60" + bytes(3 << 19) + b"\x42\x04\x0a\x00\x10\x13"
 FAKE_TBA = {
     "/status": {"current_season": 2026},
     "/team/frc4911/simple": {"key": "frc4911", "team_number": 4911, "nickname": "CyberKnights", "city": "Seattle"},

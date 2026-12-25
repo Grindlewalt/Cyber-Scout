@@ -131,7 +131,7 @@ def _env(v):
 SVC_STATES = ("created", "running", "restarting", "exited", "paused", "dead", "removing")
 SVC_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$")
 CDI_SPEC = "/etc/cdi/nvidia.yaml"
-IN_FOLDER = "On the server, in the Cyber-Scout folder (e.g. /opt/cyber-scout): "
+ON_SERVER = "On the server, in a terminal: "
 
 
 def explain(c):
@@ -140,7 +140,7 @@ def explain(c):
     if st == "running":
         return None
     t = " ".join(x for x in (c.get("error"), c.get("log")) if x)
-    start = f"docker compose up -d {svc}"
+    start, logs = f"cyber-scout restart {svc}", f"cyber-scout logs {svc}"
     if "failed to add device rules" in t or "device filter program" in t:
         return {"why": "Docker can't pass the GPU into it: the NVIDIA container hook can't add its device rules on "
                        "this kernel (this tends to start after a kernel, driver or NVIDIA Container Toolkit update, "
@@ -153,19 +153,18 @@ def explain(c):
         return {"why": "Docker can't pass the GPU into it: the CDI device list is out of date"
                        + (f" (it names {dev.group(1)}, which isn't there now)" if dev else "")
                        + ". A reboot can renumber the devices.",
-                "fix": f"On the server: sudo nvidia-ctk cdi generate --output={CDI_SPEC}, then {start} in the "
-                       "Cyber-Scout folder (re-running the installer offers the same refresh)."}
+                "fix": f"On the server: sudo nvidia-ctk cdi generate --output={CDI_SPEC}, then {start} "
+                       "(re-running the installer offers the same refresh)."}
     if any(k in t for k in ("unresolvable CDI devices", "unknown CDI device", "CDI device injection failed")):
         return {"why": "Docker can't pass the GPU into it: there's no CDI device list for that card.",
-                "fix": f"On the server: sudo nvidia-ctk cdi generate --output={CDI_SPEC}, then {start} in the "
-                       "Cyber-Scout folder."}
+                "fix": f"On the server: sudo nvidia-ctk cdi generate --output={CDI_SPEC}, then {start}."}
     if "could not select device driver" in t:
         return {"why": "Docker has no NVIDIA runtime, so it can't pass the GPU.",
                 "fix": "On the server: sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart "
-                       f"docker, then {start} in the Cyber-Scout folder (or use the CPU override)."}
+                       f"docker, then {start} (or use the CPU override)."}
     if "port is already allocated" in t or "address already in use" in t:
         return {"why": "Its port is taken by another program on the server.",
-                "fix": IN_FOLDER + "change the port in .env (or stop the other program), then " + start + "."}
+                "fix": "On the server: change the port in .env in the Cyber-Scout folder (or stop the other program), then " + start + "."}
     if "no space left on device" in t:
         return {"why": "The server's disk is full.",
                 "fix": "Free some space (docker image ls / docker image rm <unused>, old videos), then " + start + "."}
@@ -175,19 +174,19 @@ def explain(c):
                        "then " + start + "."}
     if st == "restarting" or ((c.get("restarts") or 0) >= 3 and st != "created"):
         return {"why": f"It keeps crashing and restarting ({c.get('restarts') or 0} restarts so far).",
-                "fix": IN_FOLDER + f"docker compose logs --tail 80 {svc} shows why."}
+                "fix": ON_SERVER + f"{logs} shows why."}
     if st == "created":
         return {"why": "It was created but never started" + (f": Docker said {c['error'][:300]}" if c.get("error")
                                                               else "."),
-                "fix": IN_FOLDER + start + " (Docker prints why if it still can't)."}
+                "fix": ON_SERVER + start + " (Docker prints why if it still can't)."}
     if st in ("exited", "dead"):
         code = c.get("exit_code")
         return {"why": "It was stopped." if code == 0 else f"It stopped with an error (exit code {code}).",
-                "fix": IN_FOLDER + (start if code == 0 else f"docker compose logs --tail 80 {svc} shows why; "
+                "fix": ON_SERVER + (start if code == 0 else f"{logs} shows why; "
                                     f"{start} starts it again") + "."}
     if st == "paused":
-        return {"why": "Docker has it paused.", "fix": IN_FOLDER + f"docker compose unpause {svc}."}
-    return {"why": f"It's {st or 'not running'}.", "fix": IN_FOLDER + start + "."}
+        return {"why": "Docker has it paused.", "fix": "On the server, in the Cyber-Scout folder: " + f"docker compose unpause {svc}."}
+    return {"why": f"It's {st or 'not running'}.", "fix": ON_SERVER + start + "."}
 
 
 def _services(v):
@@ -236,6 +235,7 @@ def parse_status(raw, t_now=None):
         "installed": hb is not None and t_now - hb < HEARTBEAT_STALE,
         "heartbeat": hb,
         "updater_version": _s(raw.get("updater_version"), 20),
+        "command": _s(raw.get("command"), 300),            # what to type for `cyber-scout` on this server (it may not be linked)
         "state": st,
         "action": raw.get("action") if raw.get("action") in ACTIONS else None,
         "branch": _s(raw.get("branch"), 100),

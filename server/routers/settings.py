@@ -57,7 +57,7 @@ class KeyIn(BaseModel):
 
 
 # settings an admin can revert from the audit log (settings.* entries); never the TBA key
-REVERTIBLE_KEYS = ("team_number", "team_name", "season_goal", "setup_complete", "options",
+REVERTIBLE_KEYS = ("team_number", "team_name", "season_goal", "setup_complete", "options", *workerconf.OWN_KEYS,
                    "lockdown", "passwordless_login", "scout_overrides", "addresses")
 
 
@@ -82,7 +82,7 @@ def settings_out(db, user: User) -> SettingsOut:
                        season_goal=DB.get_setting(db, "season_goal"), tba_key_set=bool(key),
                        tba_key_hint=("••••" + key[-4:]) if key and admin else None,
                        setup_complete=bool(DB.get_setting(db, "setup_complete", False)),
-                       options=Options(**(DB.get_setting(db, "options", {}) or {})) if admin else None)
+                       options=Options(**workerconf.options(db)) if admin else None)
 
 
 def tba_key_or_409(db) -> str:
@@ -122,6 +122,8 @@ def patch_settings(body: SettingsPatch, request: Request, user: User = Depends(r
             team_name = t.get("nickname")
     keys = [k for k in ("team_number", "team_name", "season_goal", "setup_complete", "options")
             if k in fs or (k == "team_name" and "team_number" in fs)]
+    opts = body.options.model_dump(exclude_unset=True) if body.options else {}
+    keys += [k for k in workerconf.OWN_KEYS if k in opts]
     with DB.tx(db):
         before = settings_snap(db, keys)
         if "team_number" in fs:
@@ -132,9 +134,7 @@ def patch_settings(body: SettingsPatch, request: Request, user: User = Depends(r
         if "setup_complete" in fs:
             DB.set_setting(db, "setup_complete", bool(body.setup_complete))
         if "options" in fs:
-            cur = DB.get_setting(db, "options", {}) or {}
-            cur.update(body.options.model_dump(exclude_unset=True) if body.options else {})
-            DB.set_setting(db, "options", cur)
+            workerconf.set_options(db, opts)
         workerconf.write(db)
         if keys:
             audit.record(db, request, user, "settings.update", ",".join(keys), None, before, settings_snap(db, keys))
@@ -208,10 +208,12 @@ def tba_events(year: int | None = Query(None, ge=1992, le=2100), user: User = De
 # ------------------------------------------------------------------ this server's addresses
 # What a link, a QR code or an install line should point at. The api sits behind nginx in a container and can't see the
 # machine's own addresses, so it learns them: the admin's list (setting "addresses") when there is one, else every address
-# a signed-in admin has opened the app on (setting "addresses_seen"). Only an admin's browser teaches it one: a teammate
-# must not be able to put a look-alike site into everybody's invite links.
+# a signed-in admin has used the app on (setting "addresses_seen"). Only an admin's browser teaches it one, and only a page
+# of this app in it: neither a teammate nor another program on the same machine (another port, same cookies) must be able to
+# put a look-alike site into everybody's invite links.
 MAX_ADDR = 8
 SEEN_DAYS = 60
+FRESH_DAYS = 7          # a learned https address nobody has used for this long while another one was: a tunnel that is gone
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _HOST_RE = re.compile(rf"^(?=.{{1,253}}$)(?:{_LABEL}\.)*(?!\d+$){_LABEL}$")
 _LAN_NAMES = (".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa", ".ts.net")
@@ -305,23 +307,39 @@ class AddressesOut(BaseModel):
 
 class AddressesIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    addresses: list[str] = Field(max_length=MAX_ADDR, description="[] = go back to the addresses admins open the app on")
+    addresses: list[str] = Field(max_length=MAX_ADDR, description="[] = go back to the addresses admins use the app on")
+
+
+def learn_address(db, request: Request):
+    """Every change an admin makes comes through here (deps.require_role), after its CSRF header was checked: a page on
+    another port can't send one, so the Referer is this app's own."""
+    here, now = _here(request), time.time()
+    if here and not _loopback(here):
+        seen = DB.get_setting(db, "addresses_seen", {}) or {}
+        if now - seen.get(here, 0) > 86400:                # once a day is enough to keep it
+            seen[here] = now
+            keep = sorted(seen, key=lambda u: -seen[u])[:MAX_ADDR]
+            DB.set_setting(db, "addresses_seen", {u: seen[u] for u in keep if now - seen[u] < SEEN_DAYS * 86400})
+
+
+def _seen(db) -> dict:
+    now = time.time()
+    return {u: at for u, at in (DB.get_setting(db, "addresses_seen", {}) or {}).items() if now - at < SEEN_DAYS * 86400}
 
 
 def known_addresses(db) -> list[str]:
-    """The admin's list, else what admins opened the app on, newest first (a Client's check-in answer carries them too)."""
-    urls, now = list(DB.get_setting(db, "addresses") or []), time.time()
-    if not urls:
-        seen = DB.get_setting(db, "addresses_seen", {}) or {}
-        urls = sorted((u for u, at in seen.items() if now - at < SEEN_DAYS * 86400), key=lambda u: -seen[u])
-    return urls
+    """The admin's list, else what admins used the app on, newest first (a Client's check-in answer carries them too)."""
+    seen = _seen(db)
+    return list(DB.get_setting(db, "addresses") or []) or sorted(seen, key=lambda u: -seen[u])
 
 
 def _addresses_out(db, here) -> AddressesOut:
-    urls = known_addresses(db)
+    urls, seen = known_addresses(db), {} if DB.get_setting(db, "addresses") else _seen(db)
     if here and here not in urls and not _loopback(here):
         urls.append(here)
-    urls.sort(key=lambda u: (not u.startswith("https:"), _kind(u) != "internet"))       # stable: the admin's order stays
+    old = max(seen.values(), default=0) - FRESH_DAYS * 86400
+    # https first, but not one that has gone quiet; stable: the admin's order, or the newest first, stays
+    urls.sort(key=lambda u: (True, True) if u != here and u in seen and seen[u] < old else (not u.startswith("https:"), _kind(u) != "internet"))
     share = urls[0] if urls else here
     return AddressesOut(addresses=[AddressOut(url=u, kind=_kind(u), secure=u.startswith("https:")) for u in urls],
                         share=share, downloads=_downloads(share))
@@ -329,14 +347,9 @@ def _addresses_out(db, here) -> AddressesOut:
 
 @router.get("/addresses", response_model=AddressesOut, summary="The server's addresses for links, and the Client's downloads (viewer+)")
 def get_addresses(request: Request, user: User = Depends(require_role("viewer")), db=Depends(DB.get_db)):
-    here, now = _here(request), time.time()
-    if here and user.can("admin") and not _loopback(here):
-        seen = DB.get_setting(db, "addresses_seen", {}) or {}
-        if now - seen.get(here, 0) > 86400:                # once a day is enough to keep it
-            seen[here] = now
-            keep = sorted(seen, key=lambda u: -seen[u])[:MAX_ADDR]
-            DB.set_setting(db, "addresses_seen", {u: seen[u] for u in keep if now - seen[u] < SEEN_DAYS * 86400})
-    return _addresses_out(db, here)
+    if user.can("admin") and request.headers.get("sec-fetch-site") == "same-origin":     # (browsers say so on https)
+        learn_address(db, request)
+    return _addresses_out(db, _here(request))
 
 
 @router.put("/addresses", response_model=AddressesOut, summary="Set the addresses links use (admin)")

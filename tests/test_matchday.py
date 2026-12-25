@@ -3,10 +3,12 @@ import math
 import os
 import sys
 
+import numpy as np
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from live.strategy import matchday as MD  # noqa: E402
-from live.strategy.data import LEN, WID  # noqa: E402
+from live.strategy import matchday as MD, rank as RANK  # noqa: E402
+from live.strategy.data import LEN, PERIODS, WID  # noqa: E402
 
 
 def test_their_view_zone_flips_sides_and_ends():
@@ -84,3 +86,81 @@ def test_preview_defense_factors_follow_the_library():
     lib = {"frc1": {"retention": loose}, "frc5": {"retention": sig}}
     assert kinds(PV.key_factors(M, S, robots, [], [], lib)) == {("frc5", "measured")}
     assert kinds(PV.key_factors(M, S, robots, [], [], None)) == {("frc1", "assumption"), ("frc4", "assumption")}
+
+
+def test_only_a_replay_loses_the_library_to_an_unposted_match():
+    """Live, a match tracked from the stream before TBA posts its breakdown must not take the defense numbers off the
+    next-match page; a replay never reads a library that knows later matches (dashboard and Selection)."""
+    lib = {"matches": ["2026x_qm1", "2026x_qm2"]}
+    V = {"tba": [{"key": "2026x_qm1", "played": True}, {"key": "2026x_qm2", "played": False}]}
+    assert MD.library_asof(lib, V, None) is lib and MD.library_asof(lib, V, 1000) is None
+    V["tba"][1]["played"] = True
+    assert MD.library_asof(lib, V, 1000) is lib and MD.library_asof(None, V, None) is None
+
+
+def test_pitch_says_how_often_a_defense_number_was_tested():
+    from live.strategy import selection as SEL
+    p = {"captain": "frc2"}
+    r = {"est": 3.01, "significant": False, "n_testable": 5}
+    SEL._attach_fit([p], [], "frc1", {}, {"teams": [{"team": "frc1", "retention": r, "as_defender": dict(r, est=0.68)}]})
+    assert p["fit"] == ["keeps 301% of its scoring when defended (could be chance, tested 5 times)",
+                        "robots it defends keep 68% of their scoring (could be chance, tested 5 times)"]
+
+
+# ------------------------------------------------------------------------------------------ bonus ranking points
+def _bonus_view(*quals, event_type=None):
+    """a view with one alliance pair per (fuel, energized) x 2; times 1, 2, ..."""
+    side = lambda fuel, hit: {"rp": 0, "fuel_count": fuel, "tower_total": 0, "score": fuel, "won_auto": False,
+                              "bonus": {"energized": hit, "supercharged": False, "traversal": False}}
+    return {"info": {"event_type": event_type},
+            "tba": [{"key": f"e_qm{i}", "comp_level": "qm", "played": True, "time": i, "red": side(*r), "blue": side(*b)}
+                    for i, (r, b) in enumerate(quals, 1)]}
+
+
+def test_what_a_bonus_rp_takes_comes_from_the_event():
+    need = lambda V: tuple(RANK.bonus_need(V)["energized"].values())
+    assert need(_bonus_view()) == (100, "assumed")                                   # nothing posted: the rules table
+    assert need(_bonus_view(event_type=2)) == (240, "assumed")
+    assert need(_bonus_view(event_type=3)) == (360, "assumed")
+    assert need(_bonus_view(((166, False), (90, False)))) == (240, "assumed")        # 100 is ruled out, 360 is not
+    assert need(_bonus_view(((166, False), (257, True)))) == (240, "results")
+    assert need(_bonus_view(((101, True), (99, False)), event_type=2)) == (100, "results")
+    odd = [((x, x >= 180), (x + 5, x + 5 >= 180)) for x in range(20, 400, 20)]        # an organiser's own number
+    assert need(_bonus_view(*odd)) == (180, "assumed")
+    V = _bonus_view(((166, False), (257, True)))                                     # one odd ruling doesn't move it
+    V["tba"] += _bonus_view(((150, False), (245, True)), ((130, True), (300, True)))["tba"]
+    assert need(V) == (240, "results")
+
+
+def test_the_rp_to_play_for_and_its_record():
+    odds = lambda e, s=0.0, t=0.0: {"energized": e, "supercharged": s, "traversal": t}
+    both = ["energized", "supercharged"]
+    assert MD.goal_bonus(odds(.5), .5, both) is None                                 # the win is open
+    assert MD.goal_bonus(odds(.99, .4), .95, both) == "supercharged"
+    assert MD.goal_bonus(odds(1.0), .95, both) == "energized"
+    assert MD.goal_bonus(odds(.01), .05, both) is None                               # out of reach: nothing to play for
+    rows = [{"rp_odds": [odds(.8), odds(.2)], "rp_got": [odds(e), odds(False)]} for e in [True] * 8 + [False] * 2]
+    r = MD.rp_record(rows + [{"rp_odds": [odds(.9)] * 2, "rp_got": [None, None]}, {"key": "a row of an old cache"}])
+    assert r["energized"] == {"n": 20, "said": 10.0, "got": 8, "off": False}
+    assert r["text"] == "Our RP odds against 10 quals: ENERGIZED about 10 times, it came 8."
+    assert MD.rp_record([{"rp_odds": [odds(.9)] * 2, "rp_got": [odds(False)] * 2}] * 20)["energized"]["off"]
+    assert MD.rp_record([]) is None
+
+
+def test_last_match_says_if_we_got_the_rp_we_went_for():
+    n = np.full(50, 260.0)
+    arr = lambda fuel: {"score": n, "fuel": np.linspace(fuel - 60, fuel + 60, 50), "ta": n * 0, "te": n * 0,
+                        "aw": n > 0, "fuel_by_p": {p: n / 7 for p in PERIODS}}
+    V = _bonus_view(((166, False), (257, True)), ((90, False), (300, True)))
+    m = V["tba"][1]
+    m["teams"] = {"red": ["frc1", "frc2", "frc3"], "blue": ["frc4", "frc5", "frc6"]}
+    for a in ("red", "blue"):
+        m[a].update(fuel={p: 20 for p in PERIODS}, fouls=0, auto_tower=[], end_tower=[])
+    V["video"] = {"robot": []}
+    S = {"p_red_win": 0.04, "raw": {"alliances": {"red": arr(230), "blue": arr(400)}}}
+    line = lambda: [x for x in MD.last_match(m, S, "frc1", V, "Q2")["lines"] if "RP" in x]
+    assert line() == ["We went for the ENERGIZED RP and missed it: 90 FUEL, it takes 240."]
+    m["red"]["bonus"]["energized"], m["red"]["rp"] = True, 1
+    assert line() == ["We went for the ENERGIZED RP and got it."]
+    m["comp_level"] = "sf"                                                           # no RP in playoffs
+    assert line() == []

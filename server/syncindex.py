@@ -15,6 +15,7 @@ oldest first while the cache is over SYNC_CACHE_MB.
 """
 import gzip, hashlib, io, json, os, re, secrets, tarfile, threading, time
 
+from . import mediadisk
 from .config import cfg
 from .deps import MATCH_RE
 
@@ -333,12 +334,15 @@ def _mp4s(d):
 
 
 def media(ev):
-    """[{path, size, sha256?, kind, match}] for MEDIA/<ev>/ (wide, insets/, proxy/) and MEDIA/live/<ev>/*/clips/."""
-    base = cfg.MEDIA
-    k = (base, ev)
-    c = _media_cache.get(k)
+    """[{path, size, sha256?, kind, match}] for MEDIA/<ev>/ (wide, insets/, proxy/) and MEDIA/live/<ev>/*/clips/.
+    None while the video disk doesn't answer and nothing is known yet."""
+    c = _media_cache.get((cfg.MEDIA, ev))
     if c and time.monotonic() - c[0] < MEDIA_TTL:
         return c[1]
+    return mediadisk.look(("list", ev), lambda: _scan_media(cfg.MEDIA, ev), wait=10)
+
+
+def _scan_media(base, ev):
     out = []
     d = os.path.join(base, ev)
     for name, st in _mp4s(d):
@@ -388,5 +392,5 @@ def media(ev):
         for name, st in _mp4s(os.path.join(live, vid, "clips")):
             out.append({"path": f"media/live/{ev}/{vid}/clips/{name}", "size": st.st_size, "kind": "clip",
                         "match": names.get(name)})
-    _media_cache[k] = (time.monotonic(), out)
+    _media_cache[(base, ev)] = (time.monotonic(), out)
     return out

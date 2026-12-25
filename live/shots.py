@@ -46,7 +46,7 @@ Method
      whose arc predicts it (join_continuations); a ball still seen falling INSIDE the clear funnel
      is anchored below the rim too (end_anchors).  Human-player lobs need an end inside the
      opening only when flying away from the camera (or into an inactive hub).
-     Missed vs pass (labelled by eye, .work/shots2/labels_*.json): a flight near a hub is a
+     Missed vs pass (checked against flights labelled by eye): a flight near a hub is a
      missed shot only if launched by a robot from that hub's alliance zone (+0.5 m) -- lobs from
      the neutral zone over / into the hub towards the alliance zone and human-player throws are
      passes; a pass ending at / landing within 1 m of a teammate is a feed (pass_kind "feed",

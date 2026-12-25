@@ -7,13 +7,13 @@ playoffs -> district points -> DCMP.  "Outcome" = (alliance seed, role) of a tea
 Honesty notes carried into the JSON:
   * the draft model is "best available by rating": real captains decline, scout differently and pick for fit;
   * P(DCMP | outcome) is conditional (not causal) and comes from >= MIN_N sims, else it is omitted;
-  * the manual scenario on the page re-runs only the draft (sampled ranks + rating draws), then maps outcomes to the
-    base-run P(DCMP | outcome) table -- it does not re-simulate playoffs.
 """
 import math
 from collections import Counter, defaultdict
 
 import numpy as np
+
+from .data import COV
 
 ROLES = {1: "captain", 2: "first pick", 3: "second pick"}
 RESULTS = [("win", 30), ("finalist", 20), ("top 4 (13)", 13), ("top 6 (7)", 7), ("out early", 0)]
@@ -23,10 +23,6 @@ DRAFT_SAMPLE = 300
 
 def _r(x, nd=3):
     return None if x is None or (isinstance(x, float) and math.isnan(x)) else round(float(x), nd)
-
-
-def _num(t):
-    return int(t[3:]) if str(t)[3:].isdigit() else t
 
 
 def roles(R):
@@ -82,7 +78,7 @@ def selection_block(S, ev, team, goal=None, asof=None, nick=None, comps=None, sc
     rows = []
     for j, t in enumerate(teams):
         rl = role[:, j]
-        row = {"team": t, "number": _num(t), "nickname": nick.get(t),
+        row = {"team": t, "number": COV.team_number(t), "nickname": nick.get(t),
                "rank_mean": _r(R["rank"][:, j].mean(), 1),
                "rank_p10": int(np.percentile(R["rank"][:, j], 10)), "rank_p90": int(np.percentile(R["rank"][:, j], 90)),
                "p_captain": _r((rl == 1).mean()), "p_r1": _r((rl == 2).mean()), "p_r2": _r((rl == 3).mean()),
@@ -258,9 +254,9 @@ def _pitches(team, picks_us, comps, scout, teams, nick):
         bring = f"{COMP_TXT[weak]} {ours.get(weak) or 0:.0f} (#{rank_of[weak]} of {len(allc)})"
         if rank_of[weak] > len(allc) / 2 and best != weak:
             bring = f"{COMP_TXT[best]} {ours.get(best) or 0:.0f} (#{rank_of[best]} of {len(allc)}) rather than {COMP_TXT[weak]}"
-        pitch = (f"{_num(cap)} is light on {COMP_TXT[weak]}; {_num(team)} adds {ours.get(weak) or 0:.0f} {COMP_TXT[weak]} points a match"
+        pitch = (f"{COV.team_number(cap)} is light on {COMP_TXT[weak]}; {COV.team_number(team)} adds {ours.get(weak) or 0:.0f} {COMP_TXT[weak]} points a match"
                  if rank_of[weak] <= len(allc) / 2 else
-                 f"{_num(team)} adds {ours.get(best) or 0:.0f} {COMP_TXT[best]} points a match (#{rank_of[best]} here)")
+                 f"{COV.team_number(team)} adds {ours.get(best) or 0:.0f} {COMP_TXT[best]} points a match (#{rank_of[best]} here)")
         cards.append({"captain": cap, "nickname": nick.get(cap), "seed": p["seed"], "role": p["role"], "p": p["p"],
                       "captain_rating": {k: _r(cc.get(k), 1) for k in ("total", "auto", "teleop", "endgame", "sd")},
                       "lacks": lack, "we_bring": bring, "pitch": pitch, "evidence": facts})
@@ -328,6 +324,10 @@ def _attach_fit(pitches, captains, team, scout, defense):
 
     def pc(x):
         return "–" if x is None else f"{round(x * 100)}%"
+
+    def basis(r):
+        n = r.get("n_testable")
+        return ("measured" if r["significant"] else "could be chance") + (f", tested {n} times" if n else "")
     us = vid(team)
     for p in pitches:
         C = p["captain"]
@@ -348,9 +348,9 @@ def _attach_fit(pitches, captains, team, scout, defense):
             fit.append(f"{pc(us.get('on_move'))} of its shots are on the move")
         r = (dt.get(team) or {}).get("retention")
         if r:
-            fit.append(f"keeps {pc(r['est'])} of its scoring when defended ({'measured' if r['significant'] else 'could be chance'})"
+            fit.append(f"keeps {pc(r['est'])} of its scoring when defended ({basis(r)})"
                        + (f"; all robots here {pc(ev_def['est'])}" if ev_def else ""))
         d = (dt.get(team) or {}).get("as_defender")
         if d:
-            fit.append(f"robots it defends keep {pc(d['est'])} of their scoring ({'measured' if d['significant'] else 'could be chance'})")
+            fit.append(f"robots it defends keep {pc(d['est'])} of their scoring ({basis(d)})")
         p["fit"] = fit

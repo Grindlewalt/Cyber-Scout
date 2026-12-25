@@ -1,7 +1,8 @@
 """SQLite storage (DATA/app.db). Stdlib sqlite3, one short-lived connection per request, WAL mode.
 
-Other routers (e.g. agent B's server/routers/sources.py) add their own tables with
-`add_schema("CREATE TABLE IF NOT EXISTS ...")` at import time; it runs on startup, after the core schema.
+Other routers add their own tables with `add_schema("CREATE TABLE IF NOT EXISTS ...")` at import time; it runs on startup,
+after the core schema. An older version of the app must still be able to work on this file (an update can be rolled back):
+add columns and settings, never a new key inside a JSON value the older code reads.
 """
 import json, os, sqlite3, time
 
@@ -63,7 +64,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS picklists (
   event TEXT NOT NULL,
   name TEXT NOT NULL,
-  data TEXT NOT NULL,                    -- JSON object (client-defined; event.js uses {stars,dnp,weights})
+  data TEXT NOT NULL,                    -- JSON {stars, dnp, order, weights}; taken / tiers are in `marks` (below)
   version INTEGER NOT NULL,
   updated_at REAL NOT NULL,
   updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -158,6 +159,15 @@ MIGRATIONS = [
     ("events", "state_prov", "ALTER TABLE events ADD COLUMN state_prov TEXT"),
     ("events", "country", "ALTER TABLE events ADD COLUMN country TEXT"),
     ("connect_keys", "by_session", "ALTER TABLE connect_keys ADD COLUMN by_session TEXT"),
+    # a picklist's {taken, tiers}, beside its data: older versions of the app refuse a list with keys they don't know.
+    # NULL = saved by such a version, which didn't touch the marks
+    ("picklists", "marks", "ALTER TABLE picklists ADD COLUMN marks TEXT"),
+    ("picklist_versions", "marks", "ALTER TABLE picklist_versions ADD COLUMN marks TEXT"),
+    # 0 = an admin set this password and its owner never typed or chose one: they came by link (so nobody asks them for it)
+    ("users", "pw_known", """BEGIN; ALTER TABLE users ADD COLUMN pw_known INTEGER NOT NULL DEFAULT 1;
+      UPDATE users SET pw_known=0 WHERE id IN (SELECT user_id FROM audit_log WHERE action='auth.key_login')
+        AND id NOT IN (SELECT user_id FROM audit_log WHERE user_id IS NOT NULL AND action IN ('auth.login','auth.password','auth.setup'));
+      COMMIT"""),
 ]
 
 _extra = []
@@ -203,12 +213,12 @@ def init():
         c.executescript(CORE_SCHEMA)
         for table, col, ddl in MIGRATIONS:
             if col not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
-                c.execute(ddl)
+                c.executescript(ddl)
         _many_keys(c)
         c.execute("CREATE INDEX IF NOT EXISTS connect_keys_user ON connect_keys(user_id)")
         # picklists saved before version history existed: keep their current version as history
-        c.execute("INSERT OR IGNORE INTO picklist_versions(event,name,version,data,updated_at,updated_by) "
-                  "SELECT event,name,version,data,updated_at,updated_by FROM picklists")
+        c.execute("INSERT OR IGNORE INTO picklist_versions(event,name,version,data,marks,updated_at,updated_by) "
+                  "SELECT event,name,version,data,marks,updated_at,updated_by FROM picklists")
         for sql in _extra:
             c.executescript(sql)
     finally:
@@ -250,6 +260,13 @@ def set_setting(db, key, value):
         db.execute("INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) "
                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
                    (key, json.dumps(value), time.time()))
+
+
+def new_user_id(db) -> int:
+    """An id no account ever had: SQLite gives a deleted account's number to the next one, and with it that person's
+    history, their machines and the devices that still wait to be told that their account is gone."""
+    return 1 + max(db.execute("SELECT COALESCE(MAX(id),0) FROM users").fetchone()[0], db.execute(
+        "SELECT COALESCE(MAX(CAST(substr(target,6) AS INTEGER)),0) FROM audit_log WHERE action IN ('users.create','users.delete')").fetchone()[0])
 
 
 def user_count(db):

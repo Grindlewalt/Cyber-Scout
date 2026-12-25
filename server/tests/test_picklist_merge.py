@@ -1,5 +1,8 @@
 """Picklist marks (taken, first / second pick tiers) from two devices merge team by team; the list itself (stars, do-not-pick,
 order, weights) still asks a strategist when both sides changed it."""
+import json
+
+from server import db as DB
 from server.routers.scouting import merge_marks, merge_picklist
 
 from .conftest import LAN, C  # noqa: F401
@@ -92,3 +95,22 @@ def test_merge_rules():
     # no list when this device started: its marks go in, but its stars don't silently replace the team's
     assert merge_picklist(None, {"taken": [A]}, {"stars": [X]}) == {"stars": [X], "taken": [A]}
     assert merge_picklist(None, {"stars": [A]}, {"stars": [X]}) is None
+
+
+def test_marks_are_kept_beside_the_data_an_older_version_reads(team):
+    """After a rollback the older code refuses a list with keys it doesn't know (every save answered 422)."""
+    s = team["strategist"]
+    v = s.put(P, {"data": {"stars": [X], "taken": [A], "tiers": {B: 1}}}).json()["version"]
+    db = DB.connect()
+    for t in ("picklists", "picklist_versions"):
+        r = db.execute(f"SELECT data, marks FROM {t} ORDER BY version DESC").fetchone()
+        assert json.loads(r["data"]) == {"stars": [X]} and json.loads(r["marks"]) == {"taken": [A], "tiers": {B: 1}}, t
+    # that version saves the list (it writes the columns it knows), then this one runs again: the marks are still there
+    data = json.dumps({"stars": [X, B]})
+    with DB.tx(db):
+        db.execute("UPDATE picklists SET data=?, version=? WHERE event='2026wasam' AND name='main'", (data, v + 1))
+        db.execute("INSERT INTO picklist_versions(event,name,version,data,updated_at) VALUES('2026wasam','main',?,?,1)", (v + 1, data))
+    assert _get(s) == {"stars": [X, B], "taken": [A], "tiers": {B: 1}}
+    r = s.put(P, {"data": {"stars": [X, B], "taken": [A, Y], "tiers": {B: 1}}, "base_version": v + 1})
+    assert r.status_code == 200 and r.json()["data"]["taken"] == [A, Y]
+    assert s.post(f"{P}/versions/{v + 1}/restore").json()["data"]["taken"] == [A]

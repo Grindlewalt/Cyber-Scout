@@ -35,7 +35,7 @@ import urllib.request
 
 import numpy as np
 
-from .data import COMPONENTS, SHIFTS, TOWER_AUTO_PTS, TOWER_TELEOP_PTS
+from .data import COMPONENTS, COV, SHIFTS, TOWER_AUTO_PTS, TOWER_TELEOP_PTS
 
 SB_BASE = "https://api.statbotics.io/v3"
 TBA_BASE = "https://www.thebluealliance.com/api/v3"
@@ -240,7 +240,7 @@ def _event_struct(ek, raw):
     finally:
         os.unlink(p)
     tba = [m for m in tba if m["played"]]
-    teams = sorted({t for m in tba for a in ("red", "blue") for t in m["teams"][a]}, key=lambda s: int(s[3:]))
+    teams = sorted({t for m in tba for a in ("red", "blue") for t in m["teams"][a]}, key=COV.team_order)
     return {"event": ek, "tba": tba, "by_key": {m["key"]: m for m in tba}, "video": {"alliance": [], "robot": []},
             "teams": teams, "routines": {}}
 

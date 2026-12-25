@@ -120,13 +120,18 @@ class App:
         if alt_servers is not None:
             self.config.update(alt_servers=[normalize_server(s) for s in alt_servers if s])
         self.session = SessionStore(self.data_dir)
-        if self.session.server != self.config["server"]:
+        server_changed = self.session.server != self.config["server"]
+        if server_changed:
             self.session.set_server(self.config["server"])
         self.db = LocalDB(self.data_dir)
+        if server_changed or not self.session.who:      # nobody's copy: as after a sign-out
+            self.db.cache_clear()
         self.session.on_closed = self.db.cache_clear
         self.db.prune_sent()
         self.machine = Machine(self.data_dir)       # this computer's own token (--join), for processing only
         self.server = Server(self.config, self.session)
+        if self.session.who:
+            self.db.adopt(self.server.addresses(), self.session.who)
         self.mirror = WebMirror(os.path.join(self.data_dir, "web"), bundled_web or bundled_web_dir())
         self.engine = SyncEngine(self)
         self.processor = Processor(self)
@@ -171,7 +176,7 @@ class App:
         self.httpd.server_close()
         self.processor.join()                     # (gives the match in progress back)
         if self.engine.thread:
-            self.engine.thread.join(timeout=10)
+            self.engine.thread.join(timeout=3)    # (a request to a server that doesn't answer ends with the program)
         self.lock.release()
 
     def request_quit(self, then=None, delay=0.3):
@@ -191,6 +196,8 @@ class App:
 
     def _signed_in(self, sess, how):
         self.db.cache_clear()
+        if self.session.who:
+            self.db.adopt(self.server.addresses(), self.session.who)
         log.info("signed in to %s as %s%s", self.server.base, (sess.get("user") or {}).get("username"), how)
         self.engine.clear_errors("auth")
         self.engine.addresses_at = 0               # ask for the server's other addresses in the next sync
@@ -239,6 +246,10 @@ class App:
             self.server.configure(self.config["server"])   # the alternate in use was removed
         self.engine.kick()
 
+    def my_changes(self):
+        """The changes made here that the server hasn't accepted: those of whoever's copy this is."""
+        return self.db.items(self.server.addresses(), (self.session.who or {}).get("id"))
+
     def storage(self):
         def du(p):
             n = 0
@@ -259,6 +270,8 @@ class App:
         u = self.session.user if self.config["server"] else None
         lu = self.session.local_user if self.config["server"] else None
         info = e.server_info or {}
+        addrs, uid = self.server.addresses(), (self.session.who or {}).get("id")
+        held, others = self.db.waiting(addrs, uid)
         return {
             "client": True, "version": VERSION, "build": BUILD or None, "server": self.config["server"],
             "active_server": self.server.base, "alt_servers": self.config["alt_servers"] or [],
@@ -267,9 +280,10 @@ class App:
             # the server ended the sign-in (it ran out): whose copy this is. It stays readable, changes stay queued
             "local_user": {"display_name": lu.get("display_name"), "role": lu.get("role")} if lu else None,
             "last_sync": e.last_sync, "syncing": bool(e.syncing), "progress": dict(e.progress) if e.progress else None,
-            "outbox": self.db.pending(self.server.addresses()),
+            "outbox": self.db.pending(addrs, uid),          # this person's
             # changes written for another server (the client was pointed elsewhere since): kept, never sent here
-            "outbox_held": [{"server": k, "n": n} for k, n in self.db.held(self.server.addresses()).items()],
+            "outbox_held": [{"server": k, "n": n} for k, n in held.items()],
+            "outbox_others": others,                    # [{name, n}]: changes of people not signed in now, sent when they are
             "connecting": bool(e.connecting),
             "events": e.status_events(),
             "errors": e.status_errors(),
@@ -354,15 +368,15 @@ def main(argv=None):
         # a computer that only helps (its own token, nobody signed in) opens on what it does, not on a sign-in form
         helper = app.processor.joined and not app.session.user and not app.session.local_user
         threading.Timer(0.6, lambda: webbrowser.open(app.url + ("client/processing" if helper else ""))).start()
-    def on_term(*_):                            # `kill` / a service manager: shut down like Ctrl+C (stops the
-        raise KeyboardInterrupt()               # processing children, gives claims back)
-    _on_signal(on_term)
+    # `kill` / a service manager: stops the processing children and gives claims back.  Often sent twice (launchd or systemd,
+    # then the installer): the second one must not cut that short.
+    _on_signal(lambda *_: app.quit_ev.set())
     print(f"\n  Cyber-Scout Client is running: {app.url}\n  Data: {data}\n"
           f"  Help with this computer: {app.url}client/processing\n  Press Ctrl+C to stop.\n", flush=True)
     try:
         while not app.quit_ev.is_set():          # (a short sleep: Ctrl+C interrupts it on Windows too)
             time.sleep(0.5)
-        log.info("stopping (Stop in the app)")
+        log.info("stopping")
     except KeyboardInterrupt:
         log.info("stopping")
     finally:
@@ -399,6 +413,10 @@ def join_main(data, a):
         except JoinError as e:
             log.warning("join: %s", e)
             return say(str(e)[:1].upper() + str(e)[1:], e.code)
+        if d.get("again"):
+            log.info("joined before as machine %s", d.get("machine_id"))
+            return say(f"This computer joined before as \"{d.get('name')}\"" + (
+                ", so it goes on helping." if cfg["process"] else ". Helping is switched off here: start it on This device."))
         log.info("joined %s as machine %s (%s)%s", cfg["server"], d.get("machine_id"), a.join_process,
                  f", moved here from {was}" if was and was != cfg["server"] else "")
         what = {"auto": "It sets itself up and starts helping", "track": "It sets itself up and starts tracking matches",

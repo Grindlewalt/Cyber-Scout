@@ -79,6 +79,15 @@ def resolve(data_dir, event=None):
     return {"event": event, "root": d, "tba": tba, "site": site if os.path.isdir(site) else None}
 
 
+def our_team(data_dir):
+    """the team these numbers are for: the one set in the app (worker.json), else DASH_TEAM, else frc4911"""
+    try:
+        with open(os.path.join(data_dir, "config", "worker.json")) as f:
+            return f"frc{int(json.load(f)['team_number'])}"
+    except (OSError, ValueError, KeyError, TypeError):
+        return os.environ.get("DASH_TEAM") or "frc4911"
+
+
 # ------------------------------------------------------------------------------------------------- TBA
 def load_tba(path):
     """All matches (any comp level), sorted by time. Unplayed matches have played=False (teams still known)."""
@@ -401,7 +410,7 @@ def load_event(data_dir, event=None):
     tba = load_tba(p["tba"])
     by_key = {m["key"]: m for m in tba}
     vid = load_video(p["site"], by_key)
-    teams = sorted({t for m in tba for a in ("red", "blue") for t in m["teams"][a]}, key=lambda s: int(s[3:]))
+    teams = sorted({t for m in tba for a in ("red", "blue") for t in m["teams"][a]}, key=COV.team_order)
     info = {}
     ip = os.path.join(p["root"], "tba", f"event__{p['event']}.json")
     if os.path.exists(ip):

@@ -1,12 +1,12 @@
-"""Run live/analytics.py over .work/samples; write .work/robot-analytics/report.json + summary."""
+"""Run live/analytics.py over a folder of samples (matches/, api/, tba/) and write report.json + summary.txt:
+    python live/analytics_demo.py SAMPLES OUT"""
 import json, os, sys, glob, time
 import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "live"))
 import analytics as A
 
-S = os.path.join(ROOT, ".work", "samples")
-OUT = os.path.join(ROOT, ".work", "robot-analytics")
+S, OUT = sys.argv[1:3]
 os.makedirs(OUT, exist_ok=True)
 rules_p = os.path.join(ROOT, "live", "field", "rebuilt_rules.json")
 rules = json.load(open(rules_p)) if os.path.exists(rules_p) else None

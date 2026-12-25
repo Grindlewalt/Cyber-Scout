@@ -252,7 +252,8 @@ class Server:
             self.conn = Conn(base, ca_file=self.config.get("ca_file")) if base else None
 
     def call(self, method, path, body=None, headers=None, timeout=30.0, stream=False, auth=True,
-             ctype=None, max_body=256 * 1024 * 1024, gen=None) -> Response:
+             ctype=None, max_body=256 * 1024 * 1024, gen=None, cred=None) -> Response:
+        """auth: with our session. cred: with these session.credentials() instead (the caller takes the answer's cookies)."""
         conn = self.conn
         if conn is None:
             raise NetError("no server configured")
@@ -264,13 +265,13 @@ class Server:
         if ctype:
             h["Content-Type"] = ctype
         if auth:
-            ck = self.session.cookie_header()
-            if ck:
-                h["Cookie"] = ck
+            c = cred or self.session.credentials()
+            if c["cookie"]:
+                h["Cookie"] = c["cookie"]
             if method in MUTATING:
-                h["X-CSRF-Token"] = self.session.csrf
+                h["X-CSRF-Token"] = c["csrf"]
         r = conn.request(method, path, body=body, headers=h, timeout=timeout, stream=stream, max_body=max_body)
-        if auth:
+        if auth and cred is None:
             self.session.absorb_set_cookies(r.headers.get_all("Set-Cookie") or [], gen=gen)
         return r
 
@@ -325,15 +326,15 @@ class Server:
         if not self.session.csrf:
             self.refresh_session()
         self.session.bump()
-        r = self.call("POST", path, body)
+        r = self.call("POST", path, body, cred=self.session.credentials())
         if r.status == 403 and "csrf" in detail_text(r.body).lower():
             self.refresh_session()
             self.session.bump()
-            r = self.call("POST", path, body)
+            r = self.call("POST", path, body, cred=self.session.credentials())
         d = r.json()
         if r.status != 200 or not isinstance(d, dict):
             raise HTTPError(r.status, d)
-        self.session.absorb_session_json(d)
+        self.session.signed_in(r.headers.get_all("Set-Cookie") or [], d)
         return d
 
     def logout(self):

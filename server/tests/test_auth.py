@@ -141,6 +141,34 @@ def test_only_a_closed_account_ends_a_session_for_good(team, data):
     assert ended(scout) == (None, None)
 
 
+def test_an_account_number_is_never_given_out_again(team, app):
+    """SQLite hands a deleted account's id to the next one: the removed person's phone then no longer heard that it is out."""
+    admin, out = team["admin"], new_client(app)
+    new = lambda n: admin.post("/users", {"username": n, "display_name": n.title(), "role": "scout", "password": "a good password"}).json()["id"]
+    uid = new("gone")
+    assert out.login("gone", "a good password").status_code == 200
+    assert admin.delete(f"/users/{uid}").status_code == 204
+    assert new("next") > uid
+    assert out.get("/session").json()["ended"] == "disabled"
+    top = new("last"); admin.delete(f"/users/{top}"); assert new("later") > top
+
+
+def test_from_the_servers_terminal(team, app, capsys):
+    """`cyber-scout password` and python -m server.manage: works without any sign-in, and it is written down."""
+    from server import manage
+    admin, scout = team["admin"], team["scout"]
+    assert manage.main(["users"]) == 0 and "scout1" in capsys.readouterr().out
+    assert manage.main(["reset-password", "scout1"]) == 0
+    pw = capsys.readouterr().out.split(": ")[1].split()[0]
+    assert scout.get("/users").status_code == 401 and scout.login("scout1", pw).status_code == 200
+    assert manage.main(["make-admin", "scout1"]) == 0 and scout.get("/users").status_code == 200
+    e = admin.get("/audit?limit=5&action=users").json()["entries"]
+    assert [x["after"] for x in e[:2]] == [{"role": "admin", "disabled": False}, {"password_reset": True}]
+    assert admin.post("/users", {"username": "short", "display_name": "Short", "role": "scout", "password": "abcd"}).status_code == 201
+    assert manage.main(["make-admin", "short"]) == 1                    # an admin's password has to be a real one
+    assert manage.main(["reset-password", "nobody"]) == 1
+
+
 def test_last_admin_protected(admin):
     me = admin.get("/session").json()["user"]["id"]
     assert admin.patch(f"/users/{me}", {"role": "viewer"}).status_code == 409

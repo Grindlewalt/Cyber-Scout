@@ -460,3 +460,62 @@ def test_a_site_cannot_plant_anything(tmp_path, site):
     assert "Couldn't get VERSION" in u.state["result"]["message"]
     assert not (tmp_path / "escaped").exists() and not (tmp_path / "stack" / "escaped").exists()
     assert not os.path.isdir(os.path.join(u.app, ".git"))                          # and app/ is as it was
+
+
+@pytest.mark.skipif(not shutil.which("git") or not shutil.which("bash"), reason="needs git and bash")
+def test_a_server_only_updated_from_the_web_app_gets_what_the_installer_makes(tmp_path, site, monkeypatch):
+    """install.sh writes install.conf and fills data/downloads. A server from before both was updated by its own updater and had
+    neither: `cyber-scout clients` and `cyber-scout update`, which the web app tells people to use, had nothing to go on."""
+    monkeypatch.setenv("CS_BIN_DIR", str(tmp_path / "bin"))
+    code = dict(V1)
+    for n in ("deploy/client-downloads.sh", "deploy/cyber-scout", "site/tools/get-client.sh.in", "site/tools/get-client.ps1.in"):
+        with open(os.path.join(ROOT, n), encoding="utf-8") as f:
+            code[n] = f.read()
+    site.publish("aaaaaaa", V1)
+    u = stack_from(tmp_path, V1, site.url)
+    st = tmp_path / "stack"
+    (st / ".env").write_text("CS_PREFIX=cyber-scout\nMEDIA_DIR=./data/media   # the big disk\n")
+    u.services = lambda: []
+    u.ensure_repo()
+    u.checkout(u.fetch())
+    assert u.tick() == 0 and not (st / "install.conf").exists()            # that version doesn't know the file
+    assert u.status_doc()["command"] is None
+
+    site.publish("bbbbbbb", code)
+    build = b"a program"
+    (site.dir / "cyberscout-client-linux-x64").write_bytes(build)
+    with open(site.dir / "SHA256SUMS", "a") as f:
+        f.write(hashlib.sha256(build).hexdigest() + "  cyberscout-client-linux-x64\n")
+    u.checkout(u.fetch())
+    assert u.tick() == 0
+    conf = (st / "install.conf").read_text()
+    assert f"SOURCE=site\nSITE={site.url}\nREPO=\n" in conf and "\nVERSION=bbbbbbb\n" in conf and "\nMEDIA_MOUNT=/" in conf
+    assert (st / "data/downloads/cyberscout-client-linux-x64").read_bytes() == build
+    assert (st / "data/downloads/VERSION").read_text().startswith("bbbbbbb ")
+    # the command: by its path until somebody links it (that needs root)
+    here = str((st / "app/deploy/cyber-scout").resolve())
+    (st / "app/deploy/cyber-scout").chmod(0o755)
+    assert u.status_doc()["command"] == f"bash {here}"
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/cyber-scout").symlink_to(here)
+    assert u.status_doc()["command"] == "cyber-scout"
+
+    # later updates only change the version in it
+    (st / "install.conf").write_text(conf.replace(f"SITE={site.url}", "SITE=http://mine.example.org"))
+    site.publish("ccccccc", {**code, "web/a.js": "3\n"})
+    u.checkout(u.fetch())
+    u.records()
+    assert "SITE=http://mine.example.org" in (st / "install.conf").read_text() and "\nVERSION=ccccccc\n" in (st / "install.conf").read_text()
+
+
+def test_install_conf_never_holds_a_login(tmp_path):
+    u = stack_from(tmp_path, {**V1, "deploy/client-downloads.sh": "exit 0\n"}, "")
+    u.conf["REMOTE"] = "https://pat:secret-token@git.example.org/team/scout.git"
+    u.version_label = lambda: "abc1234"
+    u.records()
+    assert "secret-token" not in (tmp_path / "stack/install.conf").read_text()
+
+
+def test_updater_reads_env_values_like_compose():
+    v = UPD.env_values("A=1   # shop\nB=\"x y\"  # c\nC='#1'\nD=a#b\nexport E=2\nF=\n")
+    assert v == {"A": "1", "B": "x y", "C": "#1", "D": "a#b", "E": "2", "F": ""}

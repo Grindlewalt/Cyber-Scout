@@ -15,7 +15,8 @@
 #   $env:CS_CLIENT_PROCESS = 'auto'               help with matches: auto (what this computer is good at; also '1'),
 #                                                 track (follow the robots, needs a graphics card) or clip (record
 #                                                 livestreams only). A machine key means auto by itself
-#   $env:CS_SERVER = 'http://<your server>:7560'   your server, set on the first install (default: @SERVER_SHOWN@)
+#   $env:CS_SERVER = 'http://<your server>:7560'  your server (default for a first install: @SERVER_SHOWN@). On a computer
+#                                                 that is set up for another server it moves the Client there
 #   $env:CS_CLIENT_AUTOSTART = '0'                don't start it at sign-in (it still starts now)
 #   $env:CS_CLIENT_UNINSTALL = '1'                stop it, remove the program and its icons (the data folder stays)
 #   $env:CS_SITE = '<address>'                    you reached these files at another address
@@ -97,35 +98,30 @@
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     throw "SHA-256 $h isn't the published $want`: not installing it"
   }
-  $update = Test-Path -LiteralPath $exe
   Stop-Client
   Move-Item -LiteralPath $tmp -Destination $exe -Force
   Unblock-File -LiteralPath $exe
   Write-Host "  installed $exe"
 
-  $cfg = Join-Path $data 'config.json'
+  $cfg = Join-Path $data 'config.json'; $move = $false
   if ($server) {
     if (-not (Test-Path -LiteralPath $cfg)) {
       New-Item -ItemType Directory -Force -Path $data | Out-Null
       [IO.File]::WriteAllText($cfg, (@{ server = $server } | ConvertTo-Json -Compress))   # UTF-8, no BOM
-      Write-Host "  server: $server (change it later in the Client: Settings, Connection)"
-    } elseif ($env:CS_SERVER -and -not $keyServer) {
-      Write-Host "  kept the server already set in the Client: change it there (Settings, Connection) to use $server"
-    }
+      Write-Host "  server: $server (change it later in the Client: This device, Connection)"
+    } else { $move = [bool]$env:CS_SERVER -and -not $join }     # (set up before: once it runs)
   }
 
   # a machine key: trade it for this computer's own token now, before the Client starts (it holds the data folder then)
   if ($join) {
-    $for = if ($keyServer) { $keyServer } else { $server }
+    $say = @('--join', "`"cyberscout:$server#$code`"", '--join-process', $(if ($proc) { $proc } else { 'auto' }))
+    if ($env:CS_SERVER) { $say += @('--server', $server) }
     $out = Join-Path $dir 'join.txt'; $err = Join-Path $dir 'join-err.txt'
-    $p = Start-Process -FilePath $exe -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err `
-      -ArgumentList '--join', "`"cyberscout:$for#$code`"", '--join-process', $(if ($proc) { $proc } else { 'auto' })
+    $p = Start-Process -FilePath $exe -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err -ArgumentList $say
     $said = @(Get-Content -LiteralPath $out, $err -ErrorAction SilentlyContinue | Where-Object { $_ })
     Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
     if ($p.ExitCode -eq 0) { Write-Host "  $($said | Select-Object -Last 1)" }
-    elseif ($update -and (Test-Path -LiteralPath (Join-Path $data 'machine.json'))) {
-      Write-Host '  updated; this computer joined before, so it goes on helping'       # (the same line again: its key is used up)
-    } else { $joinErr = "$($said | Select-Object -Last 1)"; if (-not $joinErr) { $joinErr = "the Client ended with code $($p.ExitCode)" } }
+    else { $joinErr = "$($said | Select-Object -Last 1)"; if (-not $joinErr) { $joinErr = "the Client ended with code $($p.ExitCode)" } }
     $key = ''                                                 # nobody has to sign in here
   }
 
@@ -153,16 +149,23 @@
   foreach ($i in 1..40) {
     try { Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 2 | Out-Null; $up = $true; break } catch { Start-Sleep -Milliseconds 500 }
   }
+  # change a setting in the Client that runs now, as its own page does
+  function Tell-Client($what, $value) {
+    Invoke-WebRequest -UseBasicParsing -Uri $url -SessionVariable web -TimeoutSec 10 | Out-Null
+    Invoke-WebRequest -UseBasicParsing -Uri ($url + 'client/v1/' + $what) -WebSession $web -Method Put -ContentType 'application/json' `
+      -Body ($value | ConvertTo-Json -Compress) -TimeoutSec 20 | Out-Null
+  }
+  if ($move -and $up) {
+    try { Tell-Client 'config' @{ server = $server; confirm = $true } }
+    catch { Write-Host "  couldn't set the server: do it on This device, Connection" }
+  }
   # with a key: the Connect page connects + signs in, then drops k from the address
   $connect = if ($key) { $url + '#/connect?k=' + [Uri]::EscapeDataString($key) } else { '' }
   if ($key -and $up) { Start-Process $connect }
   # CS_CLIENT_PROCESS without a machine key: switch "Help with matches" on in the Client that runs now
   if ($proc -and -not $join -and $up) {
-    try {
-      Invoke-WebRequest -UseBasicParsing -Uri $url -SessionVariable web -TimeoutSec 10 | Out-Null
-      Invoke-WebRequest -UseBasicParsing -Uri ($url + 'client/v1/processing') -WebSession $web -Method Put -ContentType 'application/json' `
-        -Body (@{ enabled = $true; mode = $proc } | ConvertTo-Json -Compress) -TimeoutSec 20 | Out-Null
-    } catch { Write-Host "  couldn't switch helping on: do it at ${url}client/processing" }
+    try { Tell-Client 'processing' @{ enabled = $true; mode = $proc } }
+    catch { Write-Host "  couldn't switch helping on: do it at ${url}client/processing" }
   }
   Remove-Item Env:CS_KEY, Env:CS_CLIENT_PROCESS -ErrorAction SilentlyContinue      # the key works once: a later run in this window goes without
   Write-Host ''
@@ -177,8 +180,8 @@
     Write-Host "    $connect"
   }
   elseif ($server) { Write-Host '  sign in with your Cyber-Scout account and it syncs with the server' }
-  else { Write-Host "  first: Settings, Connection: type your server's address (the server installer printed it)" }
+  else { Write-Host "  first: This device, Connection: type your server's address (the server installer printed it)" }
   Write-Host "  data: $data"
   Write-Host "  update: run the same command again   remove: `$env:CS_CLIENT_UNINSTALL='1'; irm $site/downloads/get-client.ps1 | iex"
-  if ($joinErr) { throw "not helping yet: $joinErr" }        # last, so it isn't missed: installed, but it can't help
+  if ($joinErr) { throw "the machine key didn't work: $joinErr" }        # last, so it isn't missed: installed, but its key did nothing
 }

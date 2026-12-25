@@ -4,7 +4,7 @@ import os, secrets, time
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import audit, db as DB, textrules, workerconf, workerstatus
+from .. import audit, db as DB, textrules, workerstatus
 from ..config import cfg, CSRF_COOKIE, SESSION_COOKIE
 from ..deps import (User, client_ip, csrf_anonymous, ended_why, load_session, lockdown_state, passwordless_policy, rate_limit,
                     require_role, set_csrf_cookie, set_session_cookies, via_public, USERNAME_RE)
@@ -54,7 +54,7 @@ class KeyLoginIn(BaseModel):
 
 class PasswordIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    current_password: str = Field(max_length=256)
+    current_password: str | None = Field(None, max_length=256, description="not needed while session.user.password_set is false")
     new_password: str = Field(max_length=256)
 
 
@@ -252,6 +252,9 @@ def login(body: LoginIn, request: Request, response: Response, db=Depends(DB.get
     with DB.tx(db):
         if rehash:
             db.execute("UPDATE users SET pw_hash=? WHERE id=?", (rehash, r["id"]))
+        u.password_set = bool(body.password)
+        if body.password:
+            db.execute("UPDATE users SET pw_known=1 WHERE id=? AND pw_known=0", (r["id"],))
         # no password -> this session only works where passwordless sign-in is allowed (re-checked every request)
         u.csrf = start_session(db, request, response, r["id"], net_locked=not body.password)
         audit.record(db, request, u, "auth.login", f"user:{r['id']}", after={"password": bool(body.password)})
@@ -315,6 +318,7 @@ def key_login(body: KeyLoginIn, request: Request, response: Response, db=Depends
     with DB.tx(db):          # BEGIN IMMEDIATE: of two parallel sign-ins with one key, the second sees used_at set
         # a device key ends with the session that made it: password change, "sign everyone out" and signing out cover it
         r = db.execute("SELECT k.user_id, k.expires_at, k.used_at, u.username, u.display_name, u.role, u.disabled, "
+                       "u.pw_known AND u.pw_strength>0 AS password_set, "
                        "k.by_session IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.token_hash=k.by_session "
                        "AND s.net_locked=0) AS orphan "
                        "FROM connect_keys k JOIN users u ON u.id = k.user_id WHERE k.key_hash=?",
@@ -326,7 +330,7 @@ def key_login(body: KeyLoginIn, request: Request, response: Response, db=Depends
                                   (now, kh)).rowcount != 1:
             why = "used"
         if not why:
-            u = User(r["user_id"], r["username"], r["display_name"], r["role"], "")
+            u = User(r["user_id"], r["username"], r["display_name"], r["role"], "", password_set=bool(r["password_set"]))
             u.csrf = start_session(db, request, response, u.id)     # a full session: the key was the credential
             audit.record(db, request, u, "auth.key_login", f"user:{u.id}")
         db.execute("DELETE FROM connect_keys WHERE expires_at < ?", (now,))
@@ -356,19 +360,20 @@ def logout(request: Request, response: Response, db=Depends(DB.get_db), _csrf=De
 @router.post("/auth/password", status_code=204, summary="Change your own password (signs out your other sessions)")
 def change_password(body: PasswordIn, request: Request, response: Response,
                     user: User = Depends(require_role("viewer")), db=Depends(DB.get_db)):
+    # who came by link never saw the password an admin gave the account: this device's sign-in is all they have
     r = db.execute("SELECT pw_hash FROM users WHERE id=?", (user.id,)).fetchone()
-    ok, _ = verify_password(r["pw_hash"], body.current_password)
-    if not ok:
+    if user.password_set and not verify_password(r["pw_hash"], body.current_password or "")[0]:
         login_limiter.fail(client_ip(request), user.username)
         raise HTTPException(403, "current password is wrong")
     strength = check_password_policy(body.new_password, user.username, user.role)
     keep = token_hash(request.cookies.get(SESSION_COOKIE, ""))
     with DB.tx(db):
-        db.execute("UPDATE users SET pw_hash=?, pw_strength=?, updated_at=? WHERE id=?",
+        db.execute("UPDATE users SET pw_hash=?, pw_strength=?, pw_known=1, updated_at=? WHERE id=?",
                    (hash_password(body.new_password), strength, time.time(), user.id))
         db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", (user.id, keep))
         db.execute("UPDATE sessions SET net_locked=? WHERE token_hash=?", (int(not body.new_password), keep))
-        audit.record(db, request, user, "auth.password", f"user:{user.id}", after={"has_password": bool(body.new_password)})
+        audit.record(db, request, user, "auth.password", f"user:{user.id}", after={"has_password": bool(body.new_password)} | (
+            {} if user.password_set else {"first": True}))
     return None
 
 

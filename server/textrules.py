@@ -2,7 +2,7 @@
 
 Everything a user types is stored as plain text and must never carry markup: the web client escapes on render,
 and the server refuses markup too, so one missed esc() in a page can't turn a note into stored XSS
-(security audit finding 1, same pattern as the picklist schema)."""
+(the same pattern as the picklist schema)."""
 import re
 import unicodedata
 

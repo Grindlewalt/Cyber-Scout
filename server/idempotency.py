@@ -44,9 +44,9 @@ WAIT_S = 10.0
 MAX_STORED_BODY = 1 << 20
 KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 SAFE = {"GET", "HEAD", "OPTIONS"}
-# sign-in / out / password / setup set cookies (not replayed); the bundle is a download
+# sign-in / out / password / setup set cookies (not replayed); the bundle is a download; the detector is far too big to hold
 EXCLUDE = {PREFIX + p for p in ("/sync/bundle", "/setup", "/auth/login", "/auth/key-login", "/auth/logout",
-                                "/auth/password")}
+                                "/auth/password", "/admin/detector")}
 # answers that hold a key or token (shown once) must not sit in the idempotency table for 48 h: a new route that hands one
 # out belongs here (test_connect_keys.py checks every such route of the app)
 EXCLUDE_RE = re.compile(re.escape(PREFIX) + r"/(?:users/[^/]+/connect-key|auth/device-key|machines(?:/[^/]+/key|/join)?)")

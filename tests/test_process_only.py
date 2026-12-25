@@ -6,6 +6,7 @@ import os
 import signal
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -185,6 +186,87 @@ def test_main_worker_paused_on_the_machines_page_leaves_tracking_alone(env, monk
     W.sync(EV, t)
     assert calls and json.loads((env["data"] / "worker-status.json").read_text())["tracks_here"] is True
     conf.write_text("{broken"); assert not W.machine_paused()
+
+
+class Stop(Exception): pass
+
+
+def run_main(env, monkeypatch, act, n=4, fail=()):
+    """W.main() with n clips waiting; act() is what somebody does while the first one is tracked -> the matches it took"""
+    vd, calls = env["media"] / "live" / EV / "vidA", []
+    for i in range(1, n + 1):
+        (vd / "matches" / f"qm{i}.json").write_text(json.dumps(rec(i))); (vd / "clips" / f"qm{i}.mp4").write_bytes(b"x")
+    (env["data"] / "config" / "worker.json").write_text(json.dumps({"events": [EV], "tba_key": "k"}))
+    model = env["data"] / "robot.onnx"; model.write_bytes(b"m")
+    track = fake_track(env, calls, by="main")
+
+    def pm(ev, m, cfg, status, mc, live=None):
+        if not calls: act()
+        if m["key"][-3:] in fail: calls.append(("main", m["key"], True)); return False
+        return track(ev, m, cfg, status, mc, live=live)
+
+    def idle(*a, **k): raise Stop
+    for k, v in (("MODEL", str(model)), ("process_match", pm), ("build_site", lambda ev, t: None), ("WORKER_ID", "main"),
+                 ("TBA", lambda key, d: SimpleNamespace(key=key, **{x: getattr(FakeTBA([tba(i) for i in range(1, n + 1)]), x)
+                                                                    for x in ("matches", "event")})),
+                 ("_sleep", idle), ("status_beat", lambda r: None), ("PAUSED", [False, "env"]), ("_SYNCED", {})):
+        monkeypatch.setattr(W, k, v)
+    monkeypatch.setattr(W.runlog, "start", lambda *a: None); monkeypatch.setattr(SRC, "job_loop", lambda *a, **k: None)
+    monkeypatch.setattr(sys, "argv", ["worker.py"])
+    with pytest.raises(Stop): W.main()
+    return [c[1][-3:] for c in calls]
+
+
+@pytest.mark.parametrize("what", ["nothing", "this server", "everything", "track next", "processor"])
+def test_what_an_admin_does_during_a_match_counts_from_the_next_one(env, monkeypatch, what):
+    """The main worker with a backlog: it used to work its whole list down before it looked at a pause or the order again."""
+    conf = env["data"] / "config"
+
+    def act():
+        if what == "this server": (conf / "machines.json").write_text(json.dumps({"paused": ["server"]}))
+        if what == "everything":
+            (conf / "worker.json").write_text(json.dumps({"events": [EV], "tba_key": "k", "options": {"paused": True}}))
+        if what == "track next": W.CL.put_first(str(env["data"]), EV, f"{EV}_qm4")
+        if what == "processor": W.jsave(W._proc_file("gpu1-a"), dict(id="gpu1-a", at=time.time(), state="idle"))
+    assert run_main(env, monkeypatch, act) == {"nothing": ["qm1", "qm2", "qm3", "qm4"],
+                                               "track next": ["qm1", "qm4", "qm2", "qm3"]}.get(what, ["qm1"])
+
+
+def test_a_pause_counts_after_a_failed_match_too(env, monkeypatch):
+    pause = lambda: (env["data"] / "config" / "machines.json").write_text(json.dumps({"paused": ["server"]}))
+    assert run_main(env, monkeypatch, pause, fail=("qm1",)) == ["qm1"]
+
+
+def test_a_match_put_first_goes_before_the_other_competitions(env, monkeypatch):
+    """"Track this match next" at the second of two followed competitions (worker + processors: claims.asked_first)."""
+    d, ev2 = str(env["data"]), "2026other"
+    row = lambda n, w: dict(key=f"{ev2}_qm{n}", wait=w)
+    page = lambda *rows: W.jsave(os.path.join(d, "site", "api", ev2, "event.json"), dict(matches=list(rows)))
+    first = lambda: W.CL.asked_first(d, [EV, ev2])
+    page(row(1, "queued"), row(3, "not_played"))
+    assert first() == [EV, ev2]                                              # nobody asked
+    W.CL.put_first(d, ev2, f"{ev2}_qm3")
+    assert first() == [EV, ev2]                                              # it can't start yet: nothing changes
+    page(row(1, "queued"), row(3, "queued"))
+    assert first() == [ev2, EV]
+    assert W.CL.claim(d, ev2, f"{ev2}_qm3", "app-1-x") and first() == [EV, ev2]      # somebody has it now
+    W.CL.release(d, ev2, f"{ev2}_qm3", "app-1-x")
+    W.jsave(os.path.join(d, "events", ev2, "matches", f"{ev2}_qm3.json"), {})
+    assert first() == [EV, ev2]                                              # tracked, the page isn't rebuilt yet
+
+
+def test_a_clock_set_back_frees_what_was_dated_ahead(env, monkeypatch):
+    k, d = f"{EV}_qm1", str(env["data"])
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 3600)
+    as_processor(monkeypatch, "gpu1-a"); W.proc_beat(state="tracking")
+    assert W.CL.claim(d, EV, k, "app-1-x") and W.processors_alive() == ["gpu1-a"]
+    monkeypatch.setattr(time, "time", real)
+    assert W.processors_alive() == [] and W.dead_processor("gpu1-a")         # gone for all we know, not "alive for an hour"
+    assert W.CL.heartbeat(d, EV, k, "app-1-x") and W.CL.holds(d, EV, k, "app-1-x")   # the laptop is there: it keeps its match
+    c = W.CL.read(d, EV, k)
+    W.jsave(W.CL.claim_path(d, EV, k), dict(c, at=real() + 3600))
+    assert W.CL.claim(d, EV, k, "app-2-y")                                   # it isn't: the next one takes it
 
 
 def test_a_paused_processor_waits_and_the_main_worker_takes_over(env, monkeypatch):

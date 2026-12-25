@@ -1,4 +1,6 @@
 """GET / PUT /addresses: what links, QR codes and install lines point at (contract S8)."""
+import time
+
 from server import db as DB
 from server.config import cfg
 
@@ -7,10 +9,12 @@ from .test_hardening import audit
 
 
 def visit(c, host, https=False, referer=None, **kw):
-    """GET /addresses the way nginx passes it on: Host without the port, the page's own Referer with it."""
+    """Use the app on this address, the way nginx passes it on: Host without the port, the page's own Referer with it. Any
+    change tells the server where an admin is; on https a browser also says that a plain GET comes from the app itself."""
     h = {"Host": host}
-    if https: h["X-Forwarded-Proto"] = "https"
+    if https: h |= {"X-Forwarded-Proto": "https", "Sec-Fetch-Site": "same-origin"}
     if referer: h["Referer"] = referer
+    if not https: c.tc.patch("/app/v1/settings", headers=h | c._h(), json={})
     r = c.tc.get("/app/v1/addresses", headers=h, **kw)
     assert r.status_code == 200, r.text
     return r.json()
@@ -40,6 +44,31 @@ def test_a_teammate_cant_plant_an_address(team):
     assert DB.get_setting(DB.connect(), "addresses_seen") is None
     assert scout.put("/addresses", {"addresses": ["https://scout.evil.example"]}).status_code == 403
     assert team["strategist"].put("/addresses", {"addresses": ["https://scout.evil.example"]}).status_code == 403
+
+
+def test_another_page_in_an_admins_browser_cant_plant_one(team):
+    """Another program's page on the same machine (another port): the cookies go along, the CSRF header can't."""
+    admin = team["admin"]
+    for h in ({"Host": "192.168.1.20", "Referer": "http://192.168.1.20:9999/x"},
+              {"Host": "scout.example.org", "X-Forwarded-Proto": "https", "Referer": "https://scout.example.org:9999/x", "Sec-Fetch-Site": "same-site"}):
+        admin.tc.get("/app/v1/addresses", headers=h)
+        assert admin.tc.patch("/app/v1/settings", headers=h, json={}).status_code == 403
+    assert DB.get_setting(DB.connect(), "addresses_seen") is None
+    assert visit(team["scout"], "testserver")["share"] is None
+
+
+def test_an_https_address_that_has_gone_quiet_doesnt_lead(team):
+    """A tunnel an admin used once: everybody's links must not point at it for weeks."""
+    admin, scout, day = team["admin"], team["scout"], 86400
+    def share(**seen):
+        DB.set_setting(DB.connect(), "addresses_seen", {{"tunnel": "https://old.example.net", "lan": "http://192.168.1.20:7560"}[k]:
+                                                        time.time() - d * day for k, d in seen.items()})
+        return visit(scout, "testserver")["share"]
+    assert share(tunnel=30, lan=0) == "http://192.168.1.20:7560"
+    assert share(tunnel=3, lan=0) == "https://old.example.net"
+    assert share(tunnel=30, lan=29) == "https://old.example.net"            # nobody was here for a month: nothing says it's gone
+    assert visit(admin, "old.example.net", https=True)["share"] == "https://old.example.net"     # opened on it right now
+    assert admin.put("/addresses", {"addresses": ["http://192.168.1.20:7560", "https://old.example.net"]}).json()["share"] == "https://old.example.net"
 
 
 def test_only_certain_addresses_are_learned(team):

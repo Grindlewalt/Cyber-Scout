@@ -108,9 +108,9 @@ def create_user(body: UserCreate, request: Request, user: User = Depends(require
     with DB.tx(db):
         if db.execute("SELECT 1 FROM users WHERE username=?", (body.username,)).fetchone():
             raise HTTPException(409, "username already taken")
-        uid = db.execute("INSERT INTO users(username,display_name,pw_hash,role,created_at,updated_at,pw_strength) "
-                         "VALUES(?,?,?,?,?,?,?)",
-                         (body.username, name, hash_password(body.password), body.role, now, now,
+        uid = db.execute("INSERT INTO users(id,username,display_name,pw_hash,role,created_at,updated_at,pw_strength,pw_known) "
+                         "VALUES(?,?,?,?,?,?,?,?,0)",
+                         (DB.new_user_id(db), body.username, name, hash_password(body.password), body.role, now, now,
                           strength)).lastrowid
         audit.record(db, request, user, "users.create", f"user:{uid}", after=_snap(
             db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()))
@@ -139,6 +139,7 @@ def patch_user(uid: int, body: UserPatch, request: Request, user: User = Depends
         if body.password is not None:
             sets.append("pw_strength=?"); args.append(check_password_policy(body.password, r["username"], role))
             sets.append("pw_hash=?"); args.append(hash_password(body.password))
+            sets.append("pw_known=0")
         elif role == "admin" and r["pw_strength"] < 2:
             raise HTTPException(409, f"admins need a password of {cfg.PASSWORD_MIN}+ characters: "
                                      "reset their password first (or include one with the promotion)")

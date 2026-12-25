@@ -2,7 +2,9 @@
 server's own worker (server API: server/routers/processing.py; the same per-match claims, so no match is tracked
 twice).  Loop: claim the next match -> download its livestream clip (Range-resumable) -> run the server's pipeline
 on it -> upload the 4 result files -> complete (the server publishes them and keeps the clip).  A heartbeat keeps
-the claim fresh; a failed match is released (and skipped here for a while).
+the claim fresh; a failed match is released (and skipped here for a while).  A finished result stays on disk
+(processing/results/) until the server has it: an outage or a restart costs no tracked match, unless somebody else has
+tracked it by then.
 
 Two kinds of help (process_mode): "track" on a GPU (csclient/gpu.py: NVIDIA with CUDA on Windows / Linux, Apple
 silicon with Core ML), or "clip" = Recording only, on any computer (csclient/clipper.py: record a livestream, cut every
@@ -63,9 +65,12 @@ MATCH_RE = re.compile(r"^([0-9]{4}[a-z0-9]{1,16})_(qm|ef|qf|sf|f)[0-9]{1,3}(m[0-
 URL_RE = re.compile(r"^/app/v1/processing/[A-Za-z0-9_./?=&%-]{1,300}$")
 MAX_CODE = 200 * 1024 * 1024
 JOB_TIMEOUT_S = 45 * 60          # one match normally takes 2-5 min
+STOP_S = 3                       # the program is closing: a server that doesn't answer gets this long
 IDLE_S = 45                      # nothing to do: ask again after this long
 SKIP_S = 30 * 60                 # a match that failed here is not taken again for this long
+KEEP_S = 7 * 86400               # a finished result the server never took is deleted after this long
 MIN_BEAT = 5.0                   # heartbeat interval floor (s)
+LATER = (401, 403, 408, 423, 429, 500, 502, 503, 504, 507)    # an answer that says nothing about the match: ask again
 AWAKE_S = 2 * 3600               # still kept awake for this long after its last match (the next one is coming)
 WORKING = ("installing", "updating", "checking", "benchmarking", "downloading", "processing", "uploading", "clip")
 SETUP_RETRY_S = 300              # set-up failed (no network, a full disk): again after 5, 10, 20, ... min, at most hourly
@@ -239,6 +244,15 @@ class Processor:
         # still holds on the server are released before it asks for work again (instead of going stale)
         self.inflight_p = os.path.join(self.root, "inflight.json")
         self.inflight = {}
+        # results the server doesn't have yet: key -> result.json {ev, server, at, seconds, process_s, ...}
+        self.results = ensure_dir(os.path.join(self.root, "results"))
+        self.finished = {}
+        for k in sorted(os.listdir(self.results)):
+            r = read_json(os.path.join(self.results, k, "result.json"), None) if MATCH_RE.match(k) else None
+            if isinstance(r, dict) and time.time() - r.get("at", 0) < KEEP_S:
+                self.finished[k] = r
+            else:
+                shutil.rmtree(os.path.join(self.results, k), ignore_errors=True)
         lo = read_json(self.inflight_p, {}) or {}
         self.leftovers = {k: v for k, v in lo.items() if isinstance(v, dict) and MATCH_RE.match(k)
                           and EVENT_RE.match(str(v.get("ev") or ""))} if isinstance(lo, dict) else {}
@@ -413,14 +427,14 @@ class Processor:
         except OSError:
             pass
 
-    def _release_leftovers(self):
-        """Claims a previous run of this client left on the server (crash / restart mid-job): give them back."""
+    def _settle(self):
+        """What this computer still owes the server, before it takes on anything new: finished results, then matches to
+        give back (the last run ended in the middle of one, or the server couldn't be asked at the time)."""
+        for k, r in list(self.finished.items()):
+            if r.get("server") in self.app.server.addresses():
+                self._deliver(k)
         for k, v in list(self.leftovers.items()):
-            if self._release(v["ev"], k, failed=False, reason="the processor restarted"):
-                log.info("%s: released the claim left by the last run", k)
-                self.leftovers.pop(k, None)
-                self._save_inflight()
-            else:
+            if not self._release(v["ev"], k, bool(v.get("failed")), v.get("reason") or "the processor restarted"):
                 return
 
     def _set(self, **kv):
@@ -545,7 +559,7 @@ class Processor:
         b = dict(self.bench or {}) if self.bench else None
         g = self.gpu_info or {}
         typ = next(((mins, what) for rx, mins, what in TYPICAL if g.get("ok") and rx.match(g.get("name") or "")), None)
-        s.update(enabled=self.enabled, processor=self.pid, mode=mode, mode_setting=self.mode_setting(),
+        s.update(enabled=self.enabled, processor=self.pid, mode=mode, mode_setting=self.mode_setting(), kept=len(self.finished),
                  match=_short(s.get("key")) or None, label=match_label(s["key"]) if s.get("key") else None, gpu=self.gpu_info)
         s["speed"] = {"per_match_min": m, "from": how, "measured_min": self.measured_min(), "slow": self.slow(),
                       "typical_min": typ[0] if typ else None, "typical_of": typ[1] if typ else None,
@@ -581,7 +595,9 @@ class Processor:
     @staticmethod
     def line(s, clip=None):
         """The one status line, in the app's words: "Tracking Q12, 40%. Done 3"."""
-        done = "".join((f". Done {s['done']}" if s.get("done") else "", f". Failed {s['failed']}" if s.get("failed") else ""))
+        n = s.get("kept") if s.get("state") in ("waiting", "error") else 0
+        done = "".join((f". {n} finished match{'es' if n > 1 else ''} waiting to be sent" if n else "",
+                        f". Done {s['done']}" if s.get("done") else "", f". Failed {s['failed']}" if s.get("failed") else ""))
         st, pct, msg = s.get("state"), s.get("pct"), (s.get("message") or "").rstrip(".")
         at = f", {pct}%" if pct is not None else ""
         if not s.get("enabled") and st in (None, "off"):
@@ -615,7 +631,13 @@ class Processor:
             try:
                 if not self.enabled:
                     self._set(state="off", message=None, key=None, ev=None, pct=None, stage=None)
-                    self._wait(3600)
+                    if self.app.engine.online and self.identity():
+                        try:
+                            self._settle()
+                        except (NetError, HTTPError) as e:
+                            log.info("not settled yet: %s", e)
+                        self._set(state="off")
+                    self._wait(30 if self.finished or self.leftovers else 3600)
                     continue
                 if not self.identity():
                     u = self.app.session.user if self.cfg["server"] else None
@@ -631,6 +653,7 @@ class Processor:
                     self._wait(15)
                     continue
                 self.busy_at = self.busy_at or time.time()
+                self._settle()
                 self.gpu()
                 mode = self.mode()
                 if mode == "track":
@@ -670,8 +693,6 @@ class Processor:
                     while self._slow_sig() == sig:
                         self._wait(3600)
                     continue
-                if self.leftovers:
-                    self._release_leftovers()
                 job, why, counts, paused = self.claim(pipe)
                 if job is None:
                     self._set(state="idle", message=why, key=None, ev=None, pct=None, stage=None, counts=counts,
@@ -1157,6 +1178,7 @@ class Processor:
             return
         t0 = time.time()
         self.job_mode = self.mode()
+        self.leftovers.pop(key, None)
         self.inflight[key] = {"ev": ev, "at": t0}
         self._save_inflight()
         self._set(state="downloading", key=key, ev=ev, pct=0, stage="downloading", message=None, since=t0,
@@ -1194,42 +1216,11 @@ class Processor:
                 self._set(failed=self.st["failed"] + 1, last={"key": key, "ok": False, "at": time.time(),
                                                                "error": str(why)[:300]})
                 return
-            self._set(state="uploading", pct=95, stage="uploading")
-            files = out.get("files") or {}
-            evd = os.path.realpath(os.path.join(work, "data", "events", ev))
-            n = 0
-            for kind in KINDS:                          # matches last (the server publishes it last anyway)
-                p = files.get(kind)
-                if not p:
-                    continue
-                rp = os.path.realpath(p)
-                if not rp.startswith(evd + os.sep) or not os.path.isfile(rp):
-                    raise RuntimeError(f"runner reported an unexpected file: {p}")
-                self._upload(ev, key, kind, rp)
-                n += 1
-                self._set(pct=95 + int(4 * n / len(files)))
-            beat.stop()
-            secs = round(time.time() - t0, 1)
-            d = self._retry(lambda: self._json("POST", f"{API}/{ev}/{quote(key)}/complete",
-                                               {"processor": self.pid, "seconds": secs},
-                                               headers={"Idempotency-Key": f"proc-{self.pid}-{key}-{int(t0)}"}))
-            released = True
-            log.info("%s: done in %.0f s (pipeline %.0f s), uploaded (%s)", key, secs, t_p,
-                     ", ".join(d.get("files") or []))
-            md = d.get("media") or {}
-            if md and not md.get("ok"):
-                log.warning("%s: the server kept no video of it: %s", key, md.get("error"))
-            self._set(done=self.st["done"] + 1, pct=100,
-                      last={"key": key, "ok": True, "at": time.time(), "seconds": secs,
-                            "video_kept": bool(md.get("ok")) if md else None, "video_why": md.get("error")})
-            self.perf = (self.perf + [{"key": key, "at": time.time(), "process_s": round(t_p, 1),
-                                       "download_s": round(t_dl, 1), "total_s": secs,
-                                       "clip_bytes": int(job["clip"]["size"])}])[-20:]
-            self.net.clip_bytes = int(job["clip"]["size"]) or self.net.clip_bytes
-            try:
-                write_json(self.perf_p, self.perf)
-            except OSError:
-                pass
+            self._keep(key, out.get("files") or {}, work, {
+                "ev": ev, "server": self.cfg["server"], "at": t0, "seconds": round(time.time() - t0, 1),
+                "process_s": round(t_p, 1), "download_s": round(t_dl, 1), "clip_bytes": int(job["clip"]["size"])})
+            released = True                             # (from here on _deliver sees to the match)
+            self._deliver(key)
         except Lost:
             log.warning("%s: the claim was lost (taken over / stale); dropped", key)
             self.skip[key] = time.time() + SKIP_S
@@ -1239,7 +1230,7 @@ class Processor:
         except Stopped:
             raise
         except (NetError, HTTPError) as e:
-            log.warning("%s: %s; giving the match back", key, e)
+            log.warning("%s: %s; %s", key, e, "the result is kept" if key in self.finished else "giving the match back")
             self.skip[key] = time.time() + 600
             raise
         finally:
@@ -1253,6 +1244,75 @@ class Processor:
             self.inflight.pop(key, None)
             self._save_inflight()
             self._set(key=None, ev=None, pct=None, stage=None, state="idle" if self.enabled else "off")
+
+    def _keep(self, key, files, work, about):
+        """The match is tracked: its files wait in results/<key>/, complete once result.json is there."""
+        evd = os.path.realpath(os.path.join(work, "data", "events", about["ev"]))
+        d = os.path.join(self.results, key)
+        if not files.get("matches"):
+            raise RuntimeError("the runner reported no result")
+        shutil.rmtree(d, ignore_errors=True)
+        ensure_dir(d)
+        for kind in KINDS:
+            if files.get(kind):
+                p = os.path.realpath(files[kind])
+                if not p.startswith(evd + os.sep) or not os.path.isfile(p):
+                    raise RuntimeError(f"runner reported an unexpected file: {files[kind]}")
+                os.replace(p, os.path.join(d, f"{kind}.json"))
+        write_json(os.path.join(d, "result.json"), about)
+        self.finished[key] = about
+
+    def _deliver(self, key):
+        """Send a finished result; the server publishes it.  Raises when that doesn't work now (it is kept: _settle).  It
+        only goes when the server has it, or says no: by now somebody else has the match, or it can't use the result."""
+        r, d = self.finished[key], os.path.join(self.results, key)
+        ev, secs = r["ev"], r.get("seconds")
+        self._set(state="uploading", key=key, ev=ev, pct=95, stage="uploading", message=None)
+        try:
+            if not r.get("sent"):
+                kinds = [k for k in KINDS if os.path.isfile(os.path.join(d, f"{k}.json"))]
+                for n, kind in enumerate(kinds, 1):     # matches last (the server publishes it last anyway)
+                    self._upload(ev, key, kind, os.path.join(d, f"{kind}.json"))
+                    self._set(pct=95 + int(4 * n / len(kinds)))
+                r["sent"] = True                        # (only "complete" is missing: asking for it twice does no harm)
+            a = self._retry(lambda: self._json("POST", f"{API}/{ev}/{quote(key)}/complete",
+                                               {"processor": self.pid, "seconds": secs},
+                                               headers={"Idempotency-Key": f"proc-{self.pid}-{key}-{int(r['at'])}"}))
+        except (Lost, HTTPError) as e:
+            r["tries"] = r.get("tries", 0) + 1
+            taken = isinstance(e, Lost) or e.status == 409
+            if not taken and e.status in LATER and (e.status != 500 or r["tries"] < 4):    # (always 500: it is the result)
+                raise
+            self._forget(key)
+            self.skip[key] = time.time() + SKIP_S
+            self._release(ev, key, failed=False, reason=f"the server didn't take the result: {e}"[:300])
+            if not taken:
+                raise
+            log.warning("%s: somebody else has this match by now; the result is dropped", key)
+            return
+        finally:
+            self._set(key=None, ev=None, pct=None, stage=None)
+        self._forget(key)
+        log.info("%s: done in %.0f s (pipeline %.0f s), uploaded (%s)", key, secs or 0, r.get("process_s") or 0,
+                 ", ".join(a.get("files") or []))
+        md = a.get("media") or {}
+        if md and not md.get("ok"):
+            log.warning("%s: the server kept no video of it: %s", key, md.get("error"))
+        self._set(done=self.st["done"] + 1,
+                  last={"key": key, "ok": True, "at": time.time(), "seconds": secs,
+                        "video_kept": bool(md.get("ok")) if md else None, "video_why": md.get("error")})
+        self.perf = (self.perf + [{"key": key, "at": time.time(), "process_s": r.get("process_s"),
+                                   "download_s": r.get("download_s"), "total_s": secs,
+                                   "clip_bytes": r.get("clip_bytes")}])[-20:]
+        self.net.clip_bytes = r.get("clip_bytes") or self.net.clip_bytes
+        try:
+            write_json(self.perf_p, self.perf)
+        except OSError:
+            pass
+
+    def _forget(self, key):
+        self.finished.pop(key, None)
+        shutil.rmtree(os.path.join(self.results, key), ignore_errors=True)
 
     def _process(self, job, pipe, py, work, clip, vref, beat):
         """Run runner.py with the processing Python; -> its final {"done": true, ...} message (+ "code")."""
@@ -1332,21 +1392,29 @@ class Processor:
         for k in range(tries):
             try:
                 return fn()
-            except NetError as e:
-                if k == tries - 1:
+            except (NetError, HTTPError) as e:
+                if k == tries - 1 or isinstance(e, HTTPError) and e.status < 500:
                     raise
                 log.warning("upload: %s; retrying", e)
                 if self.stop_ev.wait(min(30, 3 * (k + 1))):
                     raise Stopped()
 
     def _release(self, ev, key, failed, reason):
+        """Give a match back -> True.  False: the server can't be asked now; it will be (_settle, also after a restart),
+        because it never offers this computer a match it thinks this computer has."""
+        self.leftovers[key] = {"ev": ev, "at": time.time(), "failed": bool(failed), "reason": reason}
         try:
             self._json("POST", f"{API}/{ev}/{quote(key)}/release",
-                       {"processor": self.pid, "failed": bool(failed), "reason": reason}, timeout=20)
-            return True
+                       {"processor": self.pid, "failed": bool(failed), "reason": reason},
+                       timeout=STOP_S if self.stop_ev.is_set() else 20)
         except (NetError, HTTPError) as e:
-            log.warning("%s: release failed (%s); the claim goes stale on the server", key, e)
-            return False
+            log.warning("%s: couldn't give the match back (%s)%s", key, e, "" if self.stop_ev.is_set() else "; trying again")
+            if isinstance(e, NetError) or e.status in LATER:
+                self._save_inflight()
+                return False
+        self.leftovers.pop(key, None)
+        self._save_inflight()
+        return True
 
     def _keep_log(self, work, key):
         src = os.path.join(work, "runner.log")
@@ -1414,7 +1482,7 @@ class Processor:
             py, info = inst.install()
             self._py_ok = {}
             if self.cfg.get("process_python") and self.cfg["process_python"] != py:
-                self._setup_log(f"note: Settings still name {self.cfg['process_python']}; clear it to use the new one")
+                self._setup_log(f"note: the processing Python is still set to {self.cfg['process_python']}; clear it to use the new one")
             self.check_python(dict(pipe), "track" if track else "clip")
             if track:
                 with self.lock:
@@ -1477,7 +1545,7 @@ class _Heartbeat:
                 r = self.proc.server.call("POST", f"{API}/{self.ev}/{quote(self.key)}/heartbeat",
                                           {"processor": self.proc.pid, "progress": round(self.progress, 3),
                                            "stage": st}, timeout=20)
-                if r.status == 409:
+                if r.status == 409 and not self.ev_stop.is_set():
                     self.lost = True
                     self.proc._kill_child()
                     return

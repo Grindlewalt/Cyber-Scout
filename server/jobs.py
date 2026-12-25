@@ -2,7 +2,7 @@
 
   collect(db)        everything in one dict (used by the Machines page, routers/machines.py): logs, procs, claims, status, tracked,
                      fails, rows (untracked matches in tracking order, with what they wait for), streams, recording, videos (running
-                     Video-page jobs), names / followed (competitions), clients (machines rows by claim owner)
+                     video set-up jobs), names / followed (competitions), clients (machines rows by claim owner)
 
 Sources, all files the containers write (untrusted: opened without following symlinks, size-capped, type-checked, text clipped):
   DATA/logs/<role>.json            worker / recorder / processor-<id>: doing, doing_since, gpus (live/runlog.py)
@@ -17,7 +17,7 @@ Sources, all files the containers write (untrusted: opened without following sym
   DATA/processing/streams/<ev>/*.json   clip-only stream assignments (a Client recording a stream for the server)
   DATA/events/<ev>/status.json (+ proc_status/)  per-match state, who did it and how long it took; DATA/events/<ev>/
                                    livestream.json + DATA/recorder-status.json
-  DATA/jobs/sources/*.json         Video-page jobs (live/sources.py)
+  DATA/jobs/sources/*.json         video set-up jobs (live/sources.py)
   DATA/site/api/<ev>/event.json    rows with `wait` / `state_note` / `live_ready` (live/worker.py row_wait): why a match
                                    isn't tracked yet
 Stale things (a claim past its limit, a heartbeat over PROC_ALIVE_S old, a job "running" for over 2 h) are never shown as running;
