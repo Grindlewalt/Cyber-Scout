@@ -7,7 +7,7 @@
 #
 # Options: --stack DIR   the stack folder (default: the folder this app/ lives in, e.g. /opt/cyber-scout)
 #          --yes         don't ask
-# First install writes <stack>/updater/updater.conf; these preset it: CS_UPD_REMOTE, CS_UPD_BRANCH, CS_UPD_KEY.
+# First install writes <stack>/updater/updater.conf; these preset it: CS_UPD_SITE, CS_UPD_REMOTE, CS_UPD_BRANCH, CS_UPD_KEY.
 # The updater never runs as root: it runs as the owner of the stack folder, who must be in the docker group.
 set -euo pipefail
 
@@ -38,6 +38,7 @@ STACK="$(cd "$STACK" 2>/dev/null && pwd -P)" || die "no such folder: $STACK"
   || die "$STACK isn't a Cyber-Scout stack folder (needs docker-compose.yml, app/, data/). Use --stack DIR."
 command -v systemctl >/dev/null && [ -d /run/systemd/system ] || die "systemd is required for the updater units"
 
+CS_REMOTE_SET="${CS_UPD_REMOTE:-}"
 OWNER="$(stat -c %U "$STACK")"; GROUP="$(stat -c %G "$STACK")"; OWNER_UID="$(stat -c %u "$STACK")"
 OWNER_HOME="$(getent passwd "$OWNER" | cut -d: -f6)"
 PREFIX="$( (grep -E '^CS_PREFIX=' "$STACK/.env" 2>/dev/null || true) | tail -1 | cut -d= -f2 | tr -cd 'a-z0-9-')"
@@ -80,7 +81,7 @@ bold "Cyber-Scout updater for $STACK"
   || die "$STACK is owned by root. The updater runs as the folder's owner and must not be root: chown -R <user>: $STACK (a user in the docker group), then re-run."
 SOCK_GROUP="$(stat -c %G /var/run/docker.sock 2>/dev/null || echo docker)"
 id -nG "$OWNER" | tr ' ' '\n' | grep -qx "$SOCK_GROUP" \
-  || die "$OWNER isn't in the '$SOCK_GROUP' group, so it can't run docker: sudo usermod -aG $SOCK_GROUP $OWNER (then re-run)"
+  || die "$OWNER isn't in the '$SOCK_GROUP' group, so it can't run docker: sudo usermod -aG $SOCK_GROUP $OWNER (then re-run). That makes $OWNER as good as root on this machine; without it, update here with: cyber-scout update"
 PY="$(command -v python3 || true)"
 [ -n "$PY" ] && "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 8))' || die "python3 (3.8+) is required on the host"
 command -v git >/dev/null || die "git is required on the host (apt install git / dnf install git / pacman -S git)"
@@ -93,12 +94,19 @@ as_owner mkdir -p "$U"
 as_owner chmod 750 "$U"
 as_owner install -m 0755 "$HERE/cs-updater.py" "$U/cs-updater.py"
 if [ ! -f "$U/updater.conf" ]; then
+  # a server installed from a downloads site keeps getting its code there (install.conf, written by install.sh)
+  SITE="${CS_UPD_SITE:-}"
+  [ -n "$SITE$CS_REMOTE_SET" ] || [ "$(sed -n 's/^SOURCE=//p' "$STACK/install.conf" 2>/dev/null)" != site ] || SITE="$(sed -n 's/^SITE=//p' "$STACK/install.conf")"
+  [[ "$SITE" =~ ^(https?://[][A-Za-z0-9.:_-]+)?$ ]] || die "not a downloads site: $SITE"
   REMOTE="${CS_UPD_REMOTE:-}"
   [ -n "$REMOTE" ] || REMOTE="$(git -C "$STACK/app" config --get remote.origin.url 2>/dev/null || true)"
   [ -n "$REMOTE" ] || REMOTE="https://github.com/Grindlewalt/Cyber-Scout.git"
   as_owner tee "$U/updater.conf" >/dev/null <<EOF
 # Cyber-Scout updater settings. Read by updater/cs-updater.py on the host only (the containers can't see this
 # folder). The web app can't change any of this: it can only ask for check / apply / rollback.
+# the code comes from this Cyber-Scout downloads site (http://192.168.1.20:7580); empty = from REMOTE
+SITE=$SITE
+# the public repository needs no key and no login
 REMOTE=$REMOTE
 BRANCH=${CS_UPD_BRANCH:-main}
 # private repository: REMOTE=git@github.com:<owner>/<repo>.git and a read-only deploy key (README.md, "Private repo")
@@ -114,7 +122,7 @@ SSH_KEY=${CS_UPD_KEY:-}
 #YTDLP=1
 EOF
   as_owner chmod 640 "$U/updater.conf"
-  info "wrote $U/updater.conf (REMOTE=$REMOTE)"
+  info "wrote $U/updater.conf (code from ${SITE:-$REMOTE})"
 else
   info "keeping $U/updater.conf"
 fi

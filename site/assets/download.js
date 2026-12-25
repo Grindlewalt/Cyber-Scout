@@ -33,6 +33,24 @@
     return /Win/i.test(p) ? "windows" : /Mac/i.test(p) ? "macos" : /Linux/i.test(p) ? "linux" : null;
   }
   var os = detect();
+  // phones: the link or QR code comes first, the Terminal commands wait behind a button
+  if (os === "ios" || os === "android") {
+    document.documentElement.setAttribute("data-phone", "");
+    document.querySelectorAll(".js-laptop").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var box = b.closest(".phonebox").nextElementSibling;
+        box.classList.add("open"); b.setAttribute("aria-expanded", "true"); b.hidden = true;
+        var t = box.querySelector('[role="tab"]'); if (t) t.focus();
+      });
+    });
+    // the team's server, when these files were published for one (publish_downloads.sh, CS_SERVER_URL)
+    fetch("downloads/README.txt", { cache: "no-store" }).then(function (r) { return r.ok ? r.text() : ""; }).then(function (t) {
+      var m = /connects to (https?:\/\/[^\s)]+)/.exec(t);
+      if (m) document.querySelectorAll(".js-server").forEach(function (p) {
+        var a = p.querySelector("a"); a.href = m[1]; a.textContent = m[1]; p.hidden = false;
+      });
+    }).catch(function () { });
+  }
 
   // OS tabs, one group per .oses: the server command and the Client command (a phone gets each group's first tab)
   [].forEach.call(document.querySelectorAll(".oses"), function (group) {

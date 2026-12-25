@@ -7,7 +7,7 @@
 #   web/      the served web root (built from app/web)      logs/   service logs
 # Re-run after every code update (deploy/macos/deploy.sh does that): rebuilds web/, nginx.conf, the service
 # definitions, and restarts the services.
-#   CS_LISTEN="100.64.153.104 127.0.0.1"  addresses nginx listens on (default: this Mac's Tailscale IP + loopback)
+#   CS_LISTEN="192.168.1.20 127.0.0.1"    addresses nginx listens on (default: this Mac's Tailscale IP + loopback)
 #   CS_PORT=7560                          port
 #   CS_PROCESSORS=N                       N extra process-only workers (LaunchAgents com.cyberscout.processor-1..N,
 #                                         live/worker.py --process-only, WORKER_ID <host>-proc<i>): they track matches
@@ -34,12 +34,18 @@ chmod 700 "$DATA"
 rm -rf "$WEB.new"; mkdir -p "$WEB.new"
 cp "$APP"/web/*.html "$APP"/web/*.js "$APP"/web/*.css "$APP"/web/field.jpg "$APP"/web/manifest.webmanifest "$WEB.new"/
 cp -R "$APP/web/fonts" "$APP/web/icons" "$WEB.new"/
-( cd "$WEB.new" && v=$(cat *.js *.css | md5 -q | cut -c1-10) \
-  && sed -i '' -E "s#(src|href)=\"([A-Za-z0-9_.-]+\.(js|css))\"#\1=\"\2?v=${v}\"#g" index.html \
+( cd "$WEB.new" && all=$(cat *.js *.css | md5 -q | cut -c1-10) \
+  && for f in *.js *.css; do v=$(md5 -q "$f" | cut -c1-10); [ "$f" != sync.js ] || v=$all
+       sed -i '' -e "s#src=\"$f\"#src=\"$f?v=$v\"#" -e "s#href=\"$f\"#href=\"$f?v=$v\"#" index.html; done \
   && for f in *.html *.js *.css; do gzip -9 -n -c "$f" > "$f.gz" && touch -r "$f" "$f.gz"; done )
-mkdir -p "$DATA/site/api"
+mkdir -p "$DATA/site/api" "$DATA/downloads"
 ln -sfn "$DATA/site/api" "$WEB.new/api"
 ln -sfn "$MEDIA" "$WEB.new/media"
+ln -sfn "$DATA/downloads" "$WEB.new/downloads"
+# the Client for laptops, from the builds in data/downloads (+ a folder or URL in CS_CLIENTS). This nginx can't fill in the
+# address each laptop used (no sub module), so the scripts carry the first one it listens on.
+bash "$APP/deploy/client-downloads.sh" --out "$DATA/downloads" ${CS_CLIENTS:+--from "$CS_CLIENTS"} \
+  --version "$(cat "$APP/VERSION")" --site "http://${LISTEN%% *}:$PORT" || echo "(no Client to hand out: put the builds in $DATA/downloads and run this again)"
 rm -rf "$WEB.old"; [ -d "$WEB" ] && mv "$WEB" "$WEB.old"; mv "$WEB.new" "$WEB"; rm -rf "$WEB.old"
 
 # ---- nginx.conf from the repo's (paths, port, api on loopback; no Docker DNS)
@@ -54,7 +60,7 @@ rm -rf "$WEB.old"; [ -d "$WEB" ] && mv "$WEB" "$WEB.old"; mv "$WEB.new" "$WEB"; 
       -e "s#root /usr/share/nginx/html;#root $WEB;#" \
       -e "s#resolver 127.0.0.11 valid=10s ipv6=off;#\# (native: no resolver needed, the api is on loopback)#" \
       -e "s#set \$api http://api:8000;#set \$api http://127.0.0.1:8000;#" \
-      "$APP/web/nginx.conf" | awk -v L="$LISTEN" -v P="$PORT" '
+      -e '/^[[:space:]]*sub_filter/d' "$APP/web/nginx.conf" | awk -v L="$LISTEN" -v P="$PORT" '
         /^[[:space:]]*listen 80;/ { n=split(L, a, " "); for (i=1;i<=n;i++) printf "    listen %s:%s;\n", a[i], P; next }
         { print }'
   echo "}"
@@ -72,7 +78,7 @@ cat > "$H/run-api.sh" <<EOF
 #!/bin/bash
 $COMMON
 export COOKIE_SECURE=auto SESSION_IDLE_DAYS=7 SESSION_MAX_DAYS=30 PASSWORD_MIN=10 MEMBER_PASSWORD_MIN=4 \
-  SETUP_CODE_REQUIRED=1 PYTHONDONTWRITEBYTECODE=1 SYNC_CACHE_MB=256 SERVER_NAME="\${SERVER_NAME:-Cyber-Scout (M2)}"
+  SETUP_CODE_REQUIRED=1 PYTHONDONTWRITEBYTECODE=1 SYNC_CACHE_MB=256 SERVER_NAME="\${SERVER_NAME:-Cyber-Scout}"
 exec python -m uvicorn server.main:app --host 127.0.0.1 --port 8000 --no-server-header --no-access-log --log-level info
 EOF
 cat > "$H/run-worker.sh" <<EOF

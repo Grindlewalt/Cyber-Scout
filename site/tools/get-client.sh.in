@@ -1,63 +1,75 @@
 #!/usr/bin/env bash
 # Cyber-Scout Client install from @SITE@ (code @SHA@, @DAY@): macOS and Linux.
+# The app gives you this line with your key in it: My account -> Add another device (your own laptop), Admin -> Teammates
+# (someone else's), Machines -> Add a machine (a computer that helps with tracking).
 #   curl -fsSL @SITE@/downloads/get-client.sh | bash
-#   curl -fsSL @SITE@/downloads/get-client.sh | bash -s -- --server http://<your server>:7560
 #   curl -fsSL @SITE@/downloads/get-client.sh | bash -s -- --key 'cyberscout:http://<your server>:7560#XXXX-XXXX-XXXX-XXXX'
-# Downloads this computer's Client build from the site, checks it against the SHA-256 below (written when the site was
-# published), installs it to ~/CyberScout, starts it at login (macOS: a LaunchAgent; Linux: a systemd user service)
-# and opens it in the browser. Run it again to update. Options (or the variable in brackets):
-#   --server URL      your Cyber-Scout server, set on the first install [CS_SERVER] (this site's default: @SERVER_SHOWN@)
-#   --key STRING      a connection key from your admin [CS_KEY]: cyberscout:<server>#<KEY> (also <server>#<KEY>,
-#                     'server=<server> key=<KEY>' or just the KEY). Its server counts as --server (unless that is
-#                     given); the browser then opens the Client's Connect page, which signs you in with it (once)
+#   curl -fsSL @SITE@/downloads/get-client.sh | bash -s -- --key 'cyberscout:http://<your server>:7560#M-XXXX-XXXX-XXXX-XXXX'
+# Downloads this computer's Client build from the address above, checks it against the SHA-256 below (written when it was
+# published), installs it to ~/CyberScout, adds a "Cyber-Scout" icon to your apps, starts it at login (macOS: a LaunchAgent;
+# Linux: a systemd user service) and opens it in the browser. Needs no admin rights. Run it again to update: you stay
+# signed in and your data stays. Options (or the variable in brackets):
+#   --key STRING      a key from the app [CS_KEY]: cyberscout:<server>#<KEY> (also the invite link, <server>#<KEY>,
+#                     'server=<server> key=<KEY>' or just the KEY). Its server counts as --server (unless that is given).
+#                     A connection key (XXXX-...) signs you in: the browser opens and does it, once. A machine key
+#                     (M-XXXX-...) makes this computer help with matches on its own: nobody signs in, no browser needed
+#   --process [HOW]   help with matches [CS_CLIENT_PROCESS]: auto (default: what this computer is good at), track (follow
+#                     the robots, needs a graphics card) or clip (record livestreams only). A machine key means auto by itself
+#   --server URL      your Cyber-Scout server, set on the first install [CS_SERVER] (default: @SERVER_SHOWN@)
 #   --dir DIR         where the program goes [CS_CLIENT_DIR] (~/CyberScout)
 #   --data DIR        the Client's data folder [CS_CLIENT_DATA] (default: the Client's own)
 #   --port N          local port [CS_CLIENT_PORT] (7600)
 #   --no-autostart    don't start it at login (it still starts now)
 #   --no-open         don't open the browser
-#   --uninstall       stop it, remove the program and the login item (the data folder stays)
-# Reached this site at another address?  curl -fsSL <that address>/downloads/get-client.sh | CS_SITE=<that address> bash
-# Generated from site/tools/get-client.sh.in by site/tools/publish_downloads.sh.
+#   --uninstall       stop it, remove the program, its icon and the login item (the data folder stays)
+# Reached these files at another address?  curl -fsSL <that address>/downloads/get-client.sh | CS_SITE=<that address> bash
+# Generated from site/tools/get-client.sh.in by deploy/client-downloads.sh.
 set -euo pipefail
 
 main() {
   SITE="${CS_SITE:-@SITE@}"; SITE="${SITE%/}"
   SERVER="${CS_SERVER:-@SERVER@}"; SERVER_SET=0; [ -n "${CS_SERVER:-}" ] && SERVER_SET=1
   DIR="${CS_CLIENT_DIR:-$HOME/CyberScout}"; DATA="${CS_CLIENT_DATA:-}"; PORT="${CS_CLIENT_PORT:-7600}"
-  KEY="${CS_KEY:-}"; AUTO=1; OPEN=1; UNINSTALL=0
+  KEY="${CS_KEY:-}"; PROC="${CS_CLIENT_PROCESS:-}"; AUTO=1; OPEN=1; UNINSTALL=0; JOIN=0; JOIN_ERR=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --server) need "$@"; SERVER="$2"; SERVER_SET=1; shift 2;;
       --server=*) SERVER="${1#*=}"; SERVER_SET=1; shift;;
       --key) need "$@"; KEY="$2"; shift 2;;      --key=*) KEY="${1#*=}"; shift;;
+      --process) case "${2:-}" in auto|track|clip) PROC="$2"; shift 2;; ""|-*) PROC=auto; shift;; *) die "--process takes auto, track or clip, got: $2";; esac;;
+      --process=*) PROC="${1#*=}"; shift;;
       --dir) need "$@"; DIR="$2"; shift 2;;      --dir=*) DIR="${1#*=}"; shift;;
       --data) need "$@"; DATA="$2"; shift 2;;    --data=*) DATA="${1#*=}"; shift;;
       --port) need "$@"; PORT="$2"; shift 2;;    --port=*) PORT="${1#*=}"; shift;;
       --no-autostart) AUTO=0; shift;;
       --no-open) OPEN=0; shift;;
       --uninstall) UNINSTALL=1; shift;;
-      -h|--help) echo "options: --server URL  --key STRING  --dir DIR  --data DIR  --port N  --no-autostart  --no-open  --uninstall"
-                 echo "  --key: a connection key from your admin, e.g. 'cyberscout:http://10.0.0.58:7560#7KQ2-M9XA-P4HD-W8NE'"
-                 echo "         (or <server>#<KEY>, 'server=<server> key=<KEY>', just the KEY): sets the server, signs you in once"
+      -h|--help) echo "options: --key STRING  --process auto|track|clip  --server URL  --dir DIR  --data DIR  --port N  --no-autostart  --no-open  --uninstall"
+                 echo "  --key: a key from the app, e.g. 'cyberscout:http://192.168.1.20:7560#7KQ2-M9XA-P4HD-W8NE': sets the server, signs you in once"
+                 echo "         one that starts with M- makes this computer help with matches on its own (nobody signs in)"
                  echo "(details: the top of $SITE/downloads/get-client.sh)"; return 0;;
       *) die "unknown option: $1 (try --help)";;
     esac
   done
+  case "$SITE" in http://*|https://*) ;; *) die "this file has no address in it: get it from your server, curl -fsSL <your server>/downloads/get-client.sh";; esac
+  case "$PROC" in ""|0) PROC="";; 1|on|auto) PROC=auto;; track|clip) ;; *) die "--process takes auto, track or clip, got: $PROC";; esac
   [[ "$PORT" =~ ^[0-9]{2,5}$ ]] && [ "$PORT" -le 65535 ] || die "bad --port: $PORT"
   URL_RE='^https?://[][A-Za-z0-9.:_-]+(/[A-Za-z0-9._~/-]*)?$'   # ] first: literal in a bracket expression
   KEY_RE='^[A-Za-z0-9 _-]{4,64}$'             # the server ignores case, spaces and dashes
   KEY="${KEY#"${KEY%%[![:space:]]*}"}"; KEY="${KEY%"${KEY##*[![:space:]]}"}"; KEY_SERVER=""; KEY_CODE=""
   if [ -n "$KEY" ] && [ "$UNINSTALL" = 0 ]; then
     parse_key "$KEY" && [[ "$KEY_CODE" =~ $KEY_RE ]] ||
-      die "--key should look like cyberscout:http://10.0.0.58:7560#7KQ2-M9XA-P4HD-W8NE (as your admin sent it), got: $KEY"
+      die "--key should look like cyberscout:http://192.168.1.20:7560#7KQ2-M9XA-P4HD-W8NE (copy it from the app again), got: $KEY"
     KEY_SERVER="${KEY_SERVER%/}"
     [ -z "$KEY_SERVER" ] || [[ "$KEY_SERVER" =~ $URL_RE ]] ||
-      die "the server in --key needs http:// or https://, like http://10.0.0.58:7560, got: $KEY_SERVER"
+      die "the server in --key needs http:// or https://, like http://192.168.1.20:7560, got: $KEY_SERVER"
     if [ -n "$KEY_SERVER" ] && [ "$SERVER_SET" = 0 ]; then SERVER="$KEY_SERVER"; SERVER_SET=1; fi
+    # M- and 16 characters: a machine key (a connection key has 16 without it)
+    p="$(printf '%s' "$KEY_CODE" | tr -d ' _-')"; case "$p" in [Mm]????????????????) JOIN=1;; esac
   fi
   SERVER="${SERVER%/}"
   [ -z "$SERVER" ] || [[ "$SERVER" =~ $URL_RE ]] ||
-    die "--server must look like http://10.0.0.58:7560 or https://scout.example.org, got: $SERVER"
+    die "--server must look like http://192.168.1.20:7560 or https://scout.example.org, got: $SERVER"
   case "$DIR" in /*) ;; *) DIR="$PWD/$DIR";; esac
   [ -z "$DATA" ] || case "$DATA" in /*) ;; *) DATA="$PWD/$DATA";; esac
   for p in "$DIR" "$DATA"; do                # they go into a plist / unit file as-is
@@ -68,18 +80,24 @@ main() {
   LABEL=com.cyberscout.client; PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
   UNIT=cyberscout-client.service; UDIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
   BIN="$DIR/cyberscout-client"; LOG="$DIR/logs/client.out"
+  APP="$HOME/Applications/Cyber-Scout.app"; DESK="${XDG_DATA_HOME:-$HOME/.local/share}/applications/cyber-scout.desktop"
   if [ -n "$DATA" ]; then DDIR="$DATA"
   elif [ "$OS" = Darwin ]; then DDIR="$HOME/Library/Application Support/CyberScout"
   else DDIR="${XDG_DATA_HOME:-$HOME/.local/share}/cyberscout"; fi
 
   if [ "$UNINSTALL" = 1 ]; then
     stop_running
-    rm -f "$PLIST"
-    if user_systemd; then systemctl --user disable "$UNIT" >/dev/null 2>&1 || true; rm -f "$UDIR/$UNIT"
-      systemctl --user daemon-reload >/dev/null 2>&1 || true; fi
+    if [ "$OS" = Darwin ]; then rm -f "$PLIST"; if our_app; then rm -rf "$APP"; fi
+    else
+      rm -f "$DESK"
+      if grep -qs '^# linger: ' "$UDIR/$UNIT"; then loginctl --no-ask-password disable-linger >/dev/null 2>&1 || true; fi
+      if user_systemd; then systemctl --user disable "$UNIT" >/dev/null 2>&1 || true; fi
+      rm -f "$UDIR/$UNIT"; if user_systemd; then systemctl --user daemon-reload >/dev/null 2>&1 || true; fi
+    fi
     rm -f "$BIN" "$LOG"; rmdir "$DIR/logs" "$DIR" 2>/dev/null || true
     bold "Removed the Cyber-Scout Client."
     info "Its data folder stays: $DDIR (your local copy of the server's data and any changes not sent yet)."
+    [ ! -s "$DDIR/machine.json" ] || info "This computer still counts as a helper: an admin can remove it on the Machines page."
     return 0
   fi
 
@@ -105,6 +123,7 @@ main() {
   [ "$GOT" = "$H" ] || die "$F: SHA-256 $GOT isn't the published $H: not installing it"
   chmod 755 "$TMP"
   [ "$OS" = Darwin ] && { xattr -d com.apple.quarantine "$TMP" 2>/dev/null || true; }
+  UPDATE=0; [ ! -e "$BIN" ] || UPDATE=1
   stop_running                                 # an older copy holds the port and the data folder
   mv -f "$TMP" "$BIN"
   info "installed $BIN"
@@ -116,6 +135,18 @@ main() {
     elif [ "$SERVER_SET" = 1 ] && [ -z "$KEY_SERVER" ]; then
       info "kept the server already set in the Client: change it there (Settings, Connection) to use $SERVER"
     fi
+  fi
+
+  # a machine key: trade it for this computer's own token now, before the Client starts (it holds the data folder then)
+  if [ "$JOIN" = 1 ]; then
+    [ -n "$KEY_SERVER$SERVER" ] || die "the key doesn't say which server it is for: add --server <your Cyber-Scout address>"
+    j=(--join "cyberscout:${KEY_SERVER:-$SERVER}#$KEY_CODE" --join-process "${PROC:-auto}"); [ -z "$DATA" ] || j+=(--data "$DATA")
+    if JOIN_ERR="$("$BIN" "${j[@]}" 2>&1)"; then info "$(printf '%s\n' "$JOIN_ERR" | tail -n 1)"; JOIN_ERR=""
+    elif [ "$UPDATE" = 1 ] && [ -s "$DDIR/machine.json" ]; then
+      # the same line again, to update: its key is used up, but this computer joined with it
+      info "updated; this computer joined before, so it goes on helping"; JOIN_ERR=""
+    fi
+    KEY=""; OPEN=0                             # nobody has to sign in here
   fi
 
   ARGS=(--no-browser)
@@ -140,8 +171,14 @@ main() {
     launchctl bootstrap "gui/$(id -u)" "$PLIST" || die "launchctl couldn't start it (see $PLIST)"
     HOW="starts at login (LaunchAgent $LABEL)"
   elif [ "$AUTO" = 1 ] && user_systemd; then
-    mkdir -p "$UDIR"
+    mkdir -p "$UDIR"; LINGER=0
+    if grep -qs '^# linger: ' "$UDIR/$UNIT"; then LINGER=1
+    elif [ -n "$PROC" ] || [ "$JOIN" = 1 ] || [ -s "$DDIR/machine.json" ]; then
+      if ! lingers && loginctl --no-ask-password enable-linger >/dev/null 2>&1; then LINGER=1; fi
+    fi
     {
+      # a computer that helps goes on when nobody is logged in; --uninstall switches that off again
+      if [ "$LINGER" = 1 ]; then echo "# linger: switched on by get-client.sh"; fi
       echo "[Unit]"; echo "Description=Cyber-Scout Client"; echo "After=network-online.target"; echo
       echo "[Service]"; echo "ExecStart=\"$BIN\"$(printf ' "%s"' "${ARGS[@]}")"
       echo "Restart=on-failure"; echo "RestartSec=10"; echo
@@ -149,7 +186,9 @@ main() {
     } > "$UDIR/$UNIT"
     systemctl --user daemon-reload && systemctl --user enable --now "$UNIT" >/dev/null 2>&1 ||
       die "systemd couldn't start it (systemctl --user status $UNIT)"
-    HOW="starts at login (systemd user service $UNIT; stops when you log out)"
+    if lingers; then HOW="starts with this computer, also when nobody is logged in (systemd user service $UNIT)"
+    else HOW="starts at login (systemd user service $UNIT; stops when you log out)"
+      [ "$JOIN" = 0 ] || HOW="$HOW. To keep helping without a login: sudo loginctl enable-linger $(id -un)"; fi
   else
     nohup "$BIN" "${ARGS[@]}" >>"$LOG" 2>&1 </dev/null &
     disown 2>/dev/null || true
@@ -159,6 +198,8 @@ main() {
   URL="http://127.0.0.1:$PORT/"
   for _ in $(seq 1 40); do curl -fs -o /dev/null "$URL" && break; sleep 0.5; done
   curl -fs -o /dev/null "$URL" || die "it didn't answer on $URL yet: see $LOG"
+  launcher || true
+  if [ -n "$PROC" ] && [ "$JOIN" = 0 ]; then help_on || info "couldn't switch helping on: do it at ${URL}client/processing"; fi
   OPEN_URL="$URL"                              # with a key: the Connect page connects + signs in, then forgets k
   [ -z "$KEY" ] || OPEN_URL="${URL}#/connect?k=$(urlenc "$KEY")"
   if [ "$OPEN" = 1 ]; then
@@ -169,13 +210,70 @@ main() {
   echo
   bold "Cyber-Scout Client is running: $URL"
   info "$HOW"
-  if [ -n "$KEY" ] && [ "$OPEN" = 1 ]; then info "the page that opened signs you in with your connection key"
+  [ -z "$ICON" ] || info "open it any time: $ICON"
+  if [ "$JOIN" = 1 ] && [ -z "$JOIN_ERR" ]; then info "what it does: ${SERVER:-<your server>}/#/machines, or on this computer ${URL}client/processing"
+  elif [ "$JOIN" = 1 ]; then :
+  elif [ -n "$KEY" ] && [ "$OPEN" = 1 ]; then info "the page that opened signs you in with your connection key"
   elif [ -n "$KEY" ]; then info "to sign in, open this once (it uses your connection key, which works once):"
     info "  $OPEN_URL"
   elif [ -n "$SERVER" ]; then info "sign in with your Cyber-Scout account and it syncs with the server"
   else info "first: Settings, Connection: type your server's address (the server installer printed it)"; fi
   info "data: $DDIR   log: $LOG"
   info "update: run the same command again   remove: curl -fsSL $SITE/downloads/get-client.sh | bash -s -- --uninstall"
+  # last, so it isn't missed: the Client is installed, but it can't help yet
+  [ -z "$JOIN_ERR" ] || die "not helping yet: $(printf '%s\n' "$JOIN_ERR" | tail -n 1)"
+}
+
+# a "Cyber-Scout" icon among the person's apps (csclient/install.py removes the same ones)
+ICON=""
+launcher() {
+  if [ "$OS" = Darwin ]; then
+    [ ! -e "$APP" ] || our_app || return 0     # (another program by that name: leave it alone)
+    rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" || return 0
+    cat > "$APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>$LABEL.launcher</string><key>CFBundleName</key><string>Cyber-Scout</string>
+  <key>CFBundleExecutable</key><string>cyber-scout</string><key>CFBundleIconFile</key><string>icon</string>
+  <key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1</string>
+  <key>LSUIElement</key><true/><key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array>
+</dict></plist>
+EOF
+    cat > "$APP/Contents/MacOS/cyber-scout" <<EOF
+#!/bin/bash
+# Opens Cyber-Scout in the browser, and starts its Client first when it isn't running. Made by get-client.sh.
+up() { /usr/bin/curl -fs -m 2 -o /dev/null "$URL"; }
+if ! up; then
+  if [ -f "$PLIST" ]; then
+    /bin/launchctl bootstrap "gui/\$(id -u)" "$PLIST" 2>/dev/null || /bin/launchctl kickstart "gui/\$(id -u)/$LABEL" 2>/dev/null
+  else /usr/bin/nohup "$BIN"$(printf ' "%s"' "${ARGS[@]}") >>"$LOG" 2>&1 </dev/null & fi
+  for _ in \$(seq 1 40); do up && break; sleep 0.5; done
+fi
+exec /usr/bin/open "$URL"
+EOF
+    chmod 755 "$APP/Contents/MacOS/cyber-scout"
+    if curl -fs "${URL}icons/icon-512.png" -o "$DIR/logs/icon.png"; then
+      sips -s format icns "$DIR/logs/icon.png" --out "$APP/Contents/Resources/icon.icns" >/dev/null 2>&1 || true; fi
+    rm -f "$DIR/logs/icon.png"
+    ICON="Cyber-Scout, in Applications in your home folder (or type Cyber-Scout in Spotlight)"
+  else
+    mkdir -p "$(dirname "$DESK")" || return 0
+    # started by its icon it opens the browser, or just does that when it runs already
+    { echo "[Desktop Entry]"; echo "Type=Application"; echo "Name=Cyber-Scout"; echo "Comment=Your team's scouting app"
+      echo "Exec=\"$BIN\"$(for a in "${ARGS[@]}"; do [ "$a" = --no-browser ] || printf ' "%s"' "$a"; done)"
+      echo "Icon=web-browser"; echo "Terminal=false"; echo "Categories=Network;Education;"; } > "$DESK"
+    ICON="Cyber-Scout, among your apps"
+  fi
+}
+our_app() { grep -qs "<string>$LABEL.launcher</string>" "$APP/Contents/Info.plist"; }
+lingers() { [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" = yes ]; }
+# --process without a machine key: switch "Help with matches" on in the Client that runs now (its own page does the same)
+help_on() {
+  local j ok=0; j="$(mktemp)"
+  curl -fs -c "$j" -o /dev/null "$URL" &&
+    curl -fs -b "$j" -X PUT -H 'Content-Type: application/json' -d "{\"enabled\": true, \"mode\": \"$PROC\"}" -o /dev/null "${URL}client/v1/processing" || ok=1
+  rm -f "$j"; return $ok
 }
 
 stop_running() {
@@ -188,13 +286,13 @@ stop_running() {
   for _ in $(seq 1 20); do pgrep -f "$re" >/dev/null 2>&1 || break; sleep 0.25; done
 }
 user_systemd() { have systemctl && systemctl --user show-environment >/dev/null 2>&1; }
-# a connection key -> KEY_SERVER (may be empty) + KEY_CODE. Forms: cyberscout:<server>#<KEY>, <server>#<KEY>,
-# 'server=<server> key=<KEY>', or just the KEY (the web app's Connect page reads the same ones)
+# a key -> KEY_SERVER (may be empty) + KEY_CODE. Forms: cyberscout:<server>#<KEY>, <server>#<KEY>, the invite link
+# <server>/#/connect?k=<KEY>, 'server=<server> key=<KEY>', or just the KEY (the web app's Connect page reads the same ones)
 parse_key() {
   local s="${1#cyberscout:}" t; local -a w
   KEY_SERVER=""; KEY_CODE=""
   case "$s" in
-    *"#"*) KEY_SERVER="${s%%#*}"; KEY_CODE="${s#*#}";;
+    *"#"*) KEY_SERVER="${s%%#*}"; KEY_CODE="${s#*#}"; KEY_CODE="${KEY_CODE#/connect?k=}";;
     *=*) read -ra w <<< "$s"
          for t in "${w[@]}"; do
            case "$t" in server=*) KEY_SERVER="${t#server=}";; key=*) KEY_CODE="${t#key=}";; *) return 1;; esac

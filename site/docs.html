@@ -58,7 +58,7 @@
         <div><b>api</b><span>Accounts, roles, settings, picklists, notes, identity fixes, sync for clients.</span><span class="k">FastAPI + SQLite</span></div>
         <div><b>web</b><span>Serves the app, the generated JSON and videos, after checking each request's session.</span><span class="k">nginx, port 7560</span></div>
       </div>
-      <p>Browsers reach the web container over the LAN, Tailscale or a tunnel. Laptops with the Cyber-Scout Client and phones in offline mode keep a copy of the data and queue their changes; tracking only ever runs on the server.</p>
+      <p>Browsers reach the web container over the LAN, Tailscale or a tunnel. Laptops with the Cyber-Scout Client and phones that saved an event keep a copy of the data and queue their changes. Tracking runs on the server, and on computers an admin adds as helpers.</p>
 
       <h2 id="flow">From "a match is played" to "a strategist reads the queue card"</h2>
       <ol>

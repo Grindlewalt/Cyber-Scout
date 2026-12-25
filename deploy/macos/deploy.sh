@@ -1,11 +1,11 @@
 #!/bin/bash
-# Deploy this repo's HEAD to a Mac server running deploy/macos/install-server.sh (default host: m2).
-#   deploy/macos/deploy.sh [ssh-host]
+# Deploy this repo's HEAD to a Mac server running deploy/macos/install-server.sh.
+#   deploy/macos/deploy.sh SSH-HOST
 # Made for a flaky link (venue Wi-Fi / hotspot over Tailscale): every ssh step is retried, the upload resumes
 # where it stopped (checked by sha256), and the install runs DETACHED on the server (nohup), so a dropped
 # connection can't stop it halfway through restarting the services; this script then polls its log.
 set -uo pipefail
-HOST="${1:-m2}"
+HOST="${1:?which Mac? deploy/macos/deploy.sh SSH-HOST}"
 cd "$(git rev-parse --show-toplevel)"
 SHA="$(git rev-parse --short HEAD)"
 TAR="$(mktemp -t cs-deploy)"; trap 'rm -f "$TAR"' EXIT

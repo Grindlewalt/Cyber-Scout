@@ -11,9 +11,9 @@ fixed schema and reads back `data/config/update-status.json`.
 ```
 
 A request carries no commands, URLs, branches, paths or arguments. The updater checks the file strictly: it must
-be a regular file (symlinks are never followed), at most 2 KB, have exactly these fields and types, be less than
+be a regular file (symlinks are never followed), at most 4 KB, have exactly these fields and types, be less than
 15 minutes old, and use an unseen nonce. Anything else is deleted and logged ("ignored a request"). Where the code
-comes from (remote, branch, deploy key) and the limits are set in `updater/updater.conf` on the host. That folder
+comes from (a git remote and branch, or a downloads site) and the limits are set in `updater/updater.conf` on the host. That folder
 is not mounted into any container.
 
 ## Install / remove
@@ -25,10 +25,13 @@ sudo ./app/deploy/updater/install-updater.sh          # system units, run as the
 sudo ./app/deploy/updater/install-updater.sh --uninstall      # add --user if you installed it that way
 ```
 
-`install.sh` offers to do this at the end (`CS_UPDATER=y|n`). The installer:
+`install.sh` offers to do this (`--updater` / `--no-updater`). It needs the folder's owner in the `docker` group, which makes that
+user as good as root on the machine. Without it, `cyber-scout update` on the server does the same job with `sudo`. The
+installer:
 
 * copies `cs-updater.py` to `<stack>/updater/`;
-* writes `<stack>/updater/updater.conf` (only the first time; `REMOTE` defaults to `app/`'s git origin);
+* writes `<stack>/updater/updater.conf` (only the first time: the downloads site the server was installed from, else `app/`'s
+  git origin, else the public GitHub repository);
 * installs `<prefix>-updater.service` (oneshot), `.path` (starts it as soon as a request appears) and `.timer`
   (every minute: heartbeat, a request the path unit missed, and a daily check). `<prefix>` is `CS_PREFIX`,
   `cyber-scout` by default.
@@ -38,7 +41,12 @@ Removing the units keeps `<stack>/updater/` (state, log, DB backups, key); delet
 
 ## What it does
 
-* **check**: fetches `BRANCH` from `REMOTE` and reports the current and latest commit, the commit subjects in
+* **Where the code comes from**: `BRANCH` of `REMOTE` (the public repository needs no key), or, with
+  `SITE=http://192.168.1.20:7580`, that Cyber-Scout downloads site: its `cyberscout-src.tar.gz`, checked against its
+  `SHA256SUMS`, becomes one local commit per version, so everything below works the same. Only plain files are taken from it. The
+  checksum catches a broken download; whoever can publish on that site decides what runs here, as with a git remote.
+  A server without internet can also be updated from a laptop: `bash deploy/push.sh user@server`.
+* **check**: gets the newest code and reports the current and latest commit, the commit subjects in
   between, which images are rebuilt, and the free disk needed.
 * **apply**:
   1. Refuses if the docker disk is short on space. Rebuilding the worker's ~3 GB layer needs
@@ -65,7 +73,8 @@ Removing the units keeps `<stack>/updater/` (state, log, DB backups, key); delet
   hosts, the livestream recorder and its disk budget, time zone, session lengths. Never secrets, ports, paths, user
   ids or compose files. Each value is checked against its kind (on/off, a number in range, a choice, or a fixed
   format such as `0,1` or `12g`). The request carries `"env": {KEY: value | null}` (null = remove the line: the
-  compose default applies). The updater saves the current `.env` to `updater/env-backups/` (10 kept), rewrites only
+  compose default applies). Changing only the extra tracking jobs (`PROCESSORS_GPU0/1`) starts or stops just those; the
+  recorder keeps recording. The updater saves the current `.env` to `updater/env-backups/` (10 kept), rewrites only
   those lines (comments and everything else stay; new keys go at the end under a marker comment), runs
   `docker compose up -d`, and waits for health. If anything fails it puts the old `.env` back and recreates again.
   The status file reports the allowlisted keys' values (`env`), and the run's own `env_progress` / `env_result`;
@@ -93,7 +102,9 @@ accepted only if every line is `name==version`, a sha256 hash or a comment. The 
 (`Local: yt-dlp …`) and only the small yt-dlp layer of the worker image is rebuilt. Later updates keep the
 newer pin until the published file catches up. Set `YTDLP=0` in `updater.conf` to turn the option off.
 
-## Private repo: read-only deploy key
+## Only for a private fork: read-only deploy key
+
+The public repository works over `https://` without a key or a login. If you keep your own copy private:
 
 ```bash
 cd /opt/cyber-scout          # your stack folder
@@ -114,8 +125,7 @@ SSH_KEY=/opt/cyber-scout/updater/deploy_key
 
 Test it with `python3 updater/cs-updater.py --stack /opt/cyber-scout check`. ssh only uses
 `updater/known_hosts`, which the installer seeds with GitHub's published ed25519 host key
-(`SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`); host key checking is strict. A public repo works over
-`https://` without a key.
+(`SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU`); host key checking is strict.
 
 ## Shell
 

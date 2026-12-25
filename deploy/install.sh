@@ -1,38 +1,49 @@
 #!/usr/bin/env bash
-# Cyber-Scout server installer for Linux and macOS (Windows: deploy/install.ps1). Re-run it any time to update:
-# it pulls the code, rebuilds and restarts, and keeps data/ and .env.
+# Cyber-Scout server installer for Linux and macOS (Windows: deploy/install.ps1). It looks at this machine first (an
+# older Cyber-Scout, the disks, the graphics cards, Docker), asks what it can't know, shows one plan and asks once.
+# Run it again any time to update or repair: it gets the newest code, rebuilds, restarts, and keeps data/ and .env.
 #
 #   curl -fsSL https://raw.githubusercontent.com/Grindlewalt/Cyber-Scout/main/deploy/install.sh | bash
 #   curl -fsSL .../install.sh | bash -s -- --cpu --port 8080        (options go after "bash -s --")
+#   bash deploy/push.sh user@server [options]                        (from a laptop with the code: needs only ssh)
 #   bash deploy/install.sh [options]                                 (from a checkout / downloaded copy)
 #   bash install.sh --uninstall [--purge]                            (remove)
 #
 # Options (most can also be set as the environment variable in brackets):
-#   --dir DIR             install folder [CS_DIR]  (Linux: /opt/cyber-scout, macOS: ~/CyberScout)
+#   --dir DIR             install folder [CS_DIR]  (default: the Cyber-Scout found on this machine if you say yes to it,
+#                         else Linux: /opt/cyber-scout, macOS: ~/CyberScout)
+#   --media DIR           where match video goes, best on a big disk [CS_MEDIA]  (default: another disk with at least 5
+#                         times the room, if there is one; else data/media in the install folder)
 #   --port N              web port [CS_PORT]  (7560; if it's taken, the next free one is offered)
 #   --bind ADDR           publish the port on this address only (LAN / Tailscale IP, 127.0.0.1) [CS_BIND] (0.0.0.0)
-#   --repo URL            git repo [CS_REPO] (https://github.com/Grindlewalt/Cyber-Scout.git; a private GitHub repo
-#                         is cloned over SSH when https fails and you have an SSH key)
+#   --repo URL            git repo [CS_REPO] (https://github.com/Grindlewalt/Cyber-Scout.git: no login needed; your own
+#                         private GitHub repo is cloned over SSH when https fails and you have an SSH key)
 #   --branch NAME         git branch [CS_BRANCH] (main)
 #   --tarball PATH|URL    install from a source tarball (.tar.gz) instead of git, e.g. offline [CS_TARBALL]
 #   --source DIR          copy the code from a local checkout instead of git [CS_SOURCE]
-#   --model PATH|URL      robot detector to put at data/models/robot.onnx when it's missing [CS_MODEL_URL]
+#   --model PATH|URL      robot detector to put at data/models/robot.onnx when it's missing [CS_MODEL_URL]  (default: one
+#                         found on this machine; the code doesn't come with one)
 #   --model-sha256 HEX    refuse the detector unless its SHA-256 matches [CS_MODEL_SHA256]
+#   --restore FILE        put a backup made by `cyber-scout backup` into this server [CS_RESTORE]
 #   --cpu | --gpu         force CPU-only / GPU mode (default: GPU when an NVIDIA GPU works in containers) [CS_CPU=1]
 #   --gpu-ids IDS         GPU(s) for the worker, nvidia-smi numbering, e.g. 1 or 0,1 [CS_GPU_IDS] (0)
+#   --track-gpus 0,1|none track a match on each of these cards at the same time [CS_TRACK_GPUS] (asked when two cards
+#                         work; each match keeps about 8-10 CPU cores busy)
 #   --prefix NAME         compose project / container / image prefix (a 2nd copy side by side) [CS_PREFIX]
 #   --services LIST       start only these services now, e.g. api,web (skips the ~3.5 GB worker build) [CS_SERVICES]
 #   --no-worker           same as --services api,web
 #   --worker-image IMG    reuse an existing worker image (tagged <prefix>-worker:latest) instead of building it
 #   --use-images          build nothing: start the existing <prefix>-worker/api/web images
 #   --updater | --no-updater   install the host updater (Linux + systemd only) [CS_UPDATER=y|n]
+#   --docker-group        add your user to the docker group without asking [CS_DOCKER_GROUP=1]. That lets it run docker
+#                         without sudo, which is as good as root on this machine. Never done without this or your yes.
 #   --install-docker      (Linux) allowed to install Docker Engine with Docker's get.docker.com script
-#   --yes, -y             no questions; use the defaults [CS_YES=1]
+#   --yes, -y             no questions; use the defaults [CS_YES=1]. Stops where a default could be the wrong server.
 #   --dry-run             print what would be done; change nothing [CS_DRY_RUN=1]
 #   --uninstall           stop and remove the containers, network and images; keep app/, data/ and .env
 #   --purge               with --uninstall: also delete the whole install folder (all data!), after confirming
 #   --keep-images         with --uninstall: leave the images
-#   --replace-app         replace an app/ folder that isn't a git checkout (kept as app.bak-<time>); asked otherwise
+#   --replace-app         with --yes: replace an app/ folder that isn't a git checkout (kept as app.bak-<time>)
 #   --allow-root          allow running as root without sudo (files and containers would then run as root)
 #   -h, --help            this help
 set -euo pipefail
@@ -48,11 +59,13 @@ case "$OS" in
   *) printf 'Unsupported OS: %s. On Windows use deploy/install.ps1 (PowerShell).\n' "$OS" >&2; exit 1;;
 esac
 
-CS_DIR="${CS_DIR:-}"; CS_PORT="${CS_PORT:-}"; CS_BIND="${CS_BIND:-}"
-CS_REPO="${CS_REPO:-$DEFAULT_REPO}"; CS_BRANCH="${CS_BRANCH:-main}"
+CS_DIR="${CS_DIR:-}"; CS_PORT="${CS_PORT:-}"; CS_BIND="${CS_BIND:-}"; CS_MEDIA="${CS_MEDIA:-}"
+CS_REPO="${CS_REPO:-}"; CS_BRANCH="${CS_BRANCH:-}"; CS_RESTORE="${CS_RESTORE:-}"
 CS_TARBALL="${CS_TARBALL:-}"; CS_SOURCE="${CS_SOURCE:-}"; CS_MODEL_URL="${CS_MODEL_URL:-${CS_MODEL:-}}"
-CS_PREFIX="${CS_PREFIX:-}"; CS_GPU_IDS="${CS_GPU_IDS:-}"; CS_SERVICES="${CS_SERVICES:-}"
-CS_YES="${CS_YES:-0}"; CS_UPDATER="${CS_UPDATER:-}"; DRY="${CS_DRY_RUN:-0}"
+CS_PREFIX="${CS_PREFIX:-}"; CS_GPU_IDS="${CS_GPU_IDS:-}"; CS_TRACK_GPUS="${CS_TRACK_GPUS:-}"; CS_SERVICES="${CS_SERVICES:-}"
+CS_YES="${CS_YES:-0}"; CS_UPDATER="${CS_UPDATER:-}"; CS_DOCKER_GROUP="${CS_DOCKER_GROUP:-0}"; DRY="${CS_DRY_RUN:-0}"
+CS_SITE="${CS_SITE:-}"; CS_SITE="${CS_SITE%/}"      # set by get.sh: the downloads site this was started from
+CS_PUSH="${CS_PUSH:-}"                              # set by push.sh: the folder it uploaded (Client builds next to the code)
 MODE_CPU=""; [ "${CS_CPU:-0}" = "1" ] && MODE_CPU=cpu
 WORKER_IMAGE="${CS_WORKER_IMAGE:-}"; USE_IMAGES=0; INSTALL_DOCKER=0
 UNINSTALL=0; PURGE=0; KEEP_IMAGES=0; REPLACE_APP=0; ALLOW_ROOT=0; CS_MODEL_SHA256="${CS_MODEL_SHA256:-}"
@@ -60,6 +73,7 @@ need_arg() { if [ $# -lt 2 ] || [ -z "$2" ]; then printf 'option %s needs a valu
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir) need_arg "$@"; CS_DIR="$2"; shift 2;;
+    --media) need_arg "$@"; CS_MEDIA="$2"; shift 2;;
     --port) need_arg "$@"; CS_PORT="$2"; shift 2;;
     --bind) need_arg "$@"; CS_BIND="$2"; shift 2;;
     --repo) need_arg "$@"; CS_REPO="$2"; shift 2;;
@@ -67,9 +81,11 @@ while [ $# -gt 0 ]; do
     --tarball) need_arg "$@"; CS_TARBALL="$2"; shift 2;;
     --source) need_arg "$@"; CS_SOURCE="$2"; shift 2;;
     --model) need_arg "$@"; CS_MODEL_URL="$2"; shift 2;;
+    --restore) need_arg "$@"; CS_RESTORE="$2"; shift 2;;
     --cpu) MODE_CPU=cpu; shift;;
     --gpu) MODE_CPU=gpu; shift;;
     --gpu-ids) need_arg "$@"; CS_GPU_IDS="$2"; shift 2;;
+    --track-gpus) need_arg "$@"; CS_TRACK_GPUS="$2"; shift 2;;
     --prefix) need_arg "$@"; CS_PREFIX="$2"; shift 2;;
     --services) need_arg "$@"; CS_SERVICES="$2"; shift 2;;
     --no-worker) CS_SERVICES="api,web"; shift;;
@@ -77,6 +93,7 @@ while [ $# -gt 0 ]; do
     --use-images) USE_IMAGES=1; shift;;
     --updater) CS_UPDATER=y; shift;;
     --no-updater) CS_UPDATER=n; shift;;
+    --docker-group) CS_DOCKER_GROUP=1; shift;;
     --install-docker) INSTALL_DOCKER=1; shift;;
     --yes|-y) CS_YES=1; shift;;
     --dry-run) DRY=1; shift;;
@@ -91,21 +108,24 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "$PURGE" = 1 ] && [ "$UNINSTALL" = 0 ] && { printf -- '--purge only goes with --uninstall\n' >&2; exit 2; }
+case "$CS_TRACK_GPUS" in ""|none|0|1|0,1|1,0) ;; *) printf -- '--track-gpus: 0,1 or none (%s)\n' "$CS_TRACK_GPUS" >&2; exit 2;; esac
 
 # ---------------------------------------------------------------- helpers
 if [ -t 1 ]; then B=$'\033[1m'; Y=$'\033[33m'; R=$'\033[31m'; G=$'\033[32m'; C=$'\033[36m'; D=$'\033[2m'; N=$'\033[0m'
 else B=""; Y=""; R=""; G=""; C=""; D=""; N=""; fi
-bold() { printf '%s%s%s\n' "$B" "$*" "$N"; }
-info() { printf '  %s\n' "$*"; }
-warn() { printf '%s! %s%s\n' "$Y" "$*" "$N"; }
+# (|| :  a write that a signal interrupts, seen with macOS' bash 3.2 on a busy machine, mustn't end the install)
+bold() { printf '%s%s%s\n' "$B" "$*" "$N" || :; }
+info() { printf '  %s\n' "$*" || :; }
+warn() { printf '%s! %s%s\n' "$Y" "$*" "$N" || :; }
 die()  { printf '%sx %s%s\n' "$R" "$*" "$N" >&2; exit 1; }
 # a missing prerequisite: stop (or, in --dry-run, note it and carry on so the rest can be shown)
 need() { if [ "$DRY" = 1 ]; then warn "[dry-run] would stop here: $*"; else die "$*"; fi; }
 have() { command -v "$1" >/dev/null 2>&1; }
 tty_ok() { { true </dev/tty; } 2>/dev/null; }
+asks() { [ "$CS_YES" != 1 ] && tty_ok; }     # somebody is there to answer
 ask() {  # ask "question" default -> answer on stdout (reads the terminal even when piped from curl)
   local q="$1" d="$2" a=""
-  if [ "$CS_YES" = "1" ] || ! tty_ok; then echo "$d"; return; fi
+  if ! asks; then echo "$d"; return; fi
   printf '%s [%s]: ' "$q" "$d" >/dev/tty
   read -r a </dev/tty || true
   echo "${a:-$d}"
@@ -156,10 +176,59 @@ ver_ge() {  # ver_ge A B: version A >= B (no sort -V; works with macOS' bash 3.2
   done
   return 0
 }
-free_gb() { df -Pk "$1" 2>/dev/null | awk 'NR==2 {printf "%d", $4/1048576}'; }
-env_get() { if [ -f "$CS_DIR/.env" ]; then { grep -E "^$1=" "$CS_DIR/.env" 2>/dev/null || true; } | tail -1 | cut -d= -f2-; fi; }
+free_gb() { { df -Pk "$1" 2>/dev/null || true; } | awk 'NR==2 {printf "%d", $4/1048576}'; }
+sum256() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
+stamp() { date +%Y%m%d-%H%M%S; }
+expand() { case "$1" in "~") echo "$HOME";; "~"/*) echo "$HOME/${1#\~/}";; /*) echo "$1";; *) echo "$(pwd)/$1";; esac; }   # -> an absolute path
+near() { local p="$1"; while [ ! -d "$p" ] && [ "$p" != / ]; do p="$(dirname "$p")"; done; echo "$p"; }                    # the folder itself, or its closest parent that exists
+mount_of() { { df -Pk "$(near "$1")" 2>/dev/null || true; } | awk 'NR==2 {m=$6; for (i=7; i<=NF; i++) m=m " " $i; print m}'; }
+is_dir() { [ -d "$1" ] || { [ -n "$SUDO" ] && sudo -n test -d "$1" 2>/dev/null; }; }
 
+# .env and install.conf are read as text, never run.
+ENV_TEXT=""; ENV_TAKE=0
+load_env() {  # .env -> ENV_TEXT (through sudo when it belongs to somebody else: an install made by another user)
+  ENV_TEXT=""; [ -f "$CS_DIR/.env" ] || return 0
+  if [ -r "$CS_DIR/.env" ]; then ENV_TEXT="$(cat "$CS_DIR/.env")"; return 0; fi
+  info "$CS_DIR/.env belongs to another user: reading it with sudo"
+  if [ -n "$SUDO" ] && { sudo -n true 2>/dev/null || { asks && sudo -v </dev/tty; }; } && ENV_TEXT="$(sudo cat "$CS_DIR/.env")"; then ENV_TAKE=1
+  else need "can't read $CS_DIR/.env. Run this as the user who owns $CS_DIR, or as one who may use sudo."; fi
+}
+val_in() {  # val_in KEY TEXT: the last KEY=value line, quotes off
+  local v; v="$(printf '%s\n' "$2" | sed -n "s/^\(export \)\{0,1\}$1=//p" | tail -n 1)"
+  case "$v" in \"*\") v="${v#\"}"; v="${v%\"}";; \'*\') v="${v#\'}"; v="${v%\'}";; esac
+  printf '%s' "$v"
+}
+env_get() { val_in "$1" "$ENV_TEXT"; }
+CONF_TEXT=""
+conf_get() { val_in "$1" "$CONF_TEXT"; }
+
+GT=""; SUDO_PID=""
+cleanup() { if [ -n "$GT" ]; then rm -f "$GT"; fi; if [ -n "$SUDO_PID" ]; then kill "$SUDO_PID" 2>/dev/null || true; fi; }
+trap cleanup EXIT
 SUDO=""; [ "$(id -u)" -ne 0 ] && have sudo && SUDO="sudo"
+keep_sudo() {  # the password is typed once: renew it until this script ends (a build takes longer than sudo remembers)
+  if [ -z "$SUDO" ] || [ -n "$SUDO_PID" ] || [ "$DRY" = 1 ]; then return 0; fi
+  if ! sudo -n true 2>/dev/null; then
+    asks || return 0                                     # nobody to type it: the step that needs root says so
+    info "sudo asks for your password once, now:"
+    sudo -v </dev/tty || die "Without root nothing was changed. This needs it for: $ROOT_FOR"
+  fi
+  ( while kill -0 $$ 2>/dev/null && sudo -n -v 2>/dev/null; do sleep 50; done ) >/dev/null 2>&1 </dev/null &
+  SUDO_PID=$!
+}
+cmd_link() {  # where the `cyber-scout` command goes (a second copy, --prefix cs-test: cyber-scout-cs-test)
+  case "$CS_PREFIX" in cyber-scout*) ;; *) printf '%s/cyber-scout-%s' "${CS_BIN_DIR:-/usr/local/bin}" "$CS_PREFIX"; return;; esac
+  printf '%s/%s' "${CS_BIN_DIR:-/usr/local/bin}" "$CS_PREFIX"
+}
+W=$((COLS - 23)); [ "$W" -ge 40 ] || W=40
+row() { printf '    %s%-13s%s %s\n' "$D" "$1" "$N" "$2" || :; }   # row LABEL TEXT (commands stay on one line: copyable)
+prose() {  # prose LABEL TEXT: like row, but long text wraps under itself
+  local l first=1
+  while IFS= read -r l; do
+    if [ "$first" = 1 ]; then row "$1" "$l"; first=0; else row "" "$l"; fi
+  done < <(printf '%s\n' "$2" | fold -s -w "$W")
+}
+
 HOST_UID="${SUDO_UID:-$(id -u)}"; HOST_GID="${SUDO_GID:-$(id -g)}"
 HOST_USER="${SUDO_USER:-$(id -un)}"
 if [ "$HOST_UID" = 0 ] && [ "$UNINSTALL" = 0 ] && [ "$ALLOW_ROOT" = 0 ]; then
@@ -178,8 +247,11 @@ as_user() {  # run as the invoking user (matters only when this script itself ru
 ARCH="$(uname -m)"; case "$ARCH" in x86_64|amd64) ARCH=amd64;; arm64|aarch64) ARCH=arm64;; esac
 IS_WSL=0; [ "$OS" = Linux ] && grep -qi microsoft /proc/version 2>/dev/null && IS_WSL=1
 
-[ -n "$CS_DIR" ] || CS_DIR="$DEFAULT_DIR"
-case "$CS_DIR" in "~"/*) CS_DIR="$HOME/${CS_DIR#\~/}";; /*) ;; *) CS_DIR="$(pwd)/$CS_DIR";; esac
+# started from an installed copy (<folder>/app/deploy/install.sh): that install is the one meant
+SELF=""; case "${BASH_SOURCE[0]:-}" in *install.sh) [ -f "${BASH_SOURCE[0]}" ] && SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)";; esac
+if [ -z "$CS_DIR" ] && [ "${SELF%/app/deploy}" != "$SELF" ] && [ -f "${SELF%/app/deploy}/.env" ]; then CS_DIR="${SELF%/app/deploy}"; fi
+DIR_GIVEN=1; [ -n "$CS_DIR" ] || { DIR_GIVEN=0; CS_DIR="$DEFAULT_DIR"; }
+CS_DIR="$(expand "$CS_DIR")"
 
 bold "Cyber-Scout installer$([ "$DRY" = 1 ] && echo " (dry run: nothing is changed)")"
 info "$( [ "$OS" = Darwin ] && echo "macOS $(sw_vers -productVersion 2>/dev/null || true)" || echo "Linux$([ "$IS_WSL" = 1 ] && echo " (WSL)")" ), $ARCH, user $HOST_USER ($HOST_UID:$HOST_GID)"
@@ -194,7 +266,7 @@ docker_check() {
     DOCKER=(sudo docker); DOCKER_SUDO=1; DOCKER_OK=1; return 0
   fi
   if [ "$OS" = Linux ] && [ -n "$SUDO" ] && tty_ok && [ "$CS_YES" != 1 ]; then
-    info "Your user can't reach Docker directly (not in the 'docker' group), so Docker commands will use sudo."
+    info "$HOST_USER can't use Docker directly (not in the 'docker' group), so this uses sudo for it."
     # shellcheck disable=SC2024  # stdin from the terminal is for sudo's password prompt
     if sudo docker info >/dev/null 2>&1 </dev/tty; then DOCKER=(sudo docker); DOCKER_SUDO=1; DOCKER_OK=1; return 0; fi
   fi
@@ -222,10 +294,6 @@ if [ "$drc" = 1 ]; then
       tmp="$(mktemp)"; run curl -fsSL https://get.docker.com -o "$tmp"
       run $SUDO sh "$tmp"; rm -f "$tmp"
       run $SUDO systemctl enable --now docker || true
-      if [ "$HOST_USER" != root ]; then
-        run $SUDO usermod -aG docker "$HOST_USER" || true
-        info "Added $HOST_USER to the 'docker' group (takes effect at your next login; until then sudo is used)."
-      fi
       if [ "$DRY" = 0 ]; then set +e; docker_check; drc=$?; set -e; fi
     else
       info "Install it (e.g. curl -fsSL https://get.docker.com | sudo sh), or re-run with --install-docker."
@@ -243,7 +311,7 @@ if [ "$DOCKER_OK" != 1 ] && have docker; then
     fi
     [ "$DOCKER_OK" = 1 ] || need "start Docker Desktop (Applications -> Docker), wait until it says 'running', and re-run"
   else
-    need "Docker is installed but not reachable. Is the daemon running (sudo systemctl start docker)? Is your user in the 'docker' group (sudo usermod -aG docker $HOST_USER, then log in again)?"
+    need "Docker is installed but not reachable. Is the daemon running (sudo systemctl start docker)? This user may need sudo for it: run this in a terminal, so sudo can ask for the password."
   fi
 fi
 if [ "$DOCKER_OK" = 1 ]; then
@@ -263,6 +331,7 @@ dc() {  # docker compose in the stack folder (GIT_SHA labels the build with the 
 
 # ================================================================ uninstall
 if [ "$UNINSTALL" = 1 ]; then
+  load_env
   [ -n "$CS_PREFIX" ] || CS_PREFIX="$(env_get CS_PREFIX)"; CS_PREFIX="${CS_PREFIX:-cyber-scout}"
   [ -f "$CS_DIR/docker-compose.yml" ] || [ "$DRY" = 1 ] || die "$CS_DIR doesn't look like a Cyber-Scout install (no docker-compose.yml). Use --dir DIR."
   bold "Removing Cyber-Scout ($CS_PREFIX) from $CS_DIR"
@@ -281,6 +350,10 @@ if [ "$UNINSTALL" = 1 ]; then
         run "${DOCKER[@]}" rmi "$img" >/dev/null 2>&1 || true
       done
     fi
+  fi
+  LINK="$(cmd_link)"                                  # the `cyber-scout` command, when it is this install's
+  if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$CS_DIR/app/deploy/cyber-scout" ]; then
+    if [ -w "${LINK%/*}" ]; then run rm -f "$LINK"; else run $SUDO rm -f "$LINK" || warn "couldn't remove $LINK"; fi
   fi
   if [ "$PURGE" = 1 ]; then
     md="$(env_get MEDIA_DIR)"
@@ -307,14 +380,117 @@ if [ "$UNINSTALL" = 1 ]; then
   return 0
 fi
 
-# ================================================================ install / update
+# ================================================================ install / update: look around and ask (changes nothing)
+# ---------------------------------------------------------------- an older Cyber-Scout on this machine?
+used_on() { local f; f="$(ls -t "$1"/data/app.db "$1"/data/app.db-wal "$1"/data/worker-status.json 2>/dev/null | head -n 1 || true)"; if [ -n "$f" ]; then date -r "$f" +%Y-%m-%d 2>/dev/null || true; fi; }
+n_matches() { { find "$1/data/events" -path '*/matches/*.json' 2>/dev/null || true; } | wc -l | tr -d ' '; }
+env_of() { val_in "$2" "$(cat "$1/.env" 2>/dev/null || true)"; }
+watch_find() {  # watch_find ARGS...: find, given up after 10 seconds (a slow or sleeping disk must not hang this)
+  local out pid i=0
+  out="$(mktemp)"
+  find "$@" >"$out" 2>/dev/null </dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+  kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+  cat "$out"; rm -f "$out"
+}
+disks() {  # "free GB<TAB>mount" of every real disk of this machine, the one with the most room first
+  local t=(); have timeout && t=(timeout 10)
+  { "${t[@]+"${t[@]}"}" df -PkT 2>/dev/null || true; } | awk '
+    NR > 1 && $2 ~ /^(ext[234]|xfs|btrfs|zfs|f2fs|jfs|reiserfs|bcachefs|ntfs3?|fuseblk|fuse\.mergerfs|nfs4?|cifs|smb3)$/ && !seen[$1]++ {
+      m = $7; for (i = 8; i <= NF; i++) m = m " " $i
+      if (m ~ /^\/(boot|efi|snap|run|media|proc|sys|dev|var\/lib\/docker|var\/snap)(\/|$)/) next   # (removable disks are never a default)
+      printf "%d\t%s\n", $5 / 1048576, m }' | sort -rn
+}
+read_only() { awk -v m="$1" '$2 == m && $4 ~ /(^|,)ro(,|$)/ {f = 1} END {exit !f}' /proc/mounts 2>/dev/null; }
+big_disk() {  # a disk with at least 5 times the room of the install folder's, "GB<TAB>mount"
+  local free here g m
+  free="$(free_gb "$(near "$CS_DIR")")"; here="$(mount_of "$CS_DIR")"; [ "${free:-0}" -gt 0 ] || free=1
+  while IFS=$'\t' read -r g m; do
+    if [ "$m" != "$here" ] && [ "$g" -ge $((free * 5)) ] && ! read_only "$m"; then printf '%s\t%s\n' "$g" "$m"; return 0; fi
+  done < <(disks)
+  return 1
+}
+n_videos() { { find "$1" -maxdepth 3 -name '20[0-9][0-9][a-z]*_*.mp4' 2>/dev/null || true; } | wc -l | tr -d ' '; }
+like_media() {  # looks like our video folder: <competition>/<match>.mp4, or live/ recordings
+  [ -d "$1" ] && { [ -d "$1/live" ] || [ -n "$(find "$1" -maxdepth 2 -name '20[0-9][0-9][a-z]*_*.mp4' -print 2>/dev/null | head -n 1)" ]; }
+}
+find_media() {  # find_media OLDPATH: the video folder of an old install whose disk is mounted somewhere else now
+  local g m t f
+  while IFS=$'\t' read -r g m; do                              # the end of the old path on another disk (/mnt/old/x/media -> /srv/new/x/media)
+    t="${1#/}"
+    while [ -n "$t" ]; do
+      if [ "$m/$t" != "$1" ] && like_media "$m/$t"; then echo "$m/$t"; return 0; fi
+      case "$t" in */*) t="${t#*/}";; *) t="";; esac
+    done
+  done < <(disks)
+  while IFS=$'\t' read -r g m; do                              # else by what is in it
+    f="$(watch_find "$m" -mindepth 1 -maxdepth 6 -type f -name '20[0-9][0-9][a-z]*_*.mp4' | head -n 1 || true)"
+    if [ -n "$f" ] && like_media "$(dirname "$(dirname "$f")")"; then dirname "$(dirname "$f")"; return 0; fi
+  done < <(disks)
+  return 1
+}
+FOUND=()
+find_installs() {  # FOUND = the folders with a Cyber-Scout compose file next to a used data/ (CS_FIND_ROOTS: where to look)
+  local r f d p roots=()
+  for r in ${CS_FIND_ROOTS:-$([ "$OS" = Darwin ] && echo "/opt $HOME" || echo "/opt /srv /mnt /data /home /var/lib /media")}; do
+    [ -d "$r" ] && roots+=("$r")
+  done
+  [ "${#roots[@]}" -gt 0 ] || return 0
+  while IFS= read -r f; do
+    d="$(cd "$(dirname "$f")" 2>/dev/null && pwd -P)" || continue
+    grep -qs 'cyber-scout' "$f" && [ -e "$d/data/app.db" ] || continue
+    if [ -n "$CS_PREFIX" ]; then p="$(env_of "$d" CS_PREFIX)"; [ "${p:-cyber-scout}" = "$CS_PREFIX" ] || continue; fi
+    for p in "${FOUND[@]:-}"; do [ "$p" = "$d" ] && continue 2; done
+    FOUND+=("$d")
+  done < <(watch_find "${roots[@]}" -mindepth 1 -maxdepth 5 \
+    \( -name node_modules -o -name .git -o -name lost+found \
+       -o -name Library -o -name Documents -o -name Desktop -o -name Downloads -o -name Pictures -o -name Movies -o -name Music \) \
+    -prune -o -type f -name docker-compose.yml -print)
+}
+describe() {  # describe DIR: what is in it, in one or two lines
+  local d="$1" n day md; n="$(n_matches "$d")"; day="$(used_on "$d")"; md="$(env_of "$d" MEDIA_DIR)"
+  info "    last used ${day:-?}, $n matches tracked, robot detector: $([ -s "$d/data/models/robot.onnx" ] && echo yes || echo missing)$([ -f "$d/.env" ] || echo ", its .env is missing")"
+  case "$md" in /*) info "    match video in $md$(is_dir "$md" || echo "  (that folder is gone)")";; esac
+}
+if [ "$DIR_GIVEN" = 0 ] && [ ! -f "$CS_DIR/.env" ]; then
+  find_installs
+  if [ "${#FOUND[@]}" -gt 0 ]; then
+    echo
+    bold "There is a Cyber-Scout server on this machine already"
+    i=0; for d in "${FOUND[@]}"; do i=$((i + 1)); info "$([ "${#FOUND[@]}" -gt 1 ] && echo "$i) ")$B$d$N"; describe "$d"; done
+    if ! asks; then
+      for d in "${FOUND[@]}"; do
+        m="$(env_of "$d" MEDIA_DIR)"; case "$m" in /*) if is_dir "$m"; then m=""; else m="$(find_media "$m" || echo "DIR")"; fi;; *) m="";; esac
+        info "to use it:                $B--dir $d${m:+ --media $m}$([ -n "$CS_TARBALL$CS_SOURCE" ] || [ -d "$d/app/.git" ] || echo " --replace-app")$N"
+      done
+      info "for a new, empty server:  $B--dir $DEFAULT_DIR$N"
+      need "Not picking one by itself. Run this again with one of those lines."
+    else
+      info "Using it keeps its accounts, notes, results and settings. Only the code and the containers are new."
+      if [ "${#FOUND[@]}" = 1 ]; then
+        if yes_no "Use it? (n = make a new, empty server)" y; then CS_DIR="${FOUND[0]}"; DIR_GIVEN=1; fi
+      else
+        for _ in 1 2 3; do
+          pick="$(ask "Which one? (1-${#FOUND[@]}, or n = make a new, empty server)" 1)"
+          case "$pick" in
+            n|N|no) break;;
+            [1-9]) if [ "$pick" -le "${#FOUND[@]}" ]; then CS_DIR="${FOUND[$((pick - 1))]}"; DIR_GIVEN=1; break; fi;;
+          esac
+          warn "Type a number from 1 to ${#FOUND[@]}, or n."
+        done
+      fi
+    fi
+    echo
+  fi
+fi
+
+# ---------------------------------------------------------------- folder
 EXISTING=0; [ -f "$CS_DIR/.env" ] && EXISTING=1
-if [ "$EXISTING" = 0 ]; then
-  CS_DIR="$(ask "Install folder" "$CS_DIR")"
-  case "$CS_DIR" in "~"/*) CS_DIR="$HOME/${CS_DIR#\~/}";; /*) ;; *) CS_DIR="$(pwd)/$CS_DIR";; esac
+if [ "$EXISTING" = 0 ] && [ "$DIR_GIVEN" = 0 ]; then
+  CS_DIR="$(expand "$(ask "Install folder" "$CS_DIR")")"
   [ -f "$CS_DIR/.env" ] && EXISTING=1
 fi
-[ "$EXISTING" = 1 ] && info "existing install in $CS_DIR: updating it (data/ and .env are kept)"
 # A new install into a folder that already holds something else: ask first (the containers would take over a data/
 # folder there, ownership included). Leftovers of an earlier Cyber-Scout attempt are fine.
 if [ "$EXISTING" = 0 ] && [ -d "$CS_DIR" ] && [ -n "$(ls -A "$CS_DIR" 2>/dev/null)" ] \
@@ -322,9 +498,23 @@ if [ "$EXISTING" = 0 ] && [ -d "$CS_DIR" ] && [ -n "$(ls -A "$CS_DIR" 2>/dev/nul
   warn "$CS_DIR isn't empty and isn't a Cyber-Scout install. It holds:"
   find "$CS_DIR" -mindepth 1 -maxdepth 1 2>/dev/null | sed -n '1,8s#^.*/#    #p'
   info "Nothing there would be deleted, but app/, data/, docker-compose.yml and .env would be added or taken over."
-  if [ "$CS_YES" = 1 ] || ! tty_ok; then need "pick an empty or new folder with --dir DIR"
+  if ! asks; then need "pick an empty or new folder with --dir DIR"
   else yes_no "Install into it anyway?" n || die "Nothing was changed. Pick another folder (--dir DIR)."; fi
 fi
+load_env
+CONF_TEXT="$(cat "$CS_DIR/install.conf" 2>/dev/null || true)"
+HAS_DATA=0; [ -e "$CS_DIR/data/app.db" ] && HAS_DATA=1
+# files of a user who isn't on this machine any more (the system was reinstalled): they go to the user running this
+NEW_OWNER=0
+if [ "$EXISTING" = 1 ] && [ "$OS" = Linux ] && have getent; then
+  p="$(env_get PUID)"; p="${p:-1000}"
+  [ "$p" != "$HOST_UID" ] && ! getent passwd "$p" >/dev/null 2>&1 && NEW_OWNER=1
+fi
+RUN_UID="$HOST_UID"; RUN_GID="$HOST_GID"                        # who the containers run as
+if [ "$EXISTING" = 1 ] && [ "$NEW_OWNER" = 0 ]; then
+  p="$(env_get PUID)"; RUN_UID="${p:-1000}"; p="$(env_get PGID)"; RUN_GID="${p:-1000}"
+fi
+
 # what this run sets explicitly (everything else comes from an existing .env or the defaults)
 SET_PORT="$CS_PORT"; SET_BIND="$CS_BIND"; SET_PREFIX="$CS_PREFIX"; SET_GPU_IDS="$CS_GPU_IDS"
 [ -n "$CS_PREFIX" ] || CS_PREFIX="$(env_get CS_PREFIX)"; CS_PREFIX="${CS_PREFIX:-cyber-scout}"
@@ -332,7 +522,6 @@ SET_PORT="$CS_PORT"; SET_BIND="$CS_BIND"; SET_PREFIX="$CS_PREFIX"; SET_GPU_IDS="
 [ -n "$CS_BIND" ] || CS_BIND="$(env_get WEB_BIND)"; CS_BIND="${CS_BIND:-0.0.0.0}"
 [ -n "$CS_PORT" ] || CS_PORT="$(env_get WEB_PORT)"; CS_PORT="${CS_PORT:-7560}"
 case "$CS_PORT" in ''|*[!0-9]*) die "bad port: $CS_PORT";; esac
-
 # Never take over another stack: compose project names are global, so the same prefix from another folder would
 # recreate *those* containers.
 SAME_STACK=0
@@ -355,14 +544,60 @@ if [ -n "$CS_SERVICES" ]; then
 fi
 WITH_WORKER=1
 if [ -n "$SERVICES" ]; then case " $SERVICES " in *" worker "*|*" recorder "*) ;; *) WITH_WORKER=0;; esac; fi
+if [ -n "$CS_RESTORE" ]; then
+  CS_RESTORE="$(expand "$CS_RESTORE")"
+  [ -f "$CS_RESTORE" ] || need "--restore: no such file: $CS_RESTORE"
+fi
+
+# ---------------------------------------------------------------- where match video goes
+abs_media() { case "$1" in /*) echo "$1";; ./*) echo "$CS_DIR/${1#./}";; *) echo "$CS_DIR/$1";; esac; }
+MEDIA_NOTE=""; SET_MEDIA=""; OWN_MEDIA="$(env_get MEDIA_DIR)"; OWN_MEDIA="${OWN_MEDIA:-./data/media}"
+ask_media() {  # which disk: only asked when there is a choice worth making
+  local b g m
+  if b="$(big_disk)"; then
+    IFS=$'\t' read -r g m <<<"$b"
+    echo
+    info "Match video is the big part: about 2 GB for every hour of a recorded stream, 100 MB for every match."
+    info "$(printf '%-24s %5s GB free   (%s)' "$(mount_of "$CS_DIR")" "$(free_gb "$(near "$CS_DIR")")" "where $CS_DIR is")"
+    info "$(printf '%-24s %5s GB free' "$m" "$g")"
+    SET_MEDIA="$(ask "Where should match video go?" "${m%/}/$CS_PREFIX/media")"
+    [ "$SET_MEDIA" = ./data/media ] || SET_MEDIA="$(expand "$SET_MEDIA")"
+  else SET_MEDIA=./data/media; fi
+}
+if [ -n "$CS_MEDIA" ]; then
+  SET_MEDIA="$(expand "$CS_MEDIA")"
+  [ "$EXISTING" = 1 ] && [ "$SET_MEDIA" != "$(abs_media "$OWN_MEDIA")" ] && [ -n "$(ls -A "$(abs_media "$OWN_MEDIA")" 2>/dev/null)" ] \
+    && MEDIA_NOTE="The videos in $(abs_media "$OWN_MEDIA") stay there: move them with 'cyber-scout move-media' instead if you want them along."
+elif [ "$EXISTING" = 1 ]; then
+  case "$OWN_MEDIA" in
+    /*) if ! is_dir "$OWN_MEDIA"; then
+          echo
+          warn "Its video folder is gone: $OWN_MEDIA"
+          if new="$(find_media "$OWN_MEDIA")"; then
+            info "This looks like it, on another disk: $B$new$N ($(n_videos "$new") match videos)"
+            if ! asks; then need "Run this again with --media $new (or another folder for match video)."; SET_MEDIA="$new"
+            elif yes_no "Use that?" y; then SET_MEDIA="$new"; fi
+          elif ! asks; then need "Run this again with --media DIR: where match video should go now."
+          else info "No other folder with match videos was found on this machine."; fi
+          [ -n "$SET_MEDIA" ] || ask_media
+          [ "$SET_MEDIA" = "$OWN_MEDIA" ] && SET_MEDIA=""
+        fi;;
+  esac
+else
+  # an old folder without its .env, videos inside: they stay where they are
+  if like_media "$CS_DIR/data/media"; then SET_MEDIA=./data/media; else ask_media; fi
+fi
+case "$SET_MEDIA" in *[:\#\$\"\'\\]*) die "the video folder can't have : # \$ quotes or backslashes in its name: $SET_MEDIA";; esac
+MEDIA="$(abs_media "${SET_MEDIA:-$OWN_MEDIA}")"
+MEDIA_FREE="$(free_gb "$(near "$MEDIA")")"
 
 # ---------------------------------------------------------------- GPU
 # Every card is tried in a small test container, passed the way compose will pass it: first the NVIDIA hook
 # (--gpus device=N; compose driver "nvidia"), then CDI (--device nvidia.com/gpu=N; driver "cdi", GPU_DRIVER=cdi in
-# .env). On some hosts the hook can't add one card's device rules while CDI works (atomosserver's hardened kernel:
+# .env). On some hosts the hook can't add one card's device rules while CDI works (seen on a hardened kernel:
 # GPU 1, "failed to add device rules: unable to generate new device filter program"). CDI hands the worker one card;
 # a list like 0,1 needs the hook for every card.
-GPU=0; GPU_COUNT=0; GPU_DRV=""; GPU_ERR=""; GPU_NOTES=""; GPU_TESTED=0; GT=""
+GPU=0; GPU_COUNT=0; GPU_DRV=""; GPU_ERR=""; GPU_NOTES=""; GPU_TESTED=0
 GPU_NAME=(); GPU_HOW=(); GPU_WHY=(); GPU_CDI_WHY=()
 ENV_DRV="$(env_get GPU_DRIVER)"
 gpu_why() {  # gpu_why FILE: a short reason from a failed test container's output
@@ -418,6 +653,7 @@ cdi_refresh() {  # regenerate that spec with sudo; the old file stays next to it
   $SUDO mkdir -p "$(dirname "$f")" && $SUDO install -m 0644 "$tmp/nvidia.${f##*.}" "$f"
   local rc=$?; $SUDO rm -rf "$tmp"; return $rc
 }
+gpu_short() { printf '%s' "${GPU_NAME[$1]:-}" | sed -E 's/^(NVIDIA +)?(GeForce +)?//'; }   # RTX 3060
 gpu_table() {
   local i w=0 s
   for ((i = 0; i < GPU_COUNT; i++)); do [ "${#GPU_NAME[i]}" -gt "$w" ] && w="${#GPU_NAME[i]}"; done
@@ -448,11 +684,49 @@ gpu_pick_ok() {  # gpu_pick_ok IDS: 0 = usable as GPU_IDS (sets GPU_DRV); else G
   return 1
 }
 
+
+# A second card: the main worker hands all tracking to the "processor" services while one is alive (WORKER_TRACK=auto,
+# live/worker.py), so a match on each of two cards is one job on both (PROCESSORS_GPU0=1 and PROCESSORS_GPU1=1).
+TRACK=""; TRACK_ASKED=0                        # TRACK: "" = as it is, "0,1" | "0" | "1" | none
+CORES="$( (nproc || getconf _NPROCESSORS_ONLN) 2>/dev/null | head -n 1 | tr -cd '0-9' || true)"; CORES="${CORES:-1}"
+track_ask() {
+  local i okc="" def=n
+  [ "$TRACK_ASKED" = 0 ] || return 0
+  TRACK_ASKED=1
+  for i in 0 1; do [ -n "${GPU_HOW[i]:-}" ] && okc="$okc${okc:+,}$i"; done
+  if [ -n "$CS_TRACK_GPUS" ]; then
+    TRACK="$CS_TRACK_GPUS"; [ "$TRACK" = 1,0 ] && TRACK=0,1
+    if [ "$TRACK" != none ]; then
+      for i in ${TRACK//,/ }; do [ -n "${GPU_HOW[i]:-}" ] || need "--track-gpus $TRACK: GPU $i doesn't work in containers here (${GPU_WHY[i]:-${GPU_CDI_WHY[i]:-there is no such card}})"; done
+    fi
+    return 0
+  fi
+  [ "$okc" = 0,1 ] && [ "$WITH_WORKER" = 1 ] || return 0
+  # on a server that has been running: only when asked, and never over a choice made before
+  if [ -n "$(env_get PROCESSORS_GPU0)$(env_get PROCESSORS_GPU1)" ] || { [ "$EXISTING" = 1 ] && ! asks; }; then return 0; fi
+  echo
+  info "Both cards work. With both, two matches are tracked at the same time, so a full queue empties about twice as fast."
+  info "Each match keeps about 8-10 CPU cores busy; this machine has $CORES.$([ "$CORES" -lt 16 ] && echo " That is few for two at once.")"
+  [ "$CORES" -ge 16 ] && def=y
+  if yes_no "Track a match on each card at the same time?" "$def"; then TRACK=0,1; fi
+}
+card_way() {  # card_way N: DRIVER + ID to write for card N, when compose would pass it in another way than its test did
+  local i="$1" how="${GPU_HOW[$1]:-}" drv id now_drv now_id
+  [ -n "$how" ] || return 0
+  now_id="$(env_get "PROCESSOR_GPU${i}_ID")"
+  case "$now_id" in ""|"$i"|"nvidia.com/gpu=$i") ;; *) return 0;; esac      # set by hand to another card: leave it
+  if [ "$how" = cdi ]; then drv=cdi; id="nvidia.com/gpu=$i"; else drv=nvidia; id="$i"; fi
+  now_drv="$(env_get "PROCESSOR_GPU${i}_DRIVER")"; [ -n "$now_drv" ] || now_drv="$(env_get PROCESSOR_GPU_DRIVER)"
+  [ -n "$now_drv" ] || now_drv="${GPU_DRV:-nvidia}"
+  [ -n "$now_id" ] || { now_id="$i"; [ -n "$GPU_DRV" ] && now_id="nvidia.com/gpu=$i"; }
+  if [ "$now_drv" != "$drv" ] || [ "$now_id" != "$id" ]; then echo "$drv $id"; fi
+}
+
 if [ "$OS" = Darwin ]; then
   info "macOS: CPU mode (Docker Desktop on a Mac has no CUDA). Each match takes ~4x longer than on an NVIDIA GPU."
 elif [ "$MODE_CPU" = cpu ]; then
   info "CPU mode (asked for)"
-elif [ "$MODE_CPU" = "" ] && [ "$EXISTING" = 1 ] && grep -q '^COMPOSE_FILE=.*docker-compose.cpu.yml' "$CS_DIR/.env" 2>/dev/null; then
+elif [ "$MODE_CPU" = "" ] && [[ "$(env_get COMPOSE_FILE)" == *docker-compose.cpu.yml* ]]; then
   info "CPU mode (from .env; re-run with --gpu to switch to the GPU)"
 elif have nvidia-smi && nvidia-smi -L >/dev/null 2>&1; then
   while IFS= read -r l; do GPU_NAME+=("$l"); done < <(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null)
@@ -468,7 +742,7 @@ elif have nvidia-smi && nvidia-smi -L >/dev/null 2>&1; then
       GPU=1; for ((i = 0; i < GPU_COUNT; i++)); do info "  GPU $i  ${GPU_NAME[i]}  (not tested)"; done
     else
       info "testing which cards containers can use (a small test container per card)"
-      GT="$(mktemp)"; trap 'rm -f "$GT"' EXIT
+      GT="$(mktemp)"
       dk image inspect python:3.12-slim >/dev/null 2>&1 || dk pull -q python:3.12-slim >/dev/null 2>&1 || true
       gpu_probe; GPU_TESTED=1
       # a card the hook can't pass and whose CDI list is stale or missing: offer to (re)generate that list
@@ -486,7 +760,7 @@ elif have nvidia-smi && nvidia-smi -L >/dev/null 2>&1; then
         warn "$cdi_why."
         info "Refreshing that list usually fixes it. With sudo, this runs:  nvidia-ctk cdi generate --output=$spec"
         info "The current file is kept as $(basename "$spec").bak-<time>. No container restarts and nothing else changes."
-        if [ "$CS_YES" != 1 ] && tty_ok && yes_no "Refresh the CDI device list now?" y; then
+        if asks && yes_no "Refresh the CDI device list now?" y; then
           if cdi_refresh "$spec"; then
             info "refreshed $spec; testing again"
             gpu_probe cdi; gpu_table
@@ -524,9 +798,8 @@ if [ "$GPU" = 1 ]; then
   else
     okl="$(gpu_ok_list)"; first="${okl%%,*}"
     [ -n "$want" ] && warn "$from is $want, which won't work: $GPU_ERR"
-    if [ "$CS_YES" != 1 ] && tty_ok && { [ -n "$want" ] || [ "$okl" != "$first" ]; }; then
-      info "The worker tracks matches on one card (a list like 0,1 passes the others in too, e.g. for preview"
-      info "encoding). To track two matches at once, add a job on another card later (PROCESSORS_GPU0 / PROCESSORS_GPU1)."
+    [ -n "$want" ] || track_ask                     # with both cards in use there is nothing left to pick
+    if asks && [ "$TRACK" != 0,1 ] && { [ -n "$want" ] || [ "$okl" != "$first" ]; }; then
       hint="$okl"; [ "$okl" = "$first" ] && hint="only $first works"
       for try in 1 2 3 4 5; do
         pick="$(ask "Which GPU should the worker use ($hint)" "$first")"
@@ -538,18 +811,12 @@ if [ "$GPU" = 1 ]; then
       need "Pick a card that works ($okl): --gpu-ids N, or re-run in a terminal to choose. Nothing was changed."
     else
       CS_GPU_IDS="$first"; gpu_pick_ok "$first" || true
-      [ "$GPU_COUNT" -gt 1 ] && info "using GPU $first (the first card that works in containers; --gpu-ids N picks another)"
+      [ "$GPU_COUNT" -gt 1 ] && [ "$TRACK" != 0,1 ] && info "using GPU $first (the first card that works in containers; --gpu-ids N picks another)"
     fi
   fi
   [ "$CS_GPU_IDS" != "$ENV_IDS" ] && SET_GPU_IDS="$CS_GPU_IDS"
-  info "worker + recorder: GPU $CS_GPU_IDS$([ "$GPU_DRV" = cdi ] && echo " (through CDI: GPU_DRIVER=cdi)")"
-  # extra tracking jobs follow GPU_DRIVER; a card that needs CDI while the worker's doesn't needs it spelled out
-  for ((i = 0; i < GPU_COUNT && i < 2; i++)); do
-    if [ "$GPU_DRV" != cdi ] && [ "${GPU_HOW[i]:-}" = cdi ] && [ -z "$(env_get PROCESSOR_GPU_DRIVER)" ]; then
-      info "${D}(GPU $i works only through CDI: an extra tracking job there needs PROCESSORS_GPU$i=1 plus"
-      info " PROCESSOR_GPU_DRIVER=cdi and PROCESSOR_GPU${i}_ID=nvidia.com/gpu=$i in .env)$N"
-    fi
-  done
+  info "main worker + recorder: GPU $CS_GPU_IDS$([ "$GPU_DRV" = cdi ] && echo " (through CDI: GPU_DRIVER=cdi)")"
+  [ "$GPU_TESTED" = 0 ] || track_ask
 elif [ "$DOCKER_OK" = 1 ] && [ -n "$CV" ] && ! ver_ge "$CV" 2.24.4; then
   need "CPU-only mode needs Docker Compose >= 2.24.4 (you have $CV). Update Docker."
 fi
@@ -579,7 +846,7 @@ if [ "$DOCKER_OK" = 1 ]; then
     if [ "$FREE" -lt "$NEED_GB" ]; then
       warn "Less than $NEED_GB GB free for Docker images ($WHERE). The worker image alone is ~3.5 GB and the"
       warn "build needs room on top; a full disk breaks the build and other containers."
-      yes_no "Continue anyway?" y || die "Free some space (docker image ls / docker image rm <unused>), then re-run."
+      yes_no "Continue anyway?" y || die "Nothing was changed. Free some space (docker image ls / docker image rm <unused>), then re-run."
     fi
   fi
   MEM="$(dk info --format '{{.MemTotal}}' 2>/dev/null || echo 0)"
@@ -601,8 +868,6 @@ port_busy() {  # 0 = something listens on port $1 (or a container publishes it)
 our_port() {  # our own web container already publishes it (a re-run)
   [ "$SAME_STACK" = 1 ] && dk port "$CS_PREFIX-web" 80 2>/dev/null | grep -q ":$1\$"
 }
-if [ -z "$SET_PORT" ] && [ "$EXISTING" = 0 ]; then CS_PORT="$(ask "Web port" "$CS_PORT")"; SET_PORT="$CS_PORT"; fi
-case "$CS_PORT" in ''|*[!0-9]*) die "bad port: $CS_PORT";; esac
 if port_busy "$CS_PORT" && ! our_port "$CS_PORT"; then
   alt="$CS_PORT"; while [ "$alt" -lt $((CS_PORT + 100)) ]; do alt=$((alt + 1)); port_busy "$alt" || break; done
   warn "Port $CS_PORT is already in use on this machine."
@@ -610,27 +875,196 @@ if port_busy "$CS_PORT" && ! our_port "$CS_PORT"; then
   case "$CS_PORT" in ''|*[!0-9]*) die "bad port: $CS_PORT";; esac
   port_busy "$CS_PORT" && ! our_port "$CS_PORT" && need "port $CS_PORT is in use too (--port N)"
 fi
-info "web port $CS_PORT on $CS_BIND"
 
-# ---------------------------------------------------------------- folder
-if [ ! -d "$CS_DIR" ]; then
-  if [ "$DRY" = 1 ]; then run mkdir -p "$CS_DIR"
-  elif mkdir -p "$CS_DIR" 2>/dev/null; then :
-  else
-    [ -n "$SUDO" ] || [ "$(id -u)" -eq 0 ] || die "can't create $CS_DIR (no permission, no sudo). Use --dir somewhere you can write."
-    info "Creating $CS_DIR needs root (sudo); it's then handed to $HOST_USER so nothing else needs root."
-    run $SUDO mkdir -p "$CS_DIR"
-    run $SUDO chown "$HOST_UID:$HOST_GID" "$CS_DIR"
+# ---------------------------------------------------------------- docker group (never without a yes: it is as good as root)
+JOIN_GROUP=0; IN_GROUP=1
+if [ "$DOCKER_SUDO" = 1 ]; then
+  IN_GROUP=0; id -nG "$HOST_USER" 2>/dev/null | tr ' ' '\n' | grep -qx docker && IN_GROUP=1     # (added, not signed in again yet)
+  if [ "$IN_GROUP" = 0 ] && have usermod; then
+    if [ "$CS_DOCKER_GROUP" = 1 ]; then JOIN_GROUP=1
+    elif asks; then
+      echo
+      info "Docker needs sudo here, because $HOST_USER isn't in the 'docker' group."
+      info "  yes: changing settings and updating from the web app work, and docker needs no password any more."
+      info "       It also means that everything $HOST_USER runs can control this whole machine, like root."
+      info "  no:  all of Cyber-Scout still works. Docker commands and updates are done here, with sudo."
+      yes_no "Add $HOST_USER to the docker group?" n && JOIN_GROUP=1
+    fi
   fi
 fi
-if [ -d "$CS_DIR" ] && [ ! -w "$CS_DIR" ]; then
-  info "$CS_DIR isn't writable by $HOST_USER: taking ownership with sudo"
-  run $SUDO chown "$HOST_UID:$HOST_GID" "$CS_DIR"
+
+# ---------------------------------------------------------------- one-click updates (optional host updater, Linux)
+WANT_UPDATER=0; UPDATER_HAVE=0; UPDATER_NO=""
+if [ "$OS" = Darwin ]; then UPDATER_NO="run this installer again (updating from the web app needs Linux with systemd)"
+elif [ "$IS_WSL" = 1 ] || ! have systemctl || [ ! -d "${CS_SYSTEMD_DIR:-/run/systemd/system}" ]; then UPDATER_NO="run this installer again (no systemd here, so not from the web app)"
+elif [ -f "/etc/systemd/system/$CS_PREFIX-updater.service" ] || [ -f "$HOME/.config/systemd/user/$CS_PREFIX-updater.service" ]; then UPDATER_HAVE=1
+elif [ "$CS_UPDATER" = n ]; then UPDATER_NO="cyber-scout update, on this machine"
+elif [ "$IN_GROUP" = 0 ] && [ "$JOIN_GROUP" = 0 ]; then UPDATER_NO="cyber-scout update, on this machine (from the web app it needs the docker group)"
+elif [ "$CS_UPDATER" = y ]; then WANT_UPDATER=1
+elif asks; then
+  echo
+  info "Updating and changing server settings from the web app needs a small helper on this machine (a systemd service"
+  info "that runs as $HOST_USER and does only that)."
+  if yes_no "Install it?" y; then WANT_UPDATER=1; else UPDATER_NO="cyber-scout update, on this machine"; fi
+else UPDATER_NO="cyber-scout update, on this machine (--updater adds updating from the web app)"; fi
+
+# ---------------------------------------------------------------- the robot detector (the code doesn't come with one)
+MODEL="$CS_DIR/data/models/robot.onnx"
+MODEL_FROM="$CS_MODEL_URL"
+if [ ! -s "$MODEL" ] && [ -z "$MODEL_FROM" ]; then      # look for one on this machine
+  for d in "$CS_DIR/data/models" "${CS_PUSH:-}" "${SELF:-}" "$(pwd)" "$HOME" "$HOME/Downloads" "${FOUND[@]:-}"; do
+    [ -n "$d" ] || continue
+    [ -d "$d/data/models" ] && d="$d/data/models"
+    for f in "$d"/robot*.onnx; do if [ -s "$f" ]; then MODEL_FROM="$f"; break 2; fi; done
+  done
 fi
+
+# ---------------------------------------------------------------- where the code comes from
+gh_slug() {  # owner/repo of a GitHub URL (https or ssh), else empty
+  echo "$1" | sed -nE 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+)$#\2#p' | sed 's/\.git$//'
+}
+SITE_RE='^https?://[][A-Za-z0-9.:_-]+$'                       # ] first: literal in a bracket expression
+FROM="$(conf_get SOURCE)"; CODE=""; HAD_APP=0; [ -e "$CS_DIR/app" ] && HAD_APP=1
+if [ -n "$CS_SOURCE" ]; then
+  CODE=source; [ -d "$CS_SOURCE" ] || need "--source: no such folder: $CS_SOURCE"
+elif [ -n "$CS_TARBALL" ]; then CODE=tarball
+elif [ -z "$CS_REPO" ]; then                                   # nothing said: the same place as last time
+  case "$FROM" in
+    site) CS_SITE="${CS_SITE:-$(conf_get SITE)}"; [[ "$CS_SITE" =~ $SITE_RE ]] && CODE=site;;
+    tarball) CS_TARBALL="$(conf_get TARBALL)"; case "$CS_TARBALL" in http://*|https://*) CODE=tarball;; *) CS_TARBALL=""; [ "$HAD_APP" = 1 ] && CODE=keep;; esac;;
+    push|source) [ "$HAD_APP" = 1 ] && CODE=keep;;
+    git) CS_REPO="$(conf_get REPO)"; [ -n "$CS_BRANCH" ] || CS_BRANCH="$(conf_get BRANCH)";;
+  esac
+fi
+CS_REPO="${CS_REPO:-$DEFAULT_REPO}"; CS_BRANCH="${CS_BRANCH:-main}"
+SWAP=0                                                         # an app/ that is no git checkout: kept as app.bak-<time>
+if [ -z "$CODE" ]; then
+  if [ -d "$CS_DIR/app/.git" ] && have git; then CODE=fetch
+  else
+    CODE=clone
+    if [ "$HAD_APP" = 1 ]; then
+      SWAP=1
+      asks || [ "$REPLACE_APP" = 1 ] || need "$CS_DIR/app isn't a git checkout (copied by hand?). Run this again with --replace-app: it is kept as app.bak-<time>, the new code comes from $CS_REPO."
+    fi
+    have git || [ -n "$(gh_slug "$CS_REPO")" ] || need "git is required for $CS_REPO (Debian/Ubuntu: sudo apt install git; macOS: xcode-select --install)"
+  fi
+fi
+# (the code folder of an older install that nobody recorded: it may have been changed by hand)
+case "$CODE" in tarball|site) if [ "$HAD_APP" = 1 ] && [ -z "$FROM" ] && [ ! -d "$CS_DIR/app/.git" ]; then SWAP=1; fi;; esac
+OLD_APP=""; [ "$SWAP" = 0 ] || OLD_APP="; the old app/ folder is kept as app.bak-<time>"
+case "$CODE" in
+  source) CODE_TEXT="copied from $CS_SOURCE";;
+  tarball) CODE_TEXT="$([ -n "$CS_PUSH" ] && echo "from your laptop (push.sh)" || { [ -n "$CS_SITE" ] && echo "from $CS_SITE"; } || echo "from $CS_TARBALL")$OLD_APP";;
+  site) CODE_TEXT="the newest from $CS_SITE$OLD_APP";;
+  keep) CODE_TEXT="stays as it is$(v="$(conf_get VERSION)"; [ -n "$v" ] && echo " ($v)"). It came from $([ "$FROM" = push ] && echo "a laptop: for new code run deploy/push.sh there" || echo "a file: for new code add --tarball or --source")";;
+  *) CODE_TEXT="the newest from ${CS_REPO%.git}$([ "$CS_BRANCH" = main ] || echo " ($CS_BRANCH)")$OLD_APP";;
+esac
+
+# ---------------------------------------------------------------- the plan, and one yes
+PAUSED=0; case "$(env_get PAUSE_PROCESSING)" in ""|0) ;; *) PAUSED=1;; esac
+need_root() { ROOT_FOR="$ROOT_FOR${ROOT_FOR:+, }$1"; }
+ROOT_FOR=""
+TAKE_DIR=0; TAKE_APP=0; TAKE_MEDIA=0
+if [ -d "$CS_DIR" ]; then
+  [ -w "$CS_DIR" ] || TAKE_DIR=1
+  { [ "$HAD_APP" = 1 ] && [ ! -w "$CS_DIR/app" ]; } && TAKE_APP=1
+elif [ ! -w "$(near "$CS_DIR")" ]; then TAKE_DIR=1; fi
+if [ "$OS" = Linux ]; then
+  if is_dir "$MEDIA"; then
+    if [ "$NEW_OWNER" = 1 ] || { [ "$RUN_UID" = "$HOST_UID" ] && [ ! -w "$MEDIA" ]; }; then TAKE_MEDIA=1; fi
+  else case "$MEDIA" in "$CS_DIR"/*) ;; *) [ -w "$(near "$MEDIA")" ] || TAKE_MEDIA=1;; esac; fi
+fi
+if [ "$DOCKER_SUDO" = 1 ]; then need_root "Docker"; fi
+if [ "$TAKE_DIR" = 1 ]; then need_root "making $CS_DIR and handing it to $HOST_USER"; fi
+if [ "$TAKE_APP" = 1 ] || [ "$ENV_TAKE" = 1 ] || [ "$NEW_OWNER" = 1 ]; then need_root "handing the old files to $HOST_USER"; fi
+if [ "$TAKE_MEDIA" = 1 ]; then need_root "the video folder"; fi
+if [ "$JOIN_GROUP" = 1 ]; then need_root "the docker group"; fi
+if [ "$WANT_UPDATER" = 1 ]; then need_root "the update helper"; fi
+LINK="$(cmd_link)"; LINK_TO="$CS_DIR/app/deploy/cyber-scout"; LINK_DO=0; CMD="bash $LINK_TO"
+if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$LINK_TO" ]; then CMD="${LINK##*/}"
+elif { [ ! -e "$LINK" ] && [ ! -L "$LINK" ]; } || { [ -L "$LINK" ] && [ ! -e "$LINK" ]; }; then      # free, or a dead link of a folder that is gone
+  if [ -w "${LINK%/*}" ]; then LINK_DO=1
+  elif [ "$OS" = Linux ] && [ -d "${LINK%/*}" ] && { [ "$(id -u)" -eq 0 ] || [ -n "$SUDO" ]; }; then
+    LINK_DO=1; need_root "the ${LINK##*/} command"
+  fi
+  [ "$LINK_DO" = 0 ] || CMD="${LINK##*/}"
+fi
+
+lan_ip() {  # this machine's address on its own network
+  local i=""
+  case "$CS_BIND" in 0.0.0.0|""|"::"|"[::]") ;; *) echo "$CS_BIND"; return;; esac
+  if [ "$OS" = Darwin ]; then
+    i="$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}' || true)"
+    ipconfig getifaddr "${i:-en0}" 2>/dev/null || ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true
+  else
+    i="$( (ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}') || true)"
+    [ -n "$i" ] || i="$( (hostname -I 2>/dev/null | awk '{print $1}') || true)"
+    echo "$i"
+  fi
+}
+IP="$(lan_ip)"; SRV="http://${IP:-localhost}:$CS_PORT"
+gpu_text() {
+  local i t=""
+  if [ "$GPU" = 0 ]; then echo "none used: the CPU tracks (about 20 minutes a match instead of 3-6)"; return; fi
+  case "$TRACK" in
+    0,1) t="a match on each at the same time: GPU 0 ($(gpu_short 0)) and GPU 1 ($(gpu_short 1))";;
+    0|1) t="matches on GPU $TRACK ($(gpu_short "$TRACK"))";;
+    *) for i in ${CS_GPU_IDS//,/ }; do t="$t${t:+ and }GPU $i$([ -n "$(gpu_short "$i")" ] && echo " ($(gpu_short "$i"))")"; done
+       [ -z "$(env_get PROCESSORS_GPU0)$(env_get PROCESSORS_GPU1)" ] || [ "$TRACK" = none ] || t="$t, plus the extra jobs already set in .env";;
+  esac
+  echo "$t"
+}
+echo
+bold "The plan"
+if [ "$EXISTING" = 1 ]; then
+  prose "Folder" "$CS_DIR: the server that is there ($(n_matches "$CS_DIR") matches tracked$(d="$(used_on "$CS_DIR")"; [ -n "$d" ] && echo ", last used $d")). Accounts, notes, results and settings stay."
+elif [ "$HAS_DATA" = 1 ]; then prose "Folder" "$CS_DIR: its data/ (accounts, notes, $(n_matches "$CS_DIR") matches) stays, the missing .env is written new"
+else prose "Folder" "$CS_DIR (new), $(free_gb "$(near "$CS_DIR")") GB free"; fi
+prose "Match video" "$MEDIA$([ -n "$MEDIA_FREE" ] && echo ", $MEDIA_FREE GB free")$({ [ "$EXISTING" = 1 ] && [ -z "$SET_MEDIA" ]; } || is_dir "$MEDIA" || echo " (new folder)")"
+[ -z "$MEDIA_NOTE" ] || prose "" "$MEDIA_NOTE"
+row "Address" "$SRV"
+prose "Tracking" "$(gpu_text)"
+if [ -s "$MODEL" ]; then row "Detector" "there already"
+elif [ -n "$MODEL_FROM" ]; then prose "Detector" "from $MODEL_FROM"
+elif [ -n "$CS_RESTORE" ] || [ "$CODE" = site ]; then row "Detector" "from the $([ "$CODE" = site ] && echo site || echo backup), if it has one"
+else prose "Detector" "MISSING: robot.onnx, the file that finds the robots in the video. Nothing on this machine looks like it. Everything but tracking works without it."; fi
+prose "Code" "$CODE_TEXT"
+[ -z "$CS_RESTORE" ] || prose "Restore" "$CS_RESTORE goes into $CS_DIR/data$([ "$HAS_DATA" = 1 ] && echo "; what is there now is kept next to it, not deleted")"
+if [ "$UPDATER_HAVE" = 1 ]; then row "Updates" "from the web app, as now"
+elif [ "$WANT_UPDATER" = 1 ]; then row "Updates" "from the web app (Admin -> Updates)"
+else prose "Updates" "$UPDATER_NO"; fi
+[ "$JOIN_GROUP" = 0 ] || prose "Docker group" "$HOST_USER joins it (as good as root on this machine)"
+[ -z "$ROOT_FOR" ] || prose "Uses sudo for" "$ROOT_FOR"
+if [ "$PAUSED" = 1 ]; then
+  echo
+  warn "Tracking is paused in its .env (PAUSE_PROCESSING=1), and stays paused:"
+  warn "no match is tracked until you press Resume in the web app, Admin -> Settings."
+fi
+echo
+if asks; then
+  yes_no "Go? This is the last question$([ "$WITH_WORKER" = 1 ] && [ -z "$WORKER_IMAGE" ] && [ "$USE_IMAGES" = 0 ] && echo "; the first build takes 5-20 minutes")" y \
+    || { info "Nothing was changed."; exit 1; }
+fi
+
+# ================================================================ do it
+[ -z "$ROOT_FOR" ] || keep_sudo
+if [ "$JOIN_GROUP" = 1 ]; then
+  if run $SUDO usermod -aG docker "$HOST_USER"; then
+    info "$HOST_USER is in the docker group now. Your own terminals notice after you sign out and in again; this run keeps using sudo."
+  else warn "couldn't add $HOST_USER to the docker group: going on with sudo"; WANT_UPDATER=0; UPDATER_NO="cyber-scout update, on this machine"; fi
+fi
+if [ "$TAKE_DIR$TAKE_APP$ENV_TAKE" != 000 ] && [ -z "$SUDO" ] && [ "$(id -u)" -ne 0 ]; then
+  die "$HOST_USER may not write to $CS_DIR, and there is no sudo here. Use --dir with a folder you can write."
+fi
+if [ "$TAKE_DIR" = 1 ]; then run $SUDO mkdir -p "$CS_DIR"; run $SUDO chown "$HOST_UID:$HOST_GID" "$CS_DIR"
+elif [ ! -d "$CS_DIR" ]; then run mkdir -p "$CS_DIR"; fi
 if [ "$OS" = Darwin ]; then
   case "$CS_DIR" in /Users/*|/Volumes/*|/private/*|/tmp/*) ;;
     *) warn "Docker Desktop only shares /Users, /Volumes, /private and /tmp by default; add $CS_DIR in Settings -> Resources -> File sharing.";; esac
 fi
+if [ "$ENV_TAKE" = 1 ]; then run $SUDO chown "$HOST_UID:$HOST_GID" "$CS_DIR/.env"; fi
+if [ "$TAKE_APP" = 1 ]; then run $SUDO chown -R "$HOST_UID:$HOST_GID" "$CS_DIR/app"; fi
+if [ "$NEW_OWNER" = 1 ]; then run $SUDO chown -R "$HOST_UID:$HOST_GID" "$CS_DIR"; fi
 echo
 bold "Installing into $CS_DIR"
 # the build's and start's output goes to install.log (on screen: one status line, and the end of it if a step fails)
@@ -643,13 +1077,11 @@ fi
 
 # ---------------------------------------------------------------- code
 GIT_SHA=""
-gh_slug() {  # owner/repo of a GitHub URL (https or ssh), else empty
-  echo "$1" | sed -nE 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+)$#\2#p' | sed 's/\.git$//'
-}
 have_ssh_key() { ls "$HOME"/.ssh/id_* >/dev/null 2>&1 || { have ssh-add && ssh-add -l >/dev/null 2>&1; }; }
-replace_app() {  # replace_app NEWDIR: swap in a fresh code tree (old one kept as app.prev until the stack is up)
+replace_app() {  # replace_app NEWDIR: swap in a fresh code tree (old one kept as app.prev until the stack is up; a copy made by hand for good)
   run rm -rf "$CS_DIR/app.prev"
-  [ -e "$CS_DIR/app" ] && run mv "$CS_DIR/app" "$CS_DIR/app.prev"
+  if [ "$SWAP" = 1 ]; then run mv "$CS_DIR/app" "$CS_DIR/app.bak-$(stamp)"
+  elif [ -e "$CS_DIR/app" ]; then run mv "$CS_DIR/app" "$CS_DIR/app.prev"; fi
   run mv "$1" "$CS_DIR/app"
 }
 from_tarball() {  # from_tarball PATH|URL
@@ -671,12 +1103,23 @@ from_tarball() {  # from_tarball PATH|URL
   [ -f "$top/deploy/docker-compose.yml" ] || { rm -rf "$tmp"; die "$f doesn't contain Cyber-Scout (no deploy/docker-compose.yml)"; }
   mv "$top" "$tmp/app"; replace_app "$tmp/app"; rm -rf "$tmp"
 }
-git_clone() {  # git_clone URL DEST
-  GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new" \
+from_site() {  # the site's newest code, checked against its SHA256SUMS (that catches a broken download; who may publish there is the site's business)
+  local d want
+  if [ "$DRY" = 1 ]; then run curl -fsSL --retry 3 -O "$CS_SITE/downloads/cyberscout-src.tar.gz"; return 0; fi
+  d="$(mktemp -d)"
+  curl -fsSL --retry 3 -o "$d/SHA256SUMS" "$CS_SITE/downloads/SHA256SUMS" && curl -fsSL --retry 3 -o "$d/cyberscout-src.tar.gz" "$CS_SITE/downloads/cyberscout-src.tar.gz" \
+    || { rm -rf "$d"; die "couldn't reach $CS_SITE, where this server got its code last time. The installed version keeps running. From GitHub instead: --repo $DEFAULT_REPO"; }
+  want="$(awk '$2 == "cyberscout-src.tar.gz" {print $1}' "$d/SHA256SUMS")"
+  [ -n "$want" ] && [ "$(sum256 "$d/cyberscout-src.tar.gz")" = "$want" ] || { rm -rf "$d"; die "the code from $CS_SITE doesn't match its checksum: not using it"; }
+  [ -n "$MODEL_FROM" ] || { CS_MODEL_SHA256="$(awk '$2 == "robot.onnx" {print $1}' "$d/SHA256SUMS")"; [ -z "$CS_MODEL_SHA256" ] || MODEL_FROM="$CS_SITE/downloads/robot.onnx"; }
+  GIT_SHA="$(curl -fsSL "$CS_SITE/downloads/VERSION" 2>/dev/null | cut -d' ' -f1 | tr -cd 'A-Za-z0-9' || true)"
+  from_tarball "$d/cyberscout-src.tar.gz"; rm -rf "$d"
+}
+git_clone() {  # git_clone URL DEST   (never asks for a login: the public repo needs none)
+  GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new" \
     as_user git -c core.autocrlf=false clone --quiet --depth 1 --branch "$CS_BRANCH" "$1" "$2"
 }
-if [ -n "$CS_SOURCE" ]; then
-  [ -d "$CS_SOURCE" ] || need "--source: no such folder: $CS_SOURCE"
+if [ "$CODE" = source ]; then
   info "copying the code from $CS_SOURCE"
   run mkdir -p "$CS_DIR/app"
   if [ "$DRY" = 1 ]; then run tar -C "$CS_SOURCE" -cf - . "| tar -C $CS_DIR/app -xf -"
@@ -685,9 +1128,14 @@ if [ -n "$CS_SOURCE" ]; then
         --exclude='__pycache__' --exclude=.env --exclude='*.key' --exclude=.roboflow_key -cf - . | tar -C "$CS_DIR/app" -xf -
   fi
   [ -d "$CS_SOURCE/.git" ] && GIT_SHA="$(git -C "$CS_SOURCE" rev-parse --short HEAD 2>/dev/null || true)"
-elif [ -n "$CS_TARBALL" ]; then
+elif [ "$CODE" = tarball ]; then
   from_tarball "$CS_TARBALL"
-elif [ -d "$CS_DIR/app/.git" ] && have git; then
+elif [ "$CODE" = site ]; then
+  info "downloading the newest code from $CS_SITE"
+  from_site
+elif [ "$CODE" = keep ]; then
+  info "the code stays as it is"
+elif [ "$CODE" = fetch ]; then
   info "updating the code (git fetch, branch $CS_BRANCH)"
   [ -z "$(as_user git -C "$CS_DIR/app" status --porcelain --untracked-files=no 2>/dev/null)" ] \
     || need "$CS_DIR/app has local changes that an update would overwrite (git -C $CS_DIR/app status); commit/stash them or move them away"
@@ -697,16 +1145,12 @@ elif [ -d "$CS_DIR/app/.git" ] && have git; then
   run as_user git -C "$CS_DIR/app" checkout --quiet -B "$CS_BRANCH" FETCH_HEAD
 else
   slug="$(gh_slug "$CS_REPO")"
-  if [ -e "$CS_DIR/app" ]; then
-    warn "$CS_DIR/app exists but isn't a git checkout (copied by hand?), so it can't be updated in place."
-    if [ "$REPLACE_APP" = 1 ] || { [ "$CS_YES" != 1 ] && yes_no "Replace it with a fresh copy from $CS_REPO (the old one is kept as app.bak-<time>)?" n; }; then
-      run mv "$CS_DIR/app" "$CS_DIR/app.bak-$(date +%Y%m%d-%H%M%S)"
-    else need "Left $CS_DIR/app alone. Re-run with --replace-app, or use --source DIR / --tarball to install that code."; fi
-  fi
   if have git; then
     info "downloading the code: git clone $CS_REPO ($CS_BRANCH)"
     tmp="$CS_DIR/.app.new"
-    if [ "$DRY" = 1 ]; then run git clone --depth 1 --branch "$CS_BRANCH" "$CS_REPO" "$CS_DIR/app"
+    if [ "$DRY" = 1 ]; then
+      [ "$SWAP" = 0 ] || run mv "$CS_DIR/app" "$CS_DIR/app.bak-$(stamp)"
+      run git clone --depth 1 --branch "$CS_BRANCH" "$CS_REPO" "$CS_DIR/app"
     else
       rm -rf "$tmp"
       if ! git_clone "$CS_REPO" "$tmp" 2>/dev/null; then
@@ -715,7 +1159,7 @@ else
           info "https clone failed (private repo?); trying SSH with your key: git@github.com:$slug.git"
           git_clone "git@github.com:$slug.git" "$tmp" || { rm -rf "$tmp"; die "couldn't clone $CS_REPO over https or SSH. Check the URL/branch and your GitHub access (ssh -T git@github.com)."; }
         else
-          die "couldn't clone $CS_REPO ($CS_BRANCH). Private repo? Add an SSH key to GitHub, or use --repo git@github.com:OWNER/REPO.git, or --tarball."
+          die "couldn't clone $CS_REPO ($CS_BRANCH). Is this machine online? From a laptop that has the code, 'bash deploy/push.sh user@this-machine' needs only ssh.$([ "$CS_REPO" = "$DEFAULT_REPO" ] || echo " A private repo needs an SSH key: --repo git@github.com:OWNER/REPO.git")"
         fi
       fi
       as_user git -C "$tmp" config core.autocrlf false
@@ -731,15 +1175,32 @@ fi
 if [ -z "$GIT_SHA" ] && [ -d "$CS_DIR/app/.git" ] && [ "$DRY" = 0 ]; then
   GIT_SHA="$(git -C "$CS_DIR/app" rev-parse --short HEAD 2>/dev/null || true)"
 fi
+[ -n "$GIT_SHA" ] || GIT_SHA="${CS_VERSION:-}"                  # (push.sh and get.sh know it)
+[ -n "$GIT_SHA" ] || [ "$CODE" != keep ] || GIT_SHA="$(conf_get VERSION)"
 [ -n "$GIT_SHA" ] && info "code version $GIT_SHA"
 if [ "$DRY" = 0 ] && [ ! -f "$CS_DIR/app/deploy/docker-compose.yml" ]; then die "$CS_DIR/app has no deploy/docker-compose.yml"; fi
 for f in docker-compose.yml docker-compose.cpu.yml; do
   if [ "$DRY" = 1 ]; then run cp "$CS_DIR/app/deploy/$f" "$CS_DIR/$f"; continue; fi
   if [ -f "$CS_DIR/$f" ] && ! cmp -s "$CS_DIR/app/deploy/$f" "$CS_DIR/$f"; then
-    bak="$f.bak-$(date +%Y%m%d-%H%M%S)"; cp -p "$CS_DIR/$f" "$CS_DIR/$bak"; info "previous $f saved as $bak"
+    bak="$f.bak-$(stamp)"; cp -p "$CS_DIR/$f" "$CS_DIR/$bak"; info "previous $f saved as $bak"
   fi
   cp "$CS_DIR/app/deploy/$f" "$CS_DIR/$f"
 done
+
+# where it came from: `cyber-scout update`, a re-run and the updater use it (read as text, never run)
+case "$CODE" in fetch|clone) src=git;; tarball) src=tarball; [ -z "$CS_SITE" ] || src=site; [ -z "$CS_PUSH" ] || src=push;; keep) src="$FROM";; *) src="$CODE";; esac
+conf="# How this Cyber-Scout was installed (written by install.sh). 'cyber-scout update' gets new code from the same place.
+SOURCE=$src
+SITE=$([ "$src" = site ] && echo "$CS_SITE")
+REPO=$([ "$src" = git ] && echo "$CS_REPO")
+BRANCH=$([ "$src" = git ] && echo "$CS_BRANCH")
+TARBALL=$([ "$src" = tarball ] && echo "$CS_TARBALL")
+VERSION=${GIT_SHA:-$(conf_get VERSION)}
+INSTALLED_AT=$(date '+%Y-%m-%d %H:%M:%S')
+# the disk match video is on: 'cyber-scout doctor' says when it isn't there
+MEDIA_MOUNT=$(mount_of "$MEDIA")"
+if [ "$DRY" = 1 ]; then printf '  %s[dry-run] write %s/install.conf (SOURCE=%s)%s\n' "$D" "$CS_DIR" "$src" "$N"
+else printf '%s\n' "$conf" > "$CS_DIR/install.conf"; fi
 
 # ---------------------------------------------------------------- .env (infrastructure only; app settings live in the app)
 # No secrets are needed here: the api creates the one-time setup code itself and stores everything else in data/.
@@ -756,10 +1217,15 @@ set_env() {  # set_env KEY VALUE: replace or append one line, keep everything el
   if [ "$DRY" = 1 ]; then printf '  %s[dry-run] .env: %s=%s%s\n' "$D" "$k" "$v" "$N"; return; fi
   if grep -qE "^$k=" "$f"; then
     awk -v k="$k" -v v="$v" 'BEGIN{FS=OFS="="} $1==k {print k "=" v; next} {print}' "$f" > "$f.tmp" && cat "$f.tmp" > "$f" && rm -f "$f.tmp"
-  else echo "$k=$v" >> "$f"; fi
+  else
+    [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"                  # (a last line without its line end)
+    echo "$k=$v" >> "$f"
+  fi
+  ENV_TEXT="$(cat "$f")"
 }
 del_env() { [ "$DRY" = 1 ] && { printf '  %s[dry-run] .env: remove %s%s\n' "$D" "$1" "$N"; return; }
-            grep -vE "^$1=" "$CS_DIR/.env" > "$CS_DIR/.env.tmp" || true; cat "$CS_DIR/.env.tmp" > "$CS_DIR/.env"; rm -f "$CS_DIR/.env.tmp"; }
+            grep -vE "^$1=" "$CS_DIR/.env" > "$CS_DIR/.env.tmp" || true; cat "$CS_DIR/.env.tmp" > "$CS_DIR/.env"; rm -f "$CS_DIR/.env.tmp"
+            ENV_TEXT="$(cat "$CS_DIR/.env")"; }
 if [ "$EXISTING" = 0 ]; then
   info "writing .env"
   envtext="$(
@@ -773,7 +1239,8 @@ if [ "$EXISTING" = 0 ]; then
     echo "PUID=$HOST_UID"
     echo "PGID=$HOST_GID"
     echo "TZ=$(detect_tz)"
-    echo "MEDIA_DIR=./data/media"
+    echo "# match videos and recordings; move them later with: cyber-scout move-media DIR"
+    echo "MEDIA_DIR=$SET_MEDIA"
     echo "YT_FORCE_IPV4=1"
     if [ "$GPU" = 1 ]; then
       echo "GPU_IDS=$CS_GPU_IDS"
@@ -785,6 +1252,7 @@ if [ "$EXISTING" = 0 ]; then
     [ -n "$PLATFORM" ] && echo "DOCKER_DEFAULT_PLATFORM=$PLATFORM"
     true
   )"
+  ENV_TEXT="$envtext"
   if [ "$DRY" = 1 ]; then printf '%s\n' "$envtext" | sed "s/^/  ${D}[dry-run] .env: /;s/\$/${N}/"
   else (umask 077; printf '%s\n' "$envtext" > "$CS_DIR/.env"); fi
 else
@@ -806,44 +1274,100 @@ else
     set_env COMPOSE_FILE "$CPU_FILES"; info "added the CPU-only override to .env"
   fi
   [ -n "$PLATFORM" ] && [ -z "$(env_get DOCKER_DEFAULT_PLATFORM)" ] && set_env DOCKER_DEFAULT_PLATFORM "$PLATFORM"
-  true
+  [ -n "$SET_MEDIA" ] && [ "$SET_MEDIA" != "$OWN_MEDIA" ] && set_env MEDIA_DIR "$SET_MEDIA"
+  if [ "$NEW_OWNER" = 1 ]; then set_env PUID "$HOST_UID"; set_env PGID "$HOST_GID"; fi
+fi
+# the cards: how each one has to be passed (so the extra jobs also work when they are switched on in the app later)
+if [ "$GPU_TESTED" = 1 ] && [ "$GPU" = 1 ]; then
+  for i in 0 1; do
+    way="$(card_way "$i")"
+    if [ -n "$way" ]; then set_env "PROCESSOR_GPU${i}_DRIVER" "${way% *}"; set_env "PROCESSOR_GPU${i}_ID" "${way#* }"; fi
+  done
+fi
+if [ -n "$TRACK" ]; then
+  for i in 0 1; do
+    n=0; [[ ",$TRACK," == *",$i,"* ]] && n=1
+    set_env "PROCESSORS_GPU$i" "$n"
+  done
+fi
+# a small disk for video: the recorder's defaults (60 GB a stream, 30 GB kept free) would fill it or never record
+if [ -n "$SET_MEDIA" ] && [ -n "$MEDIA_FREE" ] && [ "$MEDIA_FREE" -lt 90 ] && [ -z "$(env_get LIVE_BUDGET_GB)$(env_get LIVE_MIN_FREE_GB)" ]; then
+  room="$MEDIA_FREE"; [ "$(mount_of "$MEDIA")" != "$(mount_of "${DROOT:-$CS_DIR}")" ] || room=$((room - NEED_GB))
+  budget=$((room / 2)); [ "$budget" -ge 5 ] || budget=5
+  keepfree=$((room / 6)); [ "$keepfree" -ge 5 ] || keepfree=5
+  set_env LIVE_BUDGET_GB "$budget"; set_env LIVE_MIN_FREE_GB "$keepfree"
+  info "only $MEDIA_FREE GB free for video: the recorder keeps the last $budget GB of a stream (about $((budget / 2)) hours) and leaves $keepfree GB free"
+  info "(LIVE_BUDGET_GB / LIVE_MIN_FREE_GB in .env). For whole competitions use a bigger disk: $CMD move-media DIR"
 fi
 [ "$DRY" = 1 ] || chmod 600 "$CS_DIR/.env"
 
 # ---------------------------------------------------------------- data folder + robot detector
-run mkdir -p "$CS_DIR/data/models" "$CS_DIR/data/media" "$CS_DIR/data/site/api" "$CS_DIR/data/config"
+run mkdir -p "$CS_DIR/data/models" "$CS_DIR/data/downloads" "$CS_DIR/data/site/api" "$CS_DIR/data/config"
+make_media() {  # the video folder, writable by the user the containers run as (Docker would make a missing one as root)
+  local new="$MEDIA" s="" p
+  if ! is_dir "$MEDIA"; then
+    while [ ! -d "$(dirname "$new")" ]; do new="$(dirname "$new")"; done      # the first folder that has to be made
+    if [ "$TAKE_MEDIA" = 1 ]; then s="$SUDO"; fi
+    run $s mkdir -p "$MEDIA" || die "couldn't make the video folder $MEDIA"
+    if [ -n "$s" ] || [ "$(id -u)" -eq 0 ]; then run $s chown -R "$RUN_UID:$RUN_GID" "$new"; fi
+  elif [ "$TAKE_MEDIA" = 1 ]; then                                            # ours inside a folder that may hold more than ours
+    run $SUDO chown "$RUN_UID:$RUN_GID" "$MEDIA"
+    if [ "$NEW_OWNER" = 1 ]; then
+      for p in "$MEDIA"/live "$MEDIA"/20[0-9][0-9][a-z]*; do [ ! -d "$p" ] || run $SUDO chown -R "$RUN_UID:$RUN_GID" "$p"; done
+    fi
+  fi
+}
+make_media
 if [ "$(id -u)" -eq 0 ] && [ "$HOST_UID" != 0 ]; then  # running under sudo: hand the folder to the invoking user
-  run chown "$HOST_UID:$HOST_GID" "$CS_DIR" "$CS_DIR/.env" "$CS_DIR"/docker-compose*.yml "$CS_DIR/install.log" "$CS_DIR/data" \
-      "$CS_DIR/data/models" "$CS_DIR/data/media" "$CS_DIR/data/site" "$CS_DIR/data/site/api" "$CS_DIR/data/config"
+  run chown "$HOST_UID:$HOST_GID" "$CS_DIR" "$CS_DIR/.env" "$CS_DIR/install.conf" "$CS_DIR"/docker-compose*.yml "$CS_DIR/install.log" "$CS_DIR/data" \
+      "$CS_DIR/data/models" "$CS_DIR/data/downloads" "$CS_DIR/data/site" "$CS_DIR/data/site/api" "$CS_DIR/data/config"
   run chown -R "$HOST_UID:$HOST_GID" "$CS_DIR/app"
 fi
-MODEL="$CS_DIR/data/models/robot.onnx"
 if [ ! -s "$MODEL" ]; then
-  if [ -n "$CS_MODEL_URL" ]; then
+  if [ -n "$MODEL_FROM" ]; then
     got=0
-    if [[ "$CS_MODEL_URL" =~ ^https?:// ]]; then
+    if [[ "$MODEL_FROM" =~ ^https?:// ]]; then
       info "downloading the robot detector"
-      if run curl -fsSL --retry 3 -o "$MODEL.part" "$CS_MODEL_URL"; then got=1
-      else warn "couldn't download the detector from $CS_MODEL_URL"; fi
-    elif [ -f "$CS_MODEL_URL" ] || [ "$DRY" = 1 ]; then
-      info "copying the robot detector from $CS_MODEL_URL"; run cp "$CS_MODEL_URL" "$MODEL.part" && got=1
-    else warn "--model: no such file: $CS_MODEL_URL"; fi
+      if run curl -fsSL --retry 3 -o "$MODEL.part" "$MODEL_FROM"; then got=1
+      else warn "couldn't download the detector from $MODEL_FROM"; fi
+    elif [ -f "$MODEL_FROM" ] || [ "$DRY" = 1 ]; then
+      info "copying the robot detector from $MODEL_FROM"; run cp "$MODEL_FROM" "$MODEL.part" && got=1
+    else warn "--model: no such file: $MODEL_FROM"; fi
     if [ "$got" = 1 ] && [ -n "$CS_MODEL_SHA256" ] && [ "$DRY" = 0 ]; then
-      sum="$( (sha256sum "$MODEL.part" 2>/dev/null || shasum -a 256 "$MODEL.part") | awk '{print $1}')"
+      sum="$(sum256 "$MODEL.part")"
       if [ "$(echo "$sum" | tr 'A-F' 'a-f')" != "$(echo "$CS_MODEL_SHA256" | tr 'A-F' 'a-f')" ]; then
         got=0; warn "the detector's SHA-256 ($sum) doesn't match --model-sha256: not using it"
       else info "SHA-256 checked"; fi
     fi
     if [ "$got" = 1 ]; then run mv "$MODEL.part" "$MODEL"; else rm -f "$MODEL.part"; fi
   fi
-  if [ ! -s "$MODEL" ] && { [ "$DRY" = 0 ] || [ -z "$CS_MODEL_URL" ]; }; then
-    warn "No robot detector yet ($MODEL)."
-    info "The site, setup and accounts work without it, but matches won't be processed until it's there."
-    info "Copy robot.onnx from another Cyber-Scout server (data/models/robot.onnx) or ask your team for it, then"
-    info "  cp robot.onnx $MODEL     (or re-run with --model PATH|URL; no restart needed)"
+  if [ ! -s "$MODEL" ] && [ -z "$CS_RESTORE" ] && { [ "$DRY" = 0 ] || [ -z "$MODEL_FROM" ]; }; then
+    warn "No robot detector yet. Everything but tracking works without it."
   fi
 else
   info "robot detector: $MODEL"
+fi
+
+# ---------------------------------------------------------------- a backup to put in (before anything starts)
+if [ -n "$CS_RESTORE" ]; then
+  if [ "$DRY" = 1 ]; then run bash "$CS_DIR/app/deploy/cyber-scout" --dir "$CS_DIR" restore "$CS_RESTORE" --yes --no-start
+  else
+    if [ "$DOCKER_OK" = 1 ] && [ "$SAME_STACK" = 1 ]; then step "stopping the server for the restore" dc stop || true; fi
+    bash "$CS_DIR/app/deploy/cyber-scout" --dir "$CS_DIR" restore "$CS_RESTORE" --yes --no-start || die "the backup wasn't put in (see above); nothing was started"
+  fi
+fi
+
+# ---------------------------------------------------------------- the Client for laptops, handed out by this server at /downloads/
+DLS="$CS_DIR/app/deploy/client-downloads.sh"; CLIENTS=0
+if [ "$DRY" = 1 ]; then run bash "$DLS" --out "$CS_DIR/data/downloads"
+elif [ -f "$DLS" ]; then
+  from=()
+  if [ -n "$CS_PUSH" ]; then from=(--from "$CS_PUSH")
+  elif [[ "$CS_SITE" =~ $SITE_RE ]]; then from=(--from "$CS_SITE/downloads")
+  elif [ -n "$(gh_slug "$CS_REPO")" ] && [ "$CODE" != keep ]; then from=(--from "https://github.com/$(gh_slug "$CS_REPO")/releases/latest/download"); fi
+  if as_user bash "$DLS" --out "$CS_DIR/data/downloads" --version "$GIT_SHA" "${from[@]+"${from[@]}"}" >>"$LOG" 2>&1; then
+    CLIENTS=1; info "the Client for laptops is ready to hand out (/downloads/)"
+  else info "no Client programs for laptops here yet (later: $CMD clients FOLDER)"; fi
 fi
 
 # ---------------------------------------------------------------- build + start
@@ -889,6 +1413,7 @@ if [ -n "$BUILD" ]; then
 fi
 echo
 bold "Starting"
+DSUDO=""; [ "$DOCKER_SUDO" = 1 ] && DSUDO="sudo "
 UP_FAIL=0; DOWN=""; WHY=""; FIX=""
 up_why() {  # WHY + FIX for a failed `compose up`, from the last step's output in the log
   local t
@@ -907,11 +1432,11 @@ up_why() {  # WHY + FIX for a failed `compose up`, from the last step's output i
       WHY="Port $CS_PORT is taken by something else."; FIX="Re-run with --port N.";;
     *"is already in use by container"*)
       WHY="A container with one of these names already exists (another install?). It was left alone."
-      FIX="docker ps -a shows it; a second copy needs --prefix NAME and another --port.";;
+      FIX="${DSUDO}docker ps -a shows it; a second copy needs --prefix NAME and another --port.";;
     *"no space left on device"*)
       WHY="The disk is full."; FIX="Free some space (docker image ls, docker image rm <unused>), then re-run.";;
     *) WHY="$(printf '%s\n' "$t" | grep -i -E 'error|failed' | tail -n 1 | cut -c1-200 || true)"
-       FIX="cd $CS_DIR && docker compose ps, and the end of $LOG";;
+       FIX="$CMD doctor, and the end of $LOG";;
   esac
 }
 not_running() {  # the asked-for services that aren't running, "a, b"
@@ -953,18 +1478,13 @@ fi
 # the previous code (app.prev) goes only once everything runs
 [ "$OK" = 1 ] && [ "$UP_FAIL" = 0 ] && run rm -rf "$CS_DIR/app.prev"
 
-# ---------------------------------------------------------------- addresses + setup code
-IP=""
-if [ "$HOST" != 127.0.0.1 ] || [ "$CS_BIND" = 127.0.0.1 ]; then IP="$HOST"
-elif [ "$OS" = Darwin ]; then
-  IF="$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}' || true)"
-  IP="$(ipconfig getifaddr "${IF:-en0}" 2>/dev/null || true)"
-else
-  IP="$( (ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}') || true)"
-  [ -n "$IP" ] || IP="$( (hostname -I 2>/dev/null | awk '{print $1}') || true)"
+# ---------------------------------------------------------------- the cyber-scout command
+if [ "$LINK_DO" = 1 ]; then
+  s=""; [ -w "${LINK%/*}" ] || s="$SUDO"
+  if run $s ln -sfn "$LINK_TO" "$LINK"; then :; else CMD="bash $LINK_TO"; warn "couldn't make the ${LINK##*/} command; it works as: $CMD"; fi
 fi
-TS=""; [ "$CS_BIND" = 0.0.0.0 ] && have tailscale && TS="$(tailscale ip -4 2>/dev/null | head -1 || true)"
-SRV="http://${IP:-localhost}:$CS_PORT"
+
+# ---------------------------------------------------------------- the setup code (made by the api on its first start)
 CODEF="$CS_DIR/data/setup-code.txt"
 CODE=""
 if [ "$DRY" = 0 ]; then
@@ -973,64 +1493,43 @@ if [ "$DRY" = 0 ]; then
     [ -e "$CODEF" ] || { [ "$OK" = 1 ] && break; }; sleep 1
   done
 fi
+TS=""; [ "$CS_BIND" = 0.0.0.0 ] && have tailscale && TS="$(tailscale ip -4 2>/dev/null | head -1 || true)"
 
-# ---------------------------------------------------------------- one-click updates (optional host updater, Linux)
+# ---------------------------------------------------------------- one-click updates
 UPD="$CS_DIR/app/deploy/updater/install-updater.sh"
-UPDATER_OK=0
-if [ "$OS" = Darwin ]; then
-  echo; info "Updates: re-run this installer (the one-click updater in Admin -> Updates needs Linux + systemd)."
-elif [ -f "$UPD" ] || [ "$DRY" = 1 ]; then
-  if [ "$IS_WSL" = 0 ] && have systemctl && [ -d /run/systemd/system ]; then
-    if [ "$CS_YES" = "1" ]; then def="${CS_UPDATER:-n}"; else def="${CS_UPDATER:-y}"; fi
-    if [ "$EXISTING" = 1 ] && { [ -f "/etc/systemd/system/$CS_PREFIX-updater.service" ] || [ -f "$HOME/.config/systemd/user/$CS_PREFIX-updater.service" ]; }; then
-      info "updater already installed"; UPDATER_OK=1
-    elif [ "$CS_UPDATER" = n ]; then info "updater: skipped (later: sudo $UPD)"
-    else
-      echo
-      if yes_no "Install the updater for one-click updates in Admin -> Updates (systemd units; runs as $HOST_USER, needs sudo to install)?" "$def"; then
-        if [ "$(id -u)" -eq 0 ]; then run bash "$UPD" --stack "$CS_DIR" --yes && UPDATER_OK=1
-        elif [ -n "$SUDO" ]; then info "installing systemd units in /etc/systemd/system needs sudo"; run $SUDO bash "$UPD" --stack "$CS_DIR" --yes && UPDATER_OK=1
-        else run bash "$UPD" --stack "$CS_DIR" --user --yes && UPDATER_OK=1; fi
-        [ "$UPDATER_OK" = 1 ] || warn "the updater wasn't installed; updates work by re-running this installer (or later: sudo $UPD)"
-      else info "Skipped. Later: sudo $UPD   (remove: sudo $UPD --uninstall)"; fi
-    fi
+if [ "$UPDATER_HAVE" = 1 ] && [ -f "$CS_DIR/updater/cs-updater.py" ] && ! cmp -s "$CS_DIR/app/deploy/updater/cs-updater.py" "$CS_DIR/updater/cs-updater.py"; then
+  run as_user cp "$CS_DIR/app/deploy/updater/cs-updater.py" "$CS_DIR/updater/cs-updater.py" && info "the update helper is up to date too"
+fi
+if [ "$WANT_UPDATER" = 1 ]; then
+  u=(bash "$UPD" --stack "$CS_DIR" --yes); pre=(env "CS_UPD_SITE=$([ "$src" = site ] && echo "$CS_SITE" || true)" "CS_UPD_REMOTE=$CS_REPO" "CS_UPD_BRANCH=$CS_BRANCH")
+  ok=0
+  if [ "$DRY" = 1 ]; then run $SUDO "${pre[@]}" "${u[@]}"; ok=1
+  elif [ "$(id -u)" -eq 0 ] || [ -n "$SUDO" ]; then
+    $SUDO "${pre[@]}" "${u[@]}" >>"$LOG" 2>&1 && ok=1
+  else "${pre[@]}" "${u[@]}" --user >>"$LOG" 2>&1 && ok=1; fi
+  if [ "$ok" = 1 ]; then UPDATER_HAVE=1; info "updating from the web app is ready (Admin -> Updates)"
   else
-    info "No systemd here: skipping the one-click updater; update by re-running this installer."
+    warn "the update helper wasn't installed: $(sed $'s/\033\\[[0-9;]*m//g' "$LOG" | sed -n 's/^x //p' | tail -n 1)"
+    info "later: sudo $UPD --stack $CS_DIR   (until then: $CMD update)"
   fi
 fi
 
-# ---------------------------------------------------------------- summary (printed last, so it stays on screen)
-W=$((COLS - 23)); [ "$W" -ge 40 ] || W=40
-row() { printf '    %s%-13s%s %s\n' "$D" "$1" "$N" "$2"; }   # row LABEL TEXT (commands stay on one line: copyable)
-prose() {  # prose LABEL TEXT: like row, but long text wraps under itself
-  local l first=1
-  while IFS= read -r l; do
-    if [ "$first" = 1 ]; then row "$1" "$l"; first=0; else row "" "$l"; fi
-  done < <(printf '%s\n' "$2" | fold -s -w "$W")
-}
+# ---------------------------------------------------------------- the end block (printed last, so it stays on screen)
 UTF=0; case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}} $(locale charmap 2>/dev/null || true)" in *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) UTF=1;; esac
 HRW=$((COLS - 4)); [ "$HRW" -le 76 ] || HRW=76
-hr() { local c="=" i; [ "$UTF" = 1 ] && c="━"; printf '  %s' "$C"; for ((i = 0; i < HRW; i++)); do printf '%s' "$c"; done; printf '%s\n' "$N"; }
+hr() { local c="=" i; [ "$UTF" = 1 ] && c="━"; printf '  %s' "$C"; for ((i = 0; i < HRW; i++)); do printf '%s' "$c" || :; done; printf '%s\n' "$N" || :; }
+LINK_URL="$SRV"; [ -z "$CODE" ] || LINK_URL="$SRV/#/setup?code=$CODE"      # (what follows # never leaves the browser)
+if [ "$CS_BIND" = 127.0.0.1 ]; then HERE_ONLY="   (on this machine only: --bind 127.0.0.1)"; else HERE_ONLY=""; fi
 echo
-bold "Handy commands"
-row "Logs" "cd $CS_DIR && docker compose logs -f worker"
-if [ "$UPDATER_OK" = 1 ]; then row "Update" "Admin -> Updates in the web app, or re-run this installer"
-else row "Update" "re-run this installer"; fi
-row "Backup" "the whole $CS_DIR folder (data/ holds everything)"
-row "Uninstall" "bash $CS_DIR/app/deploy/install.sh --uninstall --dir $CS_DIR  (--purge deletes the data too)"
-[ "$DRY" = 1 ] || row "Install log" "$LOG"
-# installed with get.sh from a downloads site: each laptop gets the Client with one line, already pointed at this server
-SITE_RE='^https?://[][A-Za-z0-9.:_-]+$'                       # ] first: literal in a bracket expression
-if [ -n "${CS_SITE:-}" ] && [ "$CS_BIND" != 127.0.0.1 ] && [[ "$CS_SITE" =~ $SITE_RE ]]; then
-  echo
-  bold "Laptops and phones"
-  info "${D}The Client in one line: installs it, starts it at login and connects it to this server.$N"
-  row "macOS, Linux" "curl -fsSL $CS_SITE/downloads/get-client.sh | bash -s -- --server $SRV"
-  row "Windows" "\$env:CS_SERVER='$SRV'; irm $CS_SITE/downloads/get-client.ps1 | iex"
-  row "Phones" "open $SRV in the browser and add it to the home screen"
-  row "Sign-in key" "Admin -> Users -> Connection key: one string per person that connects a Client and signs it in"
-  row "" "(paste it on the Client's Connect page, or add --key '<string>' to the line above)"
-fi
+bold "Good to know"
+row "Is it well?" "$CMD status     (what is wrong and how to fix it: $CMD doctor)"
+row "Backup" "$CMD backup     (accounts, notes, results in one file; before every competition)"
+if [ "$UPDATER_HAVE" = 1 ]; then row "Update" "Admin -> Updates in the web app, or $CMD update"
+elif [ "$src" = push ]; then row "Update" "on the laptop: bash deploy/push.sh $HOST_USER@${IP:-this-server}"
+else row "Update" "$CMD update"; fi
+row "Logs" "$CMD logs worker"
+[ "$DRY" = 1 ] || row "This install" "$LOG"
+[ "$CS_BIND" = 127.0.0.1 ] || prose "Phones" "open the address in the browser and add it to the home screen. Working without a network needs the Client on a laptop, or an https address (deploy/README.md)."
 
 echo; echo
 hr
@@ -1040,18 +1539,6 @@ if [ "$DRY" = 1 ]; then printf '  %s(dry run) Cyber-Scout would now be running%s
 elif [ "$OK" = 1 ] && [ "$UP_FAIL" = 0 ]; then printf '  %s%s%s Cyber-Scout is running%s\n' "$G" "$B" "$ok_mark" "$N"
 elif [ "$OK" = 1 ]; then printf '  %s%s! Cyber-Scout is running, but %s didn'"'"'t start%s\n' "$Y" "$B" "${DOWN:-a service}" "$N"
 else printf '  %s%sx Cyber-Scout didn'"'"'t come up%s\n' "$R" "$B" "$N"; fi
-echo
-row "Address" "$G$B$SRV$N$([ "$CS_BIND" = 127.0.0.1 ] && echo "   (this machine only: --bind 127.0.0.1)")"
-[ -n "$TS" ] && row "" "$G$B http://$TS:$CS_PORT$N   (Tailscale)"
-echo
-if [ -n "$CODE" ]; then
-  row "Setup code" "$B$CODE$N"
-  row "" "Open the address, enter the code and create the admin account."
-elif [ "$OK" = 1 ] && [ "$DRY" = 0 ]; then
-  row "Sign in" "with your admin account (setup is already done)"
-else
-  row "Setup code" "once the app is up:  cat $CODEF"
-fi
 if [ "$UP_FAIL" = 1 ]; then
   echo
   prose "Problem" "${WHY:-docker compose up failed}"
@@ -1059,7 +1546,32 @@ if [ "$UP_FAIL" = 1 ]; then
 fi
 if [ "$OK" = 0 ] && [ "$DRY" = 0 ]; then
   echo
-  row "Look at" "cd $CS_DIR && docker compose ps && docker compose logs api web"
+  row "Look at" "$CMD doctor"
+fi
+echo
+row "Open this" "$G$B$LINK_URL$N$HERE_ONLY"
+if [ -n "$CODE" ] && [ -z "$HERE_ONLY" ] && [ "$TTY" = 1 ] && [ "$UTF" = 1 ] && have qrencode; then
+  echo
+  qrencode -t ANSIUTF8 -m 2 "$LINK_URL" 2>/dev/null | sed 's/^/                  /' || true
+  row "" "or point a phone's camera at it"
+  echo
+fi
+[ -z "$TS" ] || row "" "http://$TS:$CS_PORT   (over Tailscale)"
+if [ -n "$CODE" ]; then
+  row "" "It makes your admin account and walks you through the rest. Setup code, if it asks: $B$CODE$N"
+  echo
+  row "Then" "Admin -> Teammates: invite people. Everybody gets a link or a QR code that signs them in."
+  row "" "Machines -> Add a machine: laptops and PCs that help with tracking."
+elif [ "$OK" = 1 ] && [ "$DRY" = 0 ]; then
+  if [ "$HAS_DATA" = 1 ] || [ -n "$CS_RESTORE" ]; then row "" "Sign in as before: your accounts, notes and results are there."
+  else row "" "Sign in with your admin account (setup is already done)."; fi
+else row "" "Setup code, once the app is up:  cat $CODEF"; fi
+if [ "$PAUSED" = 1 ]; then echo; row "Paused" "${Y}Tracking is switched off in .env. To turn it on: Admin -> Settings -> Resume.$N"; fi
+if [ "$WITH_WORKER" = 1 ] && [ ! -s "$MODEL" ] && [ "$DRY" = 0 ]; then
+  echo
+  prose "Still missing" "the robot detector. Without it no match is tracked; everything else works. It isn't in the code: copy robot.onnx from another Cyber-Scout server (data/models/robot.onnx) or ask your team for it, and put it here:"
+  row "" "$MODEL"
+  row "" "(no restart needed; or from a laptop: bash deploy/push.sh $HOST_USER@${IP:-this-server} --model robot.onnx)"
 fi
 echo
 hr
@@ -1069,4 +1581,4 @@ echo
 
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]:-install.sh}" 2>/dev/null | sed '$d; s/^# \{0,1\}//' || echo "see the top of install.sh"; }
 
-main "$@"
+main "$@"; exit $?

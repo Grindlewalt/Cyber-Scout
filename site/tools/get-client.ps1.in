@@ -1,18 +1,25 @@
 # Cyber-Scout Client install from @SITE@ (code @SHA@, @DAY@): Windows 10/11 x64.
 #   irm @SITE@/downloads/get-client.ps1 | iex
-# Downloads the Client from the site, checks it against the SHA-256 below (written when the site was published),
-# installs it to %LOCALAPPDATA%\CyberScout, starts it at sign-in (a shortcut in your Startup folder) and opens it in
-# the browser. Run it again to update. Settings, in the same PowerShell window before the command:
-#   $env:CS_SERVER = 'http://<your server>:7560'   your server, set on the first install (this site's default: @SERVER_SHOWN@)
+# The app gives you this line with your key in it: My account -> Add another device (your own laptop), Admin -> Teammates
+# (someone else's), Machines -> Add a machine (a computer that helps with tracking).
+# Downloads the Client from the address above, checks it against the SHA-256 below (written when it was published),
+# installs it to %LOCALAPPDATA%\CyberScout, adds a "Cyber-Scout" icon to your desktop and Start menu, starts it at sign-in
+# (a shortcut in your Startup folder) and opens it in the browser. Needs no admin rights. Run it again to update: you stay
+# signed in and your data stays. Settings, in the same PowerShell window before the command:
 #   $env:CS_KEY = 'cyberscout:http://<your server>:7560#XXXX-XXXX-XXXX-XXXX'
-#                                                 a connection key from your admin (also <server>#<KEY>,
+#                                                 a key from the app (also the invite link, <server>#<KEY>,
 #                                                 'server=<server> key=<KEY>' or just the KEY): its server counts as
-#                                                 CS_SERVER (unless that is set), and the browser opens the Client's
-#                                                 Connect page, which signs you in with it (once)
+#                                                 CS_SERVER (unless that is set). A connection key (XXXX-...) signs you
+#                                                 in: the browser opens and does it, once. A machine key (M-XXXX-...)
+#                                                 makes this computer help with matches on its own: nobody signs in
+#   $env:CS_CLIENT_PROCESS = 'auto'               help with matches: auto (what this computer is good at; also '1'),
+#                                                 track (follow the robots, needs a graphics card) or clip (record
+#                                                 livestreams only). A machine key means auto by itself
+#   $env:CS_SERVER = 'http://<your server>:7560'   your server, set on the first install (default: @SERVER_SHOWN@)
 #   $env:CS_CLIENT_AUTOSTART = '0'                don't start it at sign-in (it still starts now)
-#   $env:CS_CLIENT_UNINSTALL = '1'                stop it, remove the program and the shortcut (the data folder stays)
-#   $env:CS_SITE = '<address>'                    you reached this site at another address
-# Generated from site/tools/get-client.ps1.in by site/tools/publish_downloads.sh.
+#   $env:CS_CLIENT_UNINSTALL = '1'                stop it, remove the program and its icons (the data folder stays)
+#   $env:CS_SITE = '<address>'                    you reached these files at another address
+# Generated from site/tools/get-client.ps1.in by deploy/client-downloads.sh.
 & {
   $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
   $site = if ($env:CS_SITE) { $env:CS_SITE.TrimEnd('/') } else { '@SITE@' }
@@ -22,6 +29,13 @@
   $exe = Join-Path $dir 'cyberscout-client.exe'
   $data = Join-Path $env:APPDATA 'CyberScout'
   $lnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'Cyber-Scout Client.lnk'
+  # the icons people open it with (csclient/install.py removes the same ones)
+  $icons = @('Desktop', 'Programs' | ForEach-Object { [Environment]::GetFolderPath($_) } | Where-Object { $_ } |
+    ForEach-Object { Join-Path $_ 'Cyber-Scout.lnk' })
+  if ($site -notmatch '^https?://') { throw 'this file has no address in it: get it from your server, irm <your server>/downloads/get-client.ps1 | iex' }
+  $proc = "$env:CS_CLIENT_PROCESS".Trim().ToLowerInvariant()
+  if ($proc -eq '1' -or $proc -eq 'on') { $proc = 'auto' } elseif ($proc -eq '0') { $proc = '' }
+  if ($proc -and @('auto', 'track', 'clip') -notcontains $proc) { throw "CS_CLIENT_PROCESS takes auto, track or clip, got: $proc" }
 
   # a running Client (this install, or a copy started from Downloads) holds port 7600 and the data folder
   function Stop-Client {
@@ -32,23 +46,24 @@
 
   if ($env:CS_CLIENT_UNINSTALL -eq '1') {
     Stop-Client
-    Remove-Item -LiteralPath $lnk, $exe -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (@($lnk, $exe) + $icons) -Force -ErrorAction SilentlyContinue
     Write-Host 'Removed the Cyber-Scout Client.'
     Write-Host "Its data folder stays: $data (your local copy of the server's data and any changes not sent yet)."
+    if (Test-Path -LiteralPath (Join-Path $data 'machine.json')) { Write-Host 'This computer still counts as a helper: an admin can remove it on the Machines page.' }
     Remove-Item Env:CS_CLIENT_UNINSTALL -ErrorAction SilentlyContinue      # so the next run in this window installs
     return
   }
   if (-not [Environment]::Is64BitOperatingSystem) { throw 'the Cyber-Scout Client needs 64-bit Windows' }
   if (-not $want) { throw "this site has no Windows build of the Client yet: download it from $site once it's published" }
   $urlRe = '^https?://[A-Za-z0-9.:\[\]_-]+(/[A-Za-z0-9._~/-]*)?$'
-  # a connection key: cyberscout:<server>#<KEY>, <server>#<KEY>, 'server=<server> key=<KEY>' or just the KEY (the
-  # web app's Connect page reads the same ones; the server ignores case, spaces and dashes in the KEY)
+  # a key: cyberscout:<server>#<KEY>, <server>#<KEY>, the invite link <server>/#/connect?k=<KEY>, 'server=<server>
+  # key=<KEY>' or just the KEY (the web app's Connect page reads the same ones; case, spaces and dashes don't matter)
   $key = if ($env:CS_KEY) { $env:CS_KEY.Trim() } else { '' }
-  $keyServer = ''
+  $keyServer = ''; $code = ''; $join = $false; $joinErr = ''
   if ($key) {
     $s = $key -replace '^cyberscout:', ''
     $code = $null
-    if ($s.Contains('#')) { $i = $s.IndexOf('#'); $keyServer = $s.Substring(0, $i); $code = $s.Substring($i + 1) }
+    if ($s.Contains('#')) { $i = $s.IndexOf('#'); $keyServer = $s.Substring(0, $i); $code = $s.Substring($i + 1) -replace '^/connect\?k=', '' }
     elseif ($s.Contains('=')) {
       $code = ''
       foreach ($t in ($s -split '\s+')) {
@@ -58,16 +73,18 @@
       }
     } else { $code = $s }
     if ($null -eq $code -or $code -notmatch '^[A-Za-z0-9 _-]{4,64}$') {
-      throw "CS_KEY should look like cyberscout:http://10.0.0.58:7560#7KQ2-M9XA-P4HD-W8NE (as your admin sent it), got: $key"
+      throw "CS_KEY should look like cyberscout:http://192.168.1.20:7560#7KQ2-M9XA-P4HD-W8NE (copy it from the app again), got: $key"
     }
     $keyServer = $keyServer.TrimEnd('/')
     if ($keyServer -and $keyServer -notmatch $urlRe) {
-      throw "the server in CS_KEY needs http:// or https://, like http://10.0.0.58:7560, got: $keyServer"
+      throw "the server in CS_KEY needs http:// or https://, like http://192.168.1.20:7560, got: $keyServer"
     }
     if ($keyServer -and -not $env:CS_SERVER) { $server = $keyServer }
+    $join = ($code -replace '[ _-]', '') -match '^M.{16}$'      # M- and 16 characters: a machine key
+    if ($join -and -not $server) { throw "the key doesn't say which server it is for: set CS_SERVER to your Cyber-Scout address" }
   }
   if ($server -and $server -notmatch $urlRe) {
-    throw "CS_SERVER must look like http://10.0.0.58:7560 or https://scout.example.org, got: $server"
+    throw "CS_SERVER must look like http://192.168.1.20:7560 or https://scout.example.org, got: $server"
   }
 
   Write-Host "Cyber-Scout Client from $site" -ForegroundColor Cyan
@@ -80,6 +97,7 @@
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     throw "SHA-256 $h isn't the published $want`: not installing it"
   }
+  $update = Test-Path -LiteralPath $exe
   Stop-Client
   Move-Item -LiteralPath $tmp -Destination $exe -Force
   Unblock-File -LiteralPath $exe
@@ -96,8 +114,31 @@
     }
   }
 
+  # a machine key: trade it for this computer's own token now, before the Client starts (it holds the data folder then)
+  if ($join) {
+    $for = if ($keyServer) { $keyServer } else { $server }
+    $out = Join-Path $dir 'join.txt'; $err = Join-Path $dir 'join-err.txt'
+    $p = Start-Process -FilePath $exe -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err `
+      -ArgumentList '--join', "`"cyberscout:$for#$code`"", '--join-process', $(if ($proc) { $proc } else { 'auto' })
+    $said = @(Get-Content -LiteralPath $out, $err -ErrorAction SilentlyContinue | Where-Object { $_ })
+    Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+    if ($p.ExitCode -eq 0) { Write-Host "  $($said | Select-Object -Last 1)" }
+    elseif ($update -and (Test-Path -LiteralPath (Join-Path $data 'machine.json'))) {
+      Write-Host '  updated; this computer joined before, so it goes on helping'       # (the same line again: its key is used up)
+    } else { $joinErr = "$($said | Select-Object -Last 1)"; if (-not $joinErr) { $joinErr = "the Client ended with code $($p.ExitCode)" } }
+    $key = ''                                                 # nobody has to sign in here
+  }
+
+  $sh = New-Object -ComObject WScript.Shell
+  foreach ($i in $icons) {
+    try {
+      $s = $sh.CreateShortcut($i)
+      $s.TargetPath = $exe; $s.WorkingDirectory = $dir; $s.WindowStyle = 7      # it opens the browser itself (or just that, when it runs already)
+      $s.Description = "Cyber-Scout: your team's scouting app"
+      $s.Save()
+    } catch { }
+  }
   if ($env:CS_CLIENT_AUTOSTART -ne '0') {
-    $sh = New-Object -ComObject WScript.Shell
     $s = $sh.CreateShortcut($lnk)
     $s.TargetPath = $exe; $s.Arguments = '--no-browser'; $s.WorkingDirectory = $dir
     $s.WindowStyle = 7; $s.Description = 'Cyber-Scout Client'
@@ -105,7 +146,7 @@
     $how = 'starts when you sign in (a minimized window; Startup folder shortcut)'
   } else { $how = "running now; start it again after a restart: $exe" }
 
-  if ($key) { Start-Process -FilePath $exe -ArgumentList '--no-browser' -WorkingDirectory $dir -WindowStyle Minimized }
+  if ($key -or $join) { Start-Process -FilePath $exe -ArgumentList '--no-browser' -WorkingDirectory $dir -WindowStyle Minimized }
   else { Start-Process -FilePath $exe -WorkingDirectory $dir -WindowStyle Minimized }   # it opens the browser itself
   $url = 'http://127.0.0.1:7600/'
   $up = $false
@@ -115,12 +156,22 @@
   # with a key: the Connect page connects + signs in, then drops k from the address
   $connect = if ($key) { $url + '#/connect?k=' + [Uri]::EscapeDataString($key) } else { '' }
   if ($key -and $up) { Start-Process $connect }
-  Remove-Item Env:CS_KEY -ErrorAction SilentlyContinue        # it works once: a later run in this window goes without
+  # CS_CLIENT_PROCESS without a machine key: switch "Help with matches" on in the Client that runs now
+  if ($proc -and -not $join -and $up) {
+    try {
+      Invoke-WebRequest -UseBasicParsing -Uri $url -SessionVariable web -TimeoutSec 10 | Out-Null
+      Invoke-WebRequest -UseBasicParsing -Uri ($url + 'client/v1/processing') -WebSession $web -Method Put -ContentType 'application/json' `
+        -Body (@{ enabled = $true; mode = $proc } | ConvertTo-Json -Compress) -TimeoutSec 20 | Out-Null
+    } catch { Write-Host "  couldn't switch helping on: do it at ${url}client/processing" }
+  }
+  Remove-Item Env:CS_KEY, Env:CS_CLIENT_PROCESS -ErrorAction SilentlyContinue      # the key works once: a later run in this window goes without
   Write-Host ''
   if ($up) { Write-Host "Cyber-Scout Client is running: $url" -ForegroundColor Green }
   else { Write-Host "Cyber-Scout Client is starting: $url (its window is minimized in the taskbar)" -ForegroundColor Yellow }
   Write-Host "  $how"
-  if ($key -and $up) { Write-Host '  the page that opened signs you in with your connection key' }
+  Write-Host '  open it any time: the Cyber-Scout icon on your desktop or in the Start menu'
+  if ($join) { if (-not $joinErr) { Write-Host "  what it does: $server/#/machines, or on this computer ${url}client/processing" } }
+  elseif ($key -and $up) { Write-Host '  the page that opened signs you in with your connection key' }
   elseif ($key) {
     Write-Host '  to sign in, open this once (it uses your connection key, which works once):'
     Write-Host "    $connect"
@@ -129,4 +180,5 @@
   else { Write-Host "  first: Settings, Connection: type your server's address (the server installer printed it)" }
   Write-Host "  data: $data"
   Write-Host "  update: run the same command again   remove: `$env:CS_CLIENT_UNINSTALL='1'; irm $site/downloads/get-client.ps1 | iex"
+  if ($joinErr) { throw "not helping yet: $joinErr" }        # last, so it isn't missed: installed, but it can't help
 }

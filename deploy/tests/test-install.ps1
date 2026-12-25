@@ -54,7 +54,10 @@ try {
     '(GPU_IDS=|COMPOSE_FILE=docker-compose\.yml;docker-compose\.cpu\.yml)', 'docker compose build', 'docker compose up -d --no-build')
   # the worker image is built once (recorder uses it); the summary comes last
   Test-Output 'dry-run build list + summary' $r @('(?m)compose build worker api web\r?$', 'install\.log', 'Handy commands',
-    'Uninstall\s+powershell .*-Uninstall', '\(dry run\) Cyber-Scout would now be running', 'Address\s+http://\S+:7599', 'Setup code')
+    'Uninstall\s+powershell .*-Uninstall', '\(dry run\) Cyber-Scout would now be running', 'Open this\s+http://\S+:7599', 'Setup code')
+  # everything asked first, then one plan; where it came from is written down
+  Test-Output 'dry-run plan' $r @('(?s)The plan.*Folder.*Match video.*Address\s+port 7599.*Tracking.*Detector.*Code\s+the newest from https://github\.com/.*Installing into',
+    '\.env: MEDIA_DIR=\./data/media', 'install\.conf \(SOURCE=git\)')
   if ($r.Out -match 'compose build[^\n]*recorder') { Write-Fail 'dry-run builds the recorder separately' } else { Write-Pass 'dry-run builds the worker image once' }
   if (Test-Path -LiteralPath $dir) { Write-Fail "dry-run created $dir" } else { Write-Pass 'dry-run changed nothing' }
 
@@ -72,6 +75,21 @@ try {
   Test-Output 'dry-run into a non-empty folder' $r @("isn't empty and isn't a Cyber-Scout install", 'notes\.txt',
     'would stop here: pick an empty or new folder')
   if (@(Get-ChildItem -LiteralPath $other -Force).Count -eq 1) { Write-Pass 'dry-run left that folder alone' } else { Write-Fail "dry-run changed $other" }
+
+  # an earlier install from a downloads site, tracking paused, its app folder a plain copy
+  $old = Join-Path $tmp 'old'; $vid = Join-Path $tmp 'videos'
+  New-Item -ItemType Directory -Path (Join-Path $old 'app'), (Join-Path $old 'data') -Force | Out-Null
+  [IO.File]::WriteAllText((Join-Path (Join-Path $old 'data') 'app.db'), 'x')
+  [IO.File]::WriteAllText((Join-Path $old '.env'), "CS_PREFIX=cs-old`nWEB_PORT=7596`nPAUSE_PROCESSING=1`nMEDIA_DIR=./data/media`n")
+  [IO.File]::WriteAllText((Join-Path $old 'install.conf'), "SOURCE=site`nSITE=http://site.example:7580`n")
+  $r = Invoke-Installer @('-DryRun', '-Yes', '-Dir', $old, '-Media', $vid)
+  Test-Output 'dry-run of an update' $r @('the server that is there', 'from http://site\.example:7580', 'site\.example:7580/downloads/cyberscout-src\.tar\.gz',
+    'Tracking is paused', '\.env: MEDIA_DIR=\S*/videos', 'keeping \.env')
+  Remove-Item -LiteralPath (Join-Path $old 'install.conf')
+  $r = Invoke-Installer @('-DryRun', '-Yes', '-Dir', $old)
+  Test-Output 'dry-run with a hand-copied app folder' $r @('would stop here: .*-ReplaceApp', 'kept as app\.bak-')
+  $r = Invoke-Installer @('-DryRun', '-Yes', '-Dir', $old, '-Media', (Join-Path $tmp 'a#b'))
+  if ($r.Code -ne 0 -and $r.Out -match 'without #') { Write-Pass 'a video folder .env could not hold is refused' } else { Write-Fail '-Media a#b accepted'; Write-Host $r.Out }
 
   New-Item -ItemType Directory -Path $dir -Force | Out-Null
   [IO.File]::WriteAllText((Join-Path $dir 'docker-compose.yml'), "services: {}`n")

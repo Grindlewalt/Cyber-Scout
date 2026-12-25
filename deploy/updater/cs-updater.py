@@ -13,8 +13,8 @@ data/config/update-request.json with this fixed schema (anything else is ignored
 There are no commands, URLs, refs, paths or arguments in a request. "env" may only name keys from ENV_KEYS below
 (infrastructure knobs, never secrets, ports, paths or ids), each value checked against its kind; the updater writes
 them into .env, recreates the containers and puts the old .env back if the app doesn't come up healthy.
-The git remote/branch, deploy key and limits come from updater/updater.conf on the host (outside data/, invisible to
-the containers). Progress and results go to data/config/update-status.json (read by the api) and updater/update.log.
+Where the code comes from (a git remote and branch, or a Cyber-Scout downloads site), the deploy key and the limits are
+set in updater/updater.conf on the host (outside data/, invisible to the containers). Progress and results go to data/config/update-status.json (read by the api) and updater/update.log.
 
     cs-updater.py --stack DIR run                  systemd: heartbeat, handle a pending request, daily check
     cs-updater.py --stack DIR check | apply [--ytdlp] | rollback | status      the same, from a shell
@@ -23,10 +23,10 @@ the containers). Progress and results go to data/config/update-status.json (read
 
 Python 3.8+ standard library only. See deploy/updater/README.md.
 """
-import argparse, calendar, errno, fcntl, json, os, re, secrets, shlex, shutil, sqlite3, stat, subprocess, sys, threading, \
-    time, urllib.error, urllib.parse, urllib.request
+import argparse, calendar, errno, fcntl, hashlib, json, os, re, secrets, shlex, shutil, sqlite3, stat, subprocess, sys, \
+    tarfile, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 
-UPDATER_VERSION = "3"
+UPDATER_VERSION = "4"
 FEATURES = ("env", "services")
 ACTIONS = ("check", "apply", "rollback", "env")
 REQ_NAME, STATUS_NAME = "update-request.json", "update-status.json"
@@ -41,7 +41,11 @@ ROLLBACK_TAG = "cs-rollback"      # <image repo>:cs-rollback keeps the previous 
 LOCAL_BRANCH = "cs-deployed"
 UPSTREAM_REF = "refs/cs-updater/upstream"
 
+SITE_TARBALL = "cyberscout-src.tar.gz"
+SITE_MAX_BYTES = 300_000_000      # a downloads site's code, packed or unpacked (it is ~20 MB)
+
 DEFAULTS = {
+    "SITE": "",                   # a Cyber-Scout downloads site (http://192.168.1.20:7580) to get the code from, not REMOTE
     "REMOTE": "https://github.com/Grindlewalt/Cyber-Scout.git",
     "BRANCH": "main",
     "SSH_KEY": "",                # private deploy key for an ssh REMOTE (git@github.com:owner/repo.git)
@@ -55,6 +59,7 @@ DEFAULTS = {
     "YTDLP": "1",                 # allow "also update yt-dlp" (0 = refuse it)
 }
 CONF_RE = {
+    "SITE": re.compile(r"\A(?:https?://[][A-Za-z0-9.:_-]{1,200})?\Z"),       # (install.sh accepts the same)
     "REMOTE": re.compile(r"\A(?:https://|ssh://|git@|file://|/)[A-Za-z0-9@:/._~+-]{1,300}\Z"),
     "BRANCH": re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,99}\Z"),
     "SSH_KEY": re.compile(r"\A(?:/[A-Za-z0-9._/-]{1,300})?\Z"),
@@ -98,6 +103,7 @@ ENV_KEYS = {
     "SESSION_IDLE_DAYS": {"kind": "int", "min": 1, "max": 365, "default": "7", "api": True},
     "SESSION_MAX_DAYS": {"kind": "int", "min": 1, "max": 3650, "default": "30", "api": True},
 }
+TRACK_SERVICES = {"PROCESSORS_GPU0": "processor-gpu0", "PROCESSORS_GPU1": "processor-gpu1"}      # key -> what it scales
 ENV_LINE_RE = re.compile(r"\A\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)\Z")
 ENV_MARK = "# Set in Admin -> Server (cs-updater)"
 ENV_BACKUPS_KEEP = 10
@@ -235,7 +241,7 @@ class Updater:
     def status_doc(self):
         s = self.state
         return {"v": 1, "updater_version": UPDATER_VERSION, "heartbeat": now(), "state": s.get("state", "idle"),
-                "action": s.get("action"), "branch": self.conf["BRANCH"], "current": s.get("current"),
+                "action": s.get("action"), "branch": self.conf["BRANCH"], "source": self.source(), "current": s.get("current"),
                 "latest": s.get("latest"), "checked_at": s.get("checked_at"), "changelog": s.get("changelog") or [],
                 "changelog_more": s.get("changelog_more", 0), "touches": s.get("touches"), "disk": s.get("disk"),
                 "previous": {k: v for k, v in (s.get("previous") or {}).items() if k in ("sha", "date", "subject")}
@@ -343,8 +349,8 @@ class Updater:
                          "-c", "safe.directory=" + self.app, "-C", self.app, *args],
                         check=check, timeout=timeout, env=env).stdout.strip()
 
-    def dc(self, *args, timeout=600, check=True, log_output=False):
-        return self.run(["docker", "compose", *args], timeout=timeout, check=check, log_output=log_output)
+    def dc(self, *args, timeout=600, check=True, log_output=False, env=None):
+        return self.run(["docker", "compose", *args], timeout=timeout, check=check, log_output=log_output, env=env)
 
     def docker(self, *args, timeout=120, check=True):
         return self.run(["docker", *args], timeout=timeout, check=check)
@@ -358,7 +364,12 @@ class Updater:
     def head(self):
         return self.git("rev-parse", "--verify", "HEAD^{commit}")
 
+    def source(self):
+        return self.conf["SITE"] or redact(self.conf["REMOTE"])
+
     def fetch(self, quiet=False):
+        if self.conf["SITE"]:
+            return self.fetch_site(quiet)
         (self.log if quiet else self.say)(f"Fetching {self.conf['BRANCH']} from {redact(self.conf['REMOTE'])}")
         try:
             self.git("fetch", "--quiet", "--no-tags", "--", self.conf["REMOTE"],
@@ -366,11 +377,83 @@ class Updater:
         except Fail as e:
             hint = ""
             if "Permission denied" in str(e) or "Repository not found" in str(e) or "could not read" in str(e):
-                hint = (" The repository is private: set REMOTE=git@github.com:<owner>/<repo>.git and SSH_KEY in "
-                        "updater/updater.conf and add the key's .pub as a read-only deploy key (see "
-                        "app/deploy/updater/README.md).")
-            raise Fail(f"Couldn't fetch the code: {e}.{hint}")
+                hint = (" That repository doesn't exist or is private. The public one needs no key: "
+                        f"REMOTE={DEFAULTS['REMOTE']} in updater/updater.conf (a private one: a read-only deploy key, "
+                        "see app/deploy/updater/README.md).")
+            raise Fail(f"Couldn't fetch the code: {e}.{hint} Without internet here, update from a laptop that has the "
+                       "code: bash deploy/push.sh <you>@<this server>")
         return self.git("rev-parse", "--verify", UPSTREAM_REF + "^{commit}")
+
+    def _site_get(self, name, limit, to=None):
+        """<SITE>/downloads/<name>: its bytes, or written to the open file `to`. Never more than `limit` bytes."""
+        try:
+            with urllib.request.urlopen(f"{self.conf['SITE']}/downloads/{name}", timeout=30) as r:
+                if to is None:
+                    body = r.read(limit + 1)
+                    n = len(body)
+                else:
+                    body, n = None, 0
+                    while n <= limit:
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        n += len(chunk)
+                        to.write(chunk)
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise Fail(f"Couldn't get {name} from {self.conf['SITE']} ({getattr(e, 'reason', e)}). Nothing was changed. "
+                       "Is that site running? This server gets its code there (SITE in updater/updater.conf).")
+        if n > limit:
+            raise Fail(f"{name} from {self.conf['SITE']} is too big: not using it")
+        return body
+
+    def fetch_site(self, quiet=False):
+        """The newest code of a downloads site as a commit (one per published version, each on top of the last one seen,
+        so the changelog, apply and rollback work the same as with git). The tarball is checked against the site's
+        SHA256SUMS: that catches a broken download; what is published there is the site's business."""
+        (self.log if quiet else self.say)(f"Looking for a new version on {self.conf['SITE']}")
+        m = re.match(r"([0-9a-f]{7,40})(?: (\d{4}-\d\d-\d\d))?\b", self._site_get("VERSION", 400).decode("utf-8", "replace"))
+        want = next((l.split()[0] for l in self._site_get("SHA256SUMS", 65536).decode("utf-8", "replace").splitlines()
+                     if re.match(rf"[0-9a-f]{{64}} [ *]{re.escape(SITE_TARBALL)}\s*\Z", l)), None)
+        if not m or not want:
+            raise Fail(f"{self.conf['SITE']} has no Cyber-Scout version to install")
+        last = self.state.get("site") or {}
+        parent = last.get("commit") if SHA_RE.match(str(last.get("commit"))) and self.git(
+            "rev-parse", "--verify", "--quiet", last["commit"] + "^{commit}", check=False) else None
+        if parent and last.get("sum") == want and last.get("url") == self.conf["SITE"]:
+            self.git("update-ref", UPSTREAM_REF, parent)
+            return parent
+        tmp = tempfile.mkdtemp(prefix=".site-", dir=self.udir)
+        try:
+            tar = os.path.join(tmp, "code.tar.gz")
+            with open(tar, "wb") as f:
+                self._site_get(SITE_TARBALL, SITE_MAX_BYTES, f)
+            if sha256_file(tar) != want:
+                raise Fail(f"The code from {self.conf['SITE']} doesn't match its checksum: not using it. Try again; if it "
+                           "stays like this, publish the site again.")
+            tree_dir = os.path.join(tmp, "code")
+            unpack_code(tar, tree_dir)
+            wt = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "--git-dir",
+                  os.path.join(self.app, ".git"), "--work-tree", tree_dir]
+            env = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
+            self.run(wt + ["add", "-A", "-f", "--", "."], cwd=tree_dir, env=env, timeout=300)
+            tree = self.run(wt + ["write-tree"], cwd=tree_dir, env=env).stdout.strip()
+            if tree == self.git("rev-parse", "--verify", "--quiet", "HEAD^{tree}", check=False):
+                sha = self.head()                         # what runs here is that version
+            else:
+                when = (m.group(2) or time.strftime("%Y-%m-%d", time.gmtime())) + "T12:00:00+0000"
+                sha = self.git("commit-tree", tree, *(["-p", parent] if parent else []), "-m", f"Version {m.group(1)[:7]}",
+                               env=dict(_bot_env(), GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.git("update-ref", UPSTREAM_REF, sha)
+        self.state["site"] = {"url": self.conf["SITE"], "sum": want, "commit": sha}
+        return sha
+
+    def version_label(self):
+        """What the app shows as its version: the commit, or the published version it was made from."""
+        i = self.commit_info("HEAD")
+        m = re.match(r"Version ([0-9a-f]{7})\Z", i["subject"])
+        return m.group(1) if m else i["sha"][:7]
 
     def _worktree_tree(self, tracked_only=False):
         """Tree object of app/ as it is on disk (respects .gitignore), without touching the real index."""
@@ -410,7 +493,8 @@ class Updater:
                     n = len(self.git("diff-tree", "-r", "--name-only", c, tree).splitlines())
                     if bestn is None or n < bestn:
                         best, bestn = c, n
-                sha = self.git("commit-tree", tree, "-p", best, "-m",
+                # (a site has one version: these files aren't "that version plus edits", they are what was here before)
+                sha = self.git("commit-tree", tree, *([] if self.conf["SITE"] else ["-p", best]), "-m",
                                f"Local copy of app/ before the first update ({bestn} files differ from {best[:7]})",
                                env=_bot_env())
                 self.say(f"app/ matches no published commit; saved it as local commit {sha[:7]} "
@@ -583,7 +667,7 @@ class Updater:
                 host = "127.0.0.1" if host in ("", "0.0.0.0") else "[::1]" if host == "::" else \
                     f"[{host}]" if ":" in host else host            # WEB_BIND=<LAN / Tailscale IP>
                 web = f"http://{host}:{int(pt['published'])}"
-        return {"name": cfg.get("name"), "services": sorted(k for k, v in svcs.items() if scale(v) > 0),
+        return {"name": cfg.get("name"), "services": sorted(k for k, v in svcs.items() if scale(v) > 0), "all": sorted(svcs),
                 "images": images, "web": web}
 
     def image_id(self, ref):
@@ -690,7 +774,7 @@ class Updater:
                 self.say("Reusing the previous version's images (no rebuild)")
             else:
                 self.say("Building images (a few minutes; the site keeps running)")
-                self.dc("build", timeout=self.conf["BUILD_TIMEOUT"], log_output=True)
+                self.dc("build", timeout=self.conf["BUILD_TIMEOUT"], log_output=True, env={"GIT_SHA": self.version_label()})
             # 3. restart
             stage = "restart"
             if self._env_flag("PAUSE_PROCESSING"):
@@ -960,11 +1044,18 @@ class Updater:
         mode = stat.S_IMODE(os.stat(path).st_mode) if existed else 0o600
         self.say(f"Saved the current .env as updater/env-backups/{self._env_backup(old)}")
         _atomic_write(path, env_edit(old, diff).encode("utf-8"), mode)
+        up = ["up", "-d", "--no-build"]
         try:
             self.dc("config", "--quiet", timeout=60)
             proj = self._project()
-            self.say(f"Restarting the worker, recorder{', api' if api else ''} and any extra tracking jobs")
-            self.dc("up", "-d", "--no-build", timeout=600, log_output=True)
+            # only how many matches a card tracks: leave the rest alone (a restarted recorder leaves a gap in the recording)
+            jobs = sorted(TRACK_SERVICES.get(k, "") for k in diff)
+            if set(jobs) <= set(proj["all"]):
+                up += ["--no-deps", *jobs]
+                self.say(f"Changing the tracking jobs ({', '.join(jobs)}); the rest keeps running")
+            else:
+                self.say(f"Restarting the worker, recorder{', api' if api else ''} and any extra tracking jobs")
+            self.dc(*up, timeout=600, log_output=True)
             self.wait_healthy(proj)
         except BaseException as e:
             msg = str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
@@ -975,7 +1066,7 @@ class Updater:
                     _atomic_write(path, old.encode("utf-8"), mode)
                 else:
                     os.unlink(path)
-                self.dc("up", "-d", "--no-build", timeout=600, log_output=True)
+                self.dc(*up, timeout=600, log_output=True)
                 self.wait_healthy(self._project())
                 self._env_finish(False, f"Couldn't apply the change ({msg}). The previous .env is back and everything "
                                         "runs as before.", rolled_back=True)
@@ -1296,6 +1387,41 @@ def rb_ref(img):
     if ":" in repo.rsplit("/", 1)[-1]:
         repo = repo.rsplit(":", 1)[0]
     return f"{repo}:{ROLLBACK_TAG}"
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def unpack_code(tar, dest):
+    """The files of a source tarball without its top folder. Only plain files with plain names: no links, no devices, no
+    absolute or .. paths, no .git."""
+    total = 0
+    try:
+        with tarfile.open(tar, "r:gz") as t:
+            for m in t:
+                if m.isdir():
+                    continue
+                parts = m.name.split("/")
+                if not m.isreg() or len(parts) < 2 or CTRL_RE.search(m.name) or \
+                        any(p in ("", ".", "..") or p.lower() == ".git" for p in parts):
+                    raise Fail(f"unexpected entry in the code: {clean(m.name, 80)!r}: not using it")
+                total += m.size
+                if total > SITE_MAX_BYTES:
+                    raise Fail("the code is too big: not using it")
+                out = os.path.join(dest, *parts[1:])
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                with open(out, "wb") as f:
+                    shutil.copyfileobj(t.extractfile(m), f)
+                os.chmod(out, 0o755 if m.mode & 0o100 else 0o644)
+    except (tarfile.TarError, OSError, EOFError) as e:
+        raise Fail(f"couldn't unpack the code: {clean(e, 200)}")
+    if not os.path.isfile(os.path.join(dest, "deploy", "docker-compose.yml")):
+        raise Fail("that isn't Cyber-Scout (no deploy/docker-compose.yml): not using it")
 
 
 def redact(url):

@@ -79,16 +79,18 @@
       <div>
         <h3>The setup wizard</h3>
         <ol class="steps">
-          <li>The one-time setup code and your admin account.</li>
+          <li>Your admin account. The link the installer prints has the one-time setup code in it.</li>
           <li>A Read API key from thebluealliance.com/account (stored only on your server).</li>
-          <li>Your team number and season goal.</li>
-          <li>The events to follow, then each event's video setup: which uploads or stream, layout boxes, a camera calibration (about 15 minutes, once per venue).</li>
+          <li>Your team number.</li>
+          <li>The competition to follow.</li>
+          <li>The last page shows live what is ready, what is missing and what to do about it.</li>
         </ol>
       </div>
       <div>
         <h3>Then</h3>
         <ol class="steps">
-          <li>Admin, Teammates: a login and a role for each teammate (viewer, scout, strategist, admin).</li>
+          <li>Admin, Teammates: a role (viewer, scout, strategist, admin) and a link or QR code for each teammate. Opening it signs them in.</li>
+          <li>Optional: add a gaming laptop or another computer as a helper (Machines, Add a machine), so matches are ready sooner.</li>
           <li>Optional: install the updater the script offers, for one-click updates with automatic rollback.</li>
           <li>Back up the install folder; <code>data/app.db</code> holds your TBA key and password hashes, so keep backups private.</li>
         </ol>
@@ -103,7 +105,15 @@
   <section class="wrap dl-sec" id="client" aria-labelledby="client-h">
     <h2 id="client-h">Cyber-Scout Client for laptops</h2>
     <p class="lead">The same web app with a full local copy of your server's data. One file, no Python needed. The one-line install below does every step on this page for you.</p>
+    <p class="reach"><b>Best way:</b> in the app, open My account, then Add another device, and copy the command from there. It has your key in it, so the laptop is signed in too. Your admin can make one for someone else (Admin, Teammates).</p>
     <div style="margin:0 0 28px">
+        <div class="phonebox">
+          <b>On a phone or tablet</b>
+          <p>Nothing to install. Open the link or QR code your admin gave you: it signs you in, in the browser. Then tap "Save this event on this phone" while you have good Wi-Fi, and add the page to your home screen.</p>
+          <p class="js-server" hidden>No link? Your team's server: <a></a></p>
+          <button type="button" class="btn js-laptop" aria-expanded="false">Show the commands for laptops</button>
+        </div>
+        <div class="laptops">
         <div class="oses" role="tablist" aria-label="Client: operating system">
           <button type="button" role="tab" id="gt-macos" aria-controls="gp-macos" aria-selected="true" data-os="macos">macOS</button>
           <button type="button" role="tab" id="gt-windows" aria-controls="gp-windows" aria-selected="false" tabindex="-1" data-os="windows">Windows</button>
@@ -111,15 +121,16 @@
         </div>
         <div class="cmd-panel" role="tabpanel" id="gp-macos" aria-labelledby="gt-macos">
           <div class="cmd"><code class="js-cmd" data-one="sh" data-prompt="$" data-cmd="curl -fsSL {SITE}/downloads/get-client.sh | bash">curl -fsSL /downloads/get-client.sh | bash</code><button type="button" class="copy" aria-label="Copy the macOS Client install command"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Copy</span></button></div>
-          <p class="cmd-note">In Terminal. Picks the build for this Mac (Apple silicon or Intel), checks it, installs it to <code>~/CyberScout</code>, starts it at login and opens it. No security prompts to click through.</p>
+          <p class="cmd-note">In Terminal. Picks the build for this Mac (Apple silicon or Intel), checks it, installs it to <code>~/CyberScout</code>, adds a Cyber-Scout icon, starts it at login and opens it. No security prompts to click through.</p>
         </div>
         <div class="cmd-panel" role="tabpanel" id="gp-windows" aria-labelledby="gt-windows" hidden>
           <div class="cmd"><code class="js-cmd" data-one="ps1" data-prompt="PS>" data-cmd="irm {SITE}/downloads/get-client.ps1 | iex">irm /downloads/get-client.ps1 | iex</code><button type="button" class="copy" aria-label="Copy the Windows Client install command"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Copy</span></button></div>
-          <p class="cmd-note">In PowerShell. Checks the build, installs it to your user folder (no admin rights), starts it at sign-in (minimized) and opens it. No SmartScreen prompt.</p>
+          <p class="cmd-note">In PowerShell. Checks the build, installs it to your user folder (no admin rights), adds a Cyber-Scout icon to the desktop, starts it at sign-in (minimized) and opens it. No SmartScreen prompt.</p>
         </div>
         <div class="cmd-panel" role="tabpanel" id="gp-linux" aria-labelledby="gt-linux" hidden>
           <div class="cmd"><code class="js-cmd" data-one="sh" data-prompt="$" data-cmd="curl -fsSL {SITE}/downloads/get-client.sh | bash">curl -fsSL /downloads/get-client.sh | bash</code><button type="button" class="copy" aria-label="Copy the Linux Client install command"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Copy</span></button></div>
-          <p class="cmd-note">In a terminal, x86_64. Installs it to <code>~/CyberScout</code>, starts it at login (a systemd user service) and opens it.</p>
+          <p class="cmd-note">In a terminal, x86_64. Installs it to <code>~/CyberScout</code>, adds a Cyber-Scout icon to your apps, starts it at login (a systemd user service) and opens it.</p>
+        </div>
         </div>
         <p class="vh" aria-live="polite" id="copy-status"></p>
     </div>
@@ -166,9 +177,9 @@ chmod +x cyberscout-client-macos-x64
       <div>
         <h3>First run, every computer</h3>
         <ol class="steps">
-          <li>Settings, Connection: type your server's address, <code>http://&lt;your server's IP&gt;:7560</code>. The server installer prints it at the end.</li>
-          <li>Test connection, then sign in with your Cyber-Scout account. Syncing starts at once.</li>
-          <li>Choose media: none (data only, the default), small preview videos (about 15 to 20 MB per match), or every full video.</li>
+          <li>Paste the link or key your admin gave you. That signs you in; syncing starts at once.</li>
+          <li>No key? Type your server's address, like <code>http://192.168.1.20:7560</code> (the server installer prints it at the end), and sign in with your username and password.</li>
+          <li>Wait for "Ready for the venue". Match videos aren't in the copy; if you want them, choose small preview videos (about 15 to 20 MB per match) or full videos in the connection menu.</li>
         </ol>
       </div>
       <div>
@@ -183,14 +194,32 @@ chmod +x cyberscout-client-macos-x64
   </section>
 
   <section class="wrap dl-sec" id="android" aria-labelledby="android-h">
-    <h2 id="android-h">Android</h2>
-    <p class="lead">The app for phones and tablets in the stands and the queue line.</p>
-    <div class="files">
+    <h2 id="android-h">Phones and tablets</h2>
+    <p class="lead">The browser is all you need, on iPhone and Android.</p>
+    <div class="steps-grid">
+      <div>
+        <h3>In the browser</h3>
+        <ol class="steps">
+          <li>Open the link or scan the QR code your admin gave you. It works once and signs you in.</li>
+          <li>On good Wi-Fi, tap "Save this event on this phone" (about 6 MB to download). The most important pages are saved by themselves.</li>
+          <li>Add it to the home screen: Share, then Add to Home Screen (iPhone), or the browser menu, then Add to Home screen (Android).</li>
+        </ol>
+      </div>
+      <div>
+        <h3>It needs https</h3>
+        <p class="muted" style="font-size:16px">Phone browsers only keep a copy of a site whose address starts with <code>https://</code>. At a plain <code>http://</code> address the app works while the server can be reached, and shows nothing without it. The app says so, and offers the https address when your server has one.</p>
+      </div>
+      <div>
+        <h3>Other ways</h3>
+        <p class="muted" style="font-size:16px">There is also an Android app. It shows the same pages, but takes longer to set up: it isn't in the Play Store, and you type the server's address and your password.</p>
+      </div>
+    </div>
+    <div class="files" style="margin-top:32px">
       <a class="file" href="downloads/cyberscout-android.apk" download><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg><b>Android app</b><span>cyberscout-android.apk</span></a>
     </div>
     <div class="steps-grid">
       <div>
-        <h3>Install</h3>
+        <h3>The Android app</h3>
         <ol class="steps">
           <li>Download the APK on the phone and open it.</li>
           <li>When Android asks, allow installing apps from this source (your browser or Files app).</li>
@@ -198,16 +227,12 @@ chmod +x cyberscout-client-macos-x64
           <li>Open Cyber-Scout, enter your server's address and sign in.</li>
         </ol>
       </div>
-      <div>
-        <h3>Or just the browser</h3>
-        <p class="muted" style="font-size:16px">Any phone can open your server's address in the browser. Pages you've opened stay readable offline, and "Save this event for offline" in the connection menu copies the whole event.</p>
-      </div>
     </div>
   </section>
 
   <section class="wrap dl-sec" id="requirements" aria-labelledby="req-h">
     <h2 id="req-h">System requirements</h2>
-    <p class="lead">The server does all the work; clients only store data.</p>
+    <p class="lead">The server does the tracking. Phones and laptops only show and store the results, unless an admin adds a computer as a helper.</p>
     <table class="req">
       <tbody>
         <tr><th scope="row">Server software</th><td>Docker with Compose (Docker Desktop on macOS and Windows). Internet access to reach The Blue Alliance and YouTube.</td></tr>
@@ -216,7 +241,7 @@ chmod +x cyberscout-client-macos-x64
         <tr><th scope="row">Server memory</th><td>8 GB for Docker. With Docker Desktop (macOS, Windows): Settings, Resources, at least 8 GB memory and 40 GB disk.</td></tr>
         <tr><th scope="row">Server disk</th><td>20 GB for the Docker images, plus room for videos. Livestream recording uses about 2 GB per hour (held under 60 GB per stream by default), preview copies about 2 GB per 75-match event, plus every full match video you keep. A NAS works for the media folder.</td></tr>
         <tr><th scope="row">Blue Alliance key</th><td>A free Read API key from thebluealliance.com/account.</td></tr>
-        <tr><th scope="row">Clients</th><td>Nothing to install besides the file itself. About 100 MB of data per event, more if you also keep videos.</td></tr>
+        <tr><th scope="row">Clients</th><td>Phones: a current browser. Laptops: nothing besides the Client file itself. Per event about 6 MB to download on a phone and about 60 MB on a laptop's disk, more if you also keep videos.</td></tr>
       </tbody>
     </table>
   </section>

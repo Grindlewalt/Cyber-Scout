@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015,SC2016  # "a && pass || fail" and single-quoted $BASH_VERSION are intended
-# Checks for deploy/install.sh that change nothing on the machine: syntax, shellcheck (when installed) and
-# --dry-run scenarios (with or without Docker present). Linux + macOS (also runs under macOS' bash 3.2).
+# Checks for the server scripts that change nothing on the machine: syntax, shellcheck (when installed), --dry-run
+# scenarios of install.sh (with or without Docker present), then test-server.sh: the same scripts run for real against a
+# pretend server in a temporary folder. Linux + macOS (also runs under macOS' bash 3.2).
 #   bash deploy/tests/test-installers.sh
 # The real end-to-end recipe (build + start + uninstall on a throwaway prefix) is in docs/guide/deploy.md, section 1.
 set -euo pipefail
@@ -21,22 +22,25 @@ expect() {  # expect NAME OUTPUT PATTERN...
   pass "$name"
 }
 
-"$BASH_BIN" -n "$INSTALL" && pass "bash -n ($("$BASH_BIN" -c 'echo $BASH_VERSION'))" || fail "bash -n"
+SCRIPTS=("$INSTALL" "$HERE/../cyber-scout" "$HERE/../push.sh" "$HERE/../client-downloads.sh" "$HERE/../updater/install-updater.sh" \
+         "$HERE/../macos/install-server.sh" "$HERE/../macos/deploy.sh" "$HERE/../../site/tools/publish_downloads.sh" "$HERE"/*.sh)
+for f in "${SCRIPTS[@]}"; do "$BASH_BIN" -n "$f" || fail "bash -n $f"; done
+pass "bash -n ($("$BASH_BIN" -c 'echo $BASH_VERSION'))"
 if command -v shellcheck >/dev/null; then
-  shellcheck "$INSTALL" && pass "shellcheck" || fail "shellcheck"
+  shellcheck -x "$INSTALL" "$HERE/../cyber-scout" "$HERE/../push.sh" "$HERE/../client-downloads.sh" && pass "shellcheck" || fail "shellcheck"
 else
   printf 'skip  shellcheck (not installed: brew install shellcheck / apt install shellcheck)\n'
 fi
 
-out="$("$BASH_BIN" "$INSTALL" --help)"; expect "--help" "$out" "--dry-run" "--uninstall" "--no-worker"
+out="$("$BASH_BIN" "$INSTALL" --help)"; expect "--help" "$out" "--dry-run" "--uninstall" "--no-worker" "--media" "--docker-group" "--restore"
 
 dir="$TMP/stack"
 out="$(CS_YES=1 "$BASH_BIN" "$INSTALL" --dry-run --dir "$dir" --port 7599 2>&1)" || { fail "dry-run exit code $?"; printf '%s\n' "$out"; }
-expect "dry-run fresh install" "$out" "dry run" "\.env: WEB_PORT=7599" "\.env: PUID=$(id -u)" "\.env: CS_PREFIX=cyber-scout" \
+expect "dry-run fresh install" "$out" "dry run" "The plan" "\.env: MEDIA_DIR=" "\.env: WEB_PORT=7599" "\.env: PUID=$(id -u)" "\.env: CS_PREFIX=cyber-scout" \
   "docker compose (build|up)" "up -d --no-build" "robot detector"
 [ -e "$dir" ] && fail "dry-run created $dir" || pass "dry-run changed nothing"
 case "$(uname -s)" in
-  Darwin) expect "macOS: CPU override + no updater" "$out" "COMPOSE_FILE=docker-compose.yml:docker-compose.cpu.yml" "needs Linux \+ systemd";;
+  Darwin) expect "macOS: CPU override + no updater" "$out" "COMPOSE_FILE=docker-compose.yml:docker-compose.cpu.yml" "needs Linux with systemd";;
   Linux)  expect "Linux: GPU or CPU decided" "$out" "(GPU_IDS=|COMPOSE_FILE=docker-compose.yml:docker-compose.cpu.yml)";;
 esac
 
@@ -52,51 +56,9 @@ out="$("$BASH_BIN" "$INSTALL" --dry-run --uninstall --purge --yes --dir "$dir" 2
 expect "dry-run --uninstall --purge" "$out" "Removing Cyber-Scout \(cs-test\)" "rm -rf .*stack"
 [ -f "$dir/.env" ] && pass "dry-run uninstall kept the files" || fail "dry-run uninstall deleted files"
 
-# GPU choice against stand-ins for docker and nvidia-smi (Linux only: macOS is always CPU mode): GPU 0 works through
-# the NVIDIA hook, GPU 1 only through CDI (atomosserver's hardened kernel), and `compose up` fails like the hook does.
-if [ "$(uname -s)" = Linux ]; then
-  fake="$TMP/fakebin"; src="$TMP/src"; mkdir -p "$fake" "$src/deploy"
-  cp "$HERE/../docker-compose.yml" "$HERE/../docker-compose.cpu.yml" "$src/deploy/"
-  cat > "$fake/nvidia-smi" <<'EOF'
-#!/usr/bin/env bash
-case "$*" in -L) printf 'GPU 0: Fake A (UUID: GPU-a)\nGPU 1: Fake B (UUID: GPU-b)\n';; *query-gpu=name*) printf 'Fake A\nFake B\n';; esac
-EOF
-  cat > "$fake/docker" <<'EOF'
-#!/usr/bin/env bash
-hook_err() { echo "nvidia-container-cli: mount error: failed to add device rules: unable to generate new device filter program" >&2; exit 125; }
-case "$*" in
-  "info --format "*Runtimes*) echo "nvidia runc";;
-  "info --format "*OSType*) echo linux;;
-  "info --format "*DockerRootDir*) echo /tmp;;
-  "info --format "*MemTotal*) echo 16000000000;;
-  "compose version --short") echo 2.30.0;;
-  "version --format "*) echo 27.0.0;;
-  *'--gpus "device=0" '*) echo "GPU 0: Fake A";;
-  *--gpus*) hook_err;;
-  *"--device nvidia.com/gpu=1 "*) echo "GPU 0: Fake B";;
-  *"--device nvidia.com/gpu="*) echo "CDI device injection failed: unresolvable CDI devices nvidia.com/gpu=9" >&2; exit 125;;
-  "compose up"*) echo " Container cs-test-worker Starting"; hook_err;;
-esac
-exit 0
-EOF
-  chmod +x "$fake/docker" "$fake/nvidia-smi"
-  gdir="$TMP/gpustack"
-  out="$(PATH="$fake:$PATH" CS_YES=1 "$BASH_BIN" "$INSTALL" --dir "$gdir" --source "$src" --prefix cs-test --port 7597 \
-          --no-updater --gpu-ids 0,1 2>&1)" && fail "GPU 0,1 with a CDI-only card accepted" || \
-    expect "GPU list with a CDI-only card refused" "$out" "GPU 1 +Fake B +.*works in containers.* \(through CDI\)" \
-      "is 0,1, which won't work" "only through CDI" "Nothing was changed"
-  [ -e "$gdir" ] && fail "refused GPU choice created $gdir" || pass "refused GPU choice changed nothing"
-  out="$(PATH="$fake:$PATH" CS_YES=1 "$BASH_BIN" "$INSTALL" --dir "$gdir" --source "$src" --prefix cs-test --port 7597 \
-          --no-updater --gpu-ids 1 2>&1)" && fail "failed start exited 0" || \
-    expect "CDI card + failed start: summary" "$out" "worker \+ recorder: GPU 1 \(through CDI" "starting the containers failed" \
-      "Cyber-Scout didn't come up" "Problem .*NVIDIA hook" "Fix .*Re-run the installer" "Address +http://"
-  grep -qx 'GPU_DRIVER=cdi' "$gdir/.env" && grep -qx 'GPU_IDS=1' "$gdir/.env" && pass ".env: GPU_IDS=1 + GPU_DRIVER=cdi" \
-    || { fail ".env lacks GPU_IDS=1 / GPU_DRIVER=cdi"; cat "$gdir/.env"; }
-  grep -q 'failed to add device rules' "$gdir/install.log" && pass "install.log has the start output" || fail "install.log"
-fi
-
 out="$("$BASH_BIN" "$INSTALL" --bogus 2>&1)" && fail "unknown option accepted" || expect "unknown option rejected" "$out" "unknown option"
 out="$("$BASH_BIN" "$INSTALL" --purge 2>&1)" && fail "--purge alone accepted" || expect "--purge needs --uninstall" "$out" "only goes with"
 
 echo
+"$BASH_BIN" "$HERE/test-server.sh" || fails=$((fails + 1))
 [ "$fails" = 0 ] && echo "all installer checks passed" || { echo "$fails check(s) failed"; exit 1; }

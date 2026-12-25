@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Publish the downloads site: everything needed to install Cyber-Scout from one URL (no GitHub access needed).
+# Publish the downloads site: everything needed to install Cyber-Scout from one URL (no GitHub access needed). For one
+# server, deploy/push.sh is simpler; the server then hands out the Client itself.
 #
-#   bash site/tools/publish_downloads.sh SITE_URL [HOST] [REMOTE_DIR] [PORT]
-#   e.g. bash site/tools/publish_downloads.sh http://10.0.0.58:7580 atomosserver /mnt/nas/autoscout-scratch/demo-site 7580
+#   bash site/tools/publish_downloads.sh SITE_URL HOST REMOTE_DIR [PORT]
+#   e.g. bash site/tools/publish_downloads.sh http://192.168.1.20:7580 pat@192.168.1.20 /srv/cyber-scout-site 7580
 #   bash site/tools/publish_downloads.sh --listing-only [SITE_URL]     only rewrite site/downloads/README.txt
 #
 # SITE_URL is the address other computers will use to reach this site (scheme, host, optional port; no path). It is
 # baked into get.sh / get.ps1, so the one-line installs only work on computers that can reach it: a LAN address means
-# the shop network (or a VPN into it). PORT defaults to SITE_URL's port. HOST defaults to atomosserver, REMOTE_DIR to
-# /mnt/nas/autoscout-scratch/demo-site.
+# the shop network (or a VPN into it). HOST is where the site runs (ssh, needs Docker), REMOTE_DIR a folder there that is
+# only for the site: everything else in it is deleted. PORT defaults to SITE_URL's port.
 #
-# CS_SERVER_URL (optional, e.g. http://10.0.0.58:7560): the team's server. The Client one-liners preset it on a first
+# CS_SERVER_URL (optional, e.g. http://192.168.1.20:7560): the team's server. The Client one-liners preset it on a first
 # install, so a laptop only has to sign in. Unset: the Client asks for it (Settings, Connection).
 #
 # Builds site/downloads/ (gitignored, except README.txt) on this machine:
@@ -24,7 +25,7 @@
 #   cyberscout-android.apk                      if android/build/ has it
 #   SHA256SUMS, VERSION ("<commit> <commit date> <SITE_URL>"), README.txt (written last: lists what is there)
 # then rsyncs site/ to HOST:REMOTE_DIR, copies the detector model (robot.onnx) there from the server's own stack
-# (CS_MODEL_SRC on HOST, else /opt/cyber-scout or /opt/stacks/cyber-scout; else the copy already published stays),
+# (CS_MODEL_SRC on HOST, else the server running there, else the copy already published; none: the site says it is missing),
 # and (re)starts a read-only nginx container serving it on PORT with site/tools/nginx.conf. It refuses a PORT that
 # something other than its own container is listening on.
 set -euo pipefail
@@ -32,11 +33,11 @@ die() { echo "publish_downloads: $*" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; DL="$ROOT/site/downloads"
 LISTING_ONLY=0
 if [ "${1:-}" = "--listing-only" ]; then LISTING_ONLY=1; shift; fi
-SITE="${1:-}"; HOST="${2:-atomosserver}"; RDIR="${3:-/mnt/nas/autoscout-scratch/demo-site}"; PORT="${4:-}"
+SITE="${1:-}"; HOST="${2:-}"; RDIR="${3:-}"; PORT="${4:-}"
 
 # ---- SITE: required (no default: a wrong address gets baked into every installer), checked, private ones flagged
 if [ -n "$SITE" ] || [ "$LISTING_ONLY" = 0 ]; then
-  [ -n "$SITE" ] || die "SITE_URL is required, e.g. http://10.0.0.58:7580 (see the top of this script)"
+  [ -n "$SITE" ] || die "SITE_URL is required, e.g. http://192.168.1.20:7580 (see the top of this script)"
   SITE="${SITE%/}"
   [[ "$SITE" =~ ^https?://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:([0-9]{1,5}))?$ ]] ||
     die "SITE_URL must be http(s)://host[:port] with no path, got: $SITE"
@@ -114,9 +115,13 @@ if [ "$LISTING_ONLY" = 1 ]; then mkdir -p "$DL"; write_listing "$DL"; echo "wrot
 CS_SERVER_URL="${CS_SERVER_URL:-}"; CS_SERVER_URL="${CS_SERVER_URL%/}"
 URL_RE='^https?://[][A-Za-z0-9.:_-]+(/[A-Za-z0-9._~/-]*)?$'     # ] first: literal in a bracket expression
 [ -z "$CS_SERVER_URL" ] || [[ "$CS_SERVER_URL" =~ $URL_RE ]] ||
-  die "CS_SERVER_URL must look like http://10.0.0.58:7560, got: $CS_SERVER_URL"
+  die "CS_SERVER_URL must look like http://192.168.1.20:7560, got: $CS_SERVER_URL"
 
-# ---- PORT: SITE's own port unless given; 8790 on atomosserver is another app (7580 is the site's)
+# ---- where to: no default either (rsync --delete empties that folder)
+[ -n "$HOST" ] && [ -n "$RDIR" ] || die "HOST and REMOTE_DIR are required, e.g. pat@192.168.1.20 /srv/cyber-scout-site"
+[[ "$RDIR" =~ ^/[A-Za-z0-9._/-]*[A-Za-z0-9_-]$ ]] && [[ "$RDIR" == /*/* ]] || die "REMOTE_DIR must be a full path of a folder for the site, got: $RDIR"
+
+# ---- PORT: SITE's own port unless given
 PORT="${PORT:-$SITE_PORT}"
 [ -n "$PORT" ] || die "no PORT: give it as the 4th argument (SITE_URL has no port)"
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "bad PORT: $PORT"
@@ -129,31 +134,45 @@ rm -rf "$DL"; mkdir -p "$DL"
 
 cp deploy/install.sh deploy/install.ps1 "$DL/"
 git archive --format=tar.gz --prefix=cyber-scout/ -o "$DL/cyberscout-src.tar.gz" HEAD
-for f in client/dist/cyberscout-client-* client/dist/ci/cyberscout-client-*; do
-  [ -f "$f" ] && case "$f" in *.sha256) ;; *) cp "$f" "$DL/";; esac
-done
-[ -f android/build/cyberscout-android.apk ] && cp android/build/cyberscout-android.apk "$DL/"
-echo "$SHA $DAY $SITE" > "$DL/VERSION"
+# the Client builds, their install scripts, VERSION
+from=(); for d in client/dist client/dist/ci android/build; do [ ! -d "$d" ] || from+=(--from "$d"); done
+bash deploy/client-downloads.sh --out "$DL" "${from[@]+"${from[@]}"}" --version "$SHA $DAY" --site "$SITE" --server "$CS_SERVER_URL" ||
+  { echo "NOTE: no Client builds in client/dist, so the site has no Client to install (client/README.md: how to build them)" >&2
+    echo "$SHA $DAY $SITE" > "$DL/VERSION"; }
 
 sum() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
 INSTALL_SH="$(sum "$DL/install.sh")"; INSTALL_PS1="$(sum "$DL/install.ps1")"; TARBALL="$(sum "$DL/cyberscout-src.tar.gz")"
 # model: the server's own copy (copied server-side below), wherever the stack lives; else the one already published
 MODEL_SRC="$(ssh "$HOST" bash -s -- "$RDIR" "${CS_MODEL_SRC:-}" <<'FIND'
-for p in "$2" /opt/cyber-scout/data/models/robot.onnx /opt/stacks/cyber-scout/data/models/robot.onnx \
+if [ -d "$1" ] && [ -n "$(ls -A "$1")" ] && [ ! -f "$1/tools/nginx.conf" ]; then      # (rsync --delete would empty it)
+  echo "$1 on $(hostname) has other files in it: give the site a folder of its own" >&2; exit 4
+fi
+D=docker; docker info >/dev/null 2>&1 || D="sudo -n docker"
+run="$($D ps -a --format '{{.Names}}' 2>/dev/null | grep -- '-worker$' | head -n 5)"
+stacks="$(for c in $run; do $D inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$c" 2>/dev/null; done)"
+for p in "$2" $(for d in $stacks; do echo "$d/models/robot.onnx"; done) /opt/cyber-scout/data/models/robot.onnx \
          "$1/downloads/robot.onnx"; do [ -n "$p" ] && [ -f "$p" ] && { echo "$p"; exit 0; }; done
+exit 0
 FIND
-)"
-[ -n "$MODEL_SRC" ] || die "no robot.onnx on $HOST (set CS_MODEL_SRC=<path on $HOST>)"
-MODEL_SHA="$(ssh "$HOST" sha256sum "$MODEL_SRC" | cut -d' ' -f1)"
-[[ "$MODEL_SHA" =~ ^[0-9a-f]{64}$ ]] || die "couldn't read the model's SHA-256 on $HOST ($MODEL_SRC)"
-echo "model: $HOST:$MODEL_SRC"
+)" || die "nothing was published"
+MODEL_SHA=""; SH_MODEL=""; PS_MODEL=""
+if [ -n "$MODEL_SRC" ]; then
+  MODEL_SHA="$(printf 'sha256sum -- %q' "$MODEL_SRC" | ssh "$HOST" bash -s | cut -d' ' -f1)"
+  [[ "$MODEL_SHA" =~ ^[0-9a-f]{64}$ ]] || die "couldn't read the model's SHA-256 on $HOST ($MODEL_SRC)"
+  SH_MODEL=" --model \"\$SITE/downloads/robot.onnx\" --model-sha256 $MODEL_SHA"
+  PS_MODEL=" -Model \"\$site/downloads/robot.onnx\" -ModelSha256 '$MODEL_SHA'"
+  echo "model: $HOST:$MODEL_SRC"
+else
+  echo "NOTE: no robot.onnx found on $HOST, so servers installed from this site have no robot detector until somebody" >&2
+  echo "      copies one there (CS_MODEL_SRC=<path on $HOST> says where it is)." >&2
+fi
 
 cat > "$DL/get.sh" <<EOF
 #!/usr/bin/env bash
 # Cyber-Scout server install from $SITE (code $SHA, $DAY).
 #   curl -fsSL $SITE/downloads/get.sh | bash [-s -- installer options]
 # Downloads install.sh and the code from the site, checks both against the SHA-256 below (written when the site was
-# published), then runs the installer, which downloads the detector model and checks it the same way.
+# published), then runs the installer (it checks the robot detector the same way, when this site has one).
 # Works where the site is reachable ($SITE: same network, or a VPN into it). Reached it at another address?
 #   curl -fsSL <that address>/downloads/get.sh | CS_SITE=<that address> bash
 set -euo pipefail
@@ -167,13 +186,13 @@ fetch() {  # fetch NAME SHA256
 }
 fetch install.sh $INSTALL_SH
 fetch cyberscout-src.tar.gz $TARBALL
-CS_SITE="\$SITE" bash "\$d/install.sh" --tarball "\$d/cyberscout-src.tar.gz" --model "\$SITE/downloads/robot.onnx" --model-sha256 $MODEL_SHA "\$@"
+CS_SITE="\$SITE" CS_VERSION=$SHA bash "\$d/install.sh" --tarball "\$d/cyberscout-src.tar.gz"$SH_MODEL "\$@"
 EOF
 cat > "$DL/get.ps1" <<EOF
 # Cyber-Scout server install from $SITE (code $SHA, $DAY).
 #   irm $SITE/downloads/get.ps1 | iex
 # Downloads install.ps1 and the code from the site, checks both against the SHA-256 below (written when the site was
-# published), then runs the installer, which downloads the detector model and checks it the same way.
+# published), then runs the installer (it checks the robot detector the same way, when this site has one).
 # Works where the site is reachable ($SITE: same network, or a VPN into it). Reached it at another address?
 #   \$env:CS_SITE = '<that address>'; irm <that address>/downloads/get.ps1 | iex
 # Extra installer options: download install.ps1 and run it yourself (see download.html).
@@ -191,41 +210,36 @@ cat > "$DL/get.ps1" <<EOF
       \$h = (Get-FileHash -LiteralPath \$p -Algorithm SHA256).Hash.ToLowerInvariant()
       if (\$h -ne \$want[\$f]) { throw "\$f\`: SHA-256 \$h isn't the published \$(\$want[\$f]): not running it" }
     }
-    \$env:CS_SITE = \$site                    # the installer's summary prints the Client one-liner from it
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path \$d 'install.ps1') -Tarball (Join-Path \$d 'cyberscout-src.tar.gz') -Model "\$site/downloads/robot.onnx" -ModelSha256 '$MODEL_SHA'
+    \$env:CS_SITE = \$site; \$env:CS_VERSION = '$SHA'       # where updates and the Client come from later
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path \$d 'install.ps1') -Tarball (Join-Path \$d 'cyberscout-src.tar.gz')$PS_MODEL
   } finally { Remove-Item -LiteralPath \$d -Recurse -Force -ErrorAction SilentlyContinue }
 }
 EOF
-csum() { [ -f "$DL/$1" ] && sum "$DL/$1" || true; }
-fill() {   # fill TEMPLATE OUT
-  sed -e "s|@SITE@|$SITE|g" -e "s|@SHA@|$SHA|g" -e "s|@DAY@|$DAY|g" -e "s|@SERVER@|$CS_SERVER_URL|g" \
-      -e "s|@SERVER_SHOWN@|${CS_SERVER_URL:-none, the Client asks}|g" \
-      -e "s|@SHA_macos_arm64@|$(csum cyberscout-client-macos-arm64)|g" -e "s|@SHA_macos_x64@|$(csum cyberscout-client-macos-x64)|g" \
-      -e "s|@SHA_linux_x64@|$(csum cyberscout-client-linux-x64)|g" \
-      -e "s|@SHA_windows_x64@|$(csum cyberscout-client-windows-x64.exe)|g" "$1" > "$2"
-  ! grep -q '@[A-Za-z_0-9]*@' "$2" || die "unfilled placeholder in $2"
-}
-fill site/tools/get-client.sh.in "$DL/get-client.sh"
-fill site/tools/get-client.ps1.in "$DL/get-client.ps1"
-( cd "$DL" && shasum -a 256 * > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS && echo "$MODEL_SHA  robot.onnx" >> SHA256SUMS )
+( cd "$DL" && rm -f SHA256SUMS README.txt && for f in *; do echo "$(sum "$f")  $f"; done > .sums && mv .sums SHA256SUMS && { [ -z "$MODEL_SHA" ] || echo "$MODEL_SHA  robot.onnx" >> SHA256SUMS; } )
 write_listing "$DL" "$SHA"                       # last: it lists only what is really there (and the model)
 
 rsync -a --delete --exclude /downloads/robot.onnx "$ROOT/site/" "$HOST:$RDIR/"
-ssh "$HOST" bash -s -- "$RDIR" "$PORT" "$MODEL_SRC" <<'REMOTE'
+ssh "$HOST" bash -s -- "$RDIR" "$PORT" "$(printf %q "$MODEL_SRC")" <<'REMOTE'
 set -e
 RDIR="$1"; PORT="$2"; MODEL_SRC="$3"
-[ "$MODEL_SRC" = "$RDIR/downloads/robot.onnx" ] || cp "$MODEL_SRC" "$RDIR/downloads/robot.onnx"
-chmod 644 "$RDIR/downloads/robot.onnx"
-mine="$(docker port cyber-scout-demo 80/tcp 2>/dev/null | sed -n 's/.*:\([0-9][0-9]*\)$/\1/p' | head -1)"
+if [ -n "$MODEL_SRC" ]; then
+  [ "$MODEL_SRC" = "$RDIR/downloads/robot.onnx" ] || cp "$MODEL_SRC" "$RDIR/downloads/robot.onnx"
+  chmod 644 "$RDIR/downloads/robot.onnx"
+fi
+D=docker
+if ! docker info >/dev/null 2>&1; then
+  D="sudo -n docker"; $D info >/dev/null 2>&1 || { echo "the files are in $RDIR, but $(id -un) can't use Docker on $(hostname) without a password: sign in there once, run sudo -v, and try again" >&2; exit 3; }
+fi
+mine="$($D port cyber-scout-demo 80/tcp 2>/dev/null | sed -n 's/.*:\([0-9][0-9]*\)$/\1/p' | head -1)"
 if [ "$mine" != "$PORT" ] && ss -Hltn "sport = :$PORT" 2>/dev/null | grep -q .; then
   echo "port $PORT is already in use by something else on $(hostname): not touching it (the site keeps its port ${mine:-none})" >&2
   exit 3
 fi
-docker rm -f cyber-scout-demo >/dev/null 2>&1 || true
-docker run -d --name cyber-scout-demo --restart unless-stopped --security-opt no-new-privileges:true --read-only \
+$D rm -f cyber-scout-demo >/dev/null 2>&1 || true
+$D run -d --name cyber-scout-demo --restart unless-stopped --security-opt no-new-privileges:true --read-only \
   --tmpfs /var/cache/nginx --tmpfs /var/run --tmpfs /tmp -p "$PORT:80" \
   -v "$RDIR":/usr/share/nginx/html:ro -v "$RDIR/tools/nginx.conf":/etc/nginx/conf.d/default.conf:ro \
   nginx:1.29-alpine >/dev/null
-sleep 1; curl -s -o /dev/null -w 'site %{http_code}\n' "localhost:$PORT/"
+sleep 1; curl -s -o /dev/null -w 'site %{http_code}\n' "http://127.0.0.1:$PORT/"
 REMOTE
-echo "published $SHA ($DAY) to $SITE  ($(ls "$DL" | wc -l | tr -d ' ') files + robot.onnx)"
+echo "published $SHA ($DAY) to $SITE  ($(ls "$DL" | wc -l | tr -d ' ') files$([ -z "$MODEL_SHA" ] || echo " + robot.onnx"))"

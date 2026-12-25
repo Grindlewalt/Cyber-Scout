@@ -3,11 +3,12 @@
   Cyber-Scout server installer for Windows 10/11 (Docker Desktop with the WSL2 backend). Re-run it to update.
 
 .DESCRIPTION
-  Checks Docker Desktop (Linux containers, WSL2 backend), which NVIDIA GPUs work in containers (else CPU mode),
-  disk space and the port, downloads the code (git, or a tarball when git isn't installed), writes .env, puts the
-  robot detector in place, builds the images and starts the stack (their output goes to install.log in the install
-  folder), waits until the site answers and prints the URL and the one-time setup code. Re-running it updates the
-  code and rebuilds; data\ and .env are kept.
+  Asks everything first, shows one plan and starts after one yes: an earlier install it finds, where match video
+  goes, which NVIDIA GPUs work in containers (else CPU mode), the port. Then it downloads the code (git, or a tarball
+  when git isn't installed), writes .env, puts the robot detector in place, builds the images and starts the stack
+  (their output goes to install.log in the install folder), waits until the site answers and prints one link that
+  makes the admin account. Re-running it updates the code from where it came from last time (install.conf); data\ and
+  .env are kept.
 
   Run it (no execution-policy changes needed):
     powershell -ExecutionPolicy Bypass -File install.ps1
@@ -18,6 +19,7 @@
     powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall [-Purge]
 
 .PARAMETER Dir          Install folder (default %USERPROFILE%\CyberScout).
+.PARAMETER Media        Folder for match videos (default: data\media in the install folder; a bigger drive is offered).
 .PARAMETER Port         Web port (default 7560; the next free one is offered if it's taken).
 .PARAMETER Bind         Publish the port on this address only (e.g. 127.0.0.1 or a Tailscale IP). Default 0.0.0.0.
 .PARAMETER Repo         Git repo (default https://github.com/Grindlewalt/Cyber-Scout.git; private repos over SSH).
@@ -30,6 +32,7 @@
 .PARAMETER Cpu          Force CPU-only mode.
 .PARAMETER Gpu          Force GPU mode (fails if containers can't use the GPU).
 .PARAMETER GpuIds       GPU(s) for the worker (nvidia-smi numbering), e.g. 0 or 0,1. Stops if they fail their test.
+.PARAMETER TrackGpus    Cards that each track a match at the same time, e.g. 0,1 (default: asked when two cards work).
 .PARAMETER Prefix       Compose project / container / image prefix (default cyber-scout).
 .PARAMETER Services     Start only these services, e.g. api,web (skips the ~3.5 GB worker build).
 .PARAMETER NoWorker     Same as -Services api,web.
@@ -46,6 +49,7 @@
 [CmdletBinding()]
 param(
   [string]$Dir = '',
+  [string]$Media = '',
   [int]$Port = 0,
   [string]$Bind = '',
   [string]$Repo = 'https://github.com/Grindlewalt/Cyber-Scout.git',
@@ -58,6 +62,7 @@ param(
   [switch]$Cpu,
   [switch]$Gpu,
   [string]$GpuIds = '',
+  [string]$TrackGpus = '',
   [string]$Prefix = '',
   [string]$Services = '',
   [switch]$NoWorker,
@@ -144,6 +149,22 @@ function Write-StatusLine([string]$head, [string]$tail) {   # redraw the current
 }
 function Clear-StatusLine { Write-Host ("`r" + (' ' * ($Cols - 1)) + "`r") -NoNewline }
 
+# a row: a dim label padded to 13 columns, then the text in -Color (commands stay on one line: copyable), then -Rest
+function Write-Row([string]$label, [string]$text, [string]$Color = '', [string]$Rest = '') {
+  Write-Host ('    ' + $label.PadRight(13) + ' ') -NoNewline -ForegroundColor DarkGray
+  if ($Color) { Write-Host $text -NoNewline -ForegroundColor $Color } else { Write-Host $text -NoNewline }
+  Write-Host $Rest
+}
+function Write-Prose([string]$label, [string]$text) {   # like Write-Row, but long text wraps under itself
+  $w = $Cols - 23; if ($w -lt 40) { $w = 40 }
+  $line = ''
+  foreach ($word in ($text.Trim() -split '\s+')) {
+    if ($line -and ($line.Length + 1 + $word.Length) -gt $w) { Write-Row $label $line; $label = ''; $line = $word }
+    elseif ($line) { $line += " $word" } else { $line = $word }
+  }
+  Write-Row $label $line
+}
+
 if ($Purge -and -not $Uninstall) { Exit-Fail '-Purge only goes with -Uninstall' }
 $OnWindows = ($env:OS -eq 'Windows_NT')
 if (-not $OnWindows) {
@@ -155,12 +176,14 @@ if (-not $Dir) { $Dir = Join-Path $HomeDir 'CyberScout' }
 $Dir = [IO.Path]::GetFullPath($Dir)
 $EnvFile = Join-Path $Dir '.env'
 
-function Read-EnvValue([string]$key) {
-  if (-not (Test-Path -LiteralPath $EnvFile)) { return '' }
+function Read-KeyValue([string]$file, [string]$key) {   # the last KEY=value line of a file (read as text, never run)
+  if (-not (Test-Path -LiteralPath $file)) { return '' }
   $v = ''
-  foreach ($l in [IO.File]::ReadAllLines($EnvFile)) { if ($l -match "^$([regex]::Escape($key))=(.*)$") { $v = $Matches[1].Trim() } }
+  foreach ($l in [IO.File]::ReadAllLines($file)) { if ($l -match "^$([regex]::Escape($key))=(.*)$") { $v = $Matches[1].Trim().Trim('"', "'") } }
   return $v
 }
+function Read-EnvValue([string]$key) { return (Read-KeyValue $EnvFile $key) }
+function Read-ConfValue([string]$key) { return (Read-KeyValue (Join-Path $Dir 'install.conf') $key) }   # written below
 # .env must be UTF-8 without a BOM and LF line endings (docker compose reads it inside Linux tooling too)
 function Write-EnvFile([string[]]$lines) {
   $enc = New-Object Text.UTF8Encoding $false
@@ -327,7 +350,40 @@ if ($Uninstall) {
 
 # ================================================================ install / update
 $Existing = Test-Path -LiteralPath $EnvFile
+# A server that is in another folder already (another drive, a reinstalled Windows): offer it before making an empty one.
+function Find-Install {
+  $c = @()
+  if ($DockerOk) {   # (backquotes: Windows PowerShell drops double quotes inside a native argument)
+    $c += @((Invoke-Quiet 'docker' @('ps', '-a', '--filter', 'label=com.docker.compose.service=recorder', '--format',
+              '{{.Label `com.docker.compose.project.working_dir`}}')).Out -split "`n" | ForEach-Object { $_.Trim() })
+  }
+  try { $c += @([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -eq 'Fixed' } | ForEach-Object { Join-Path $_.RootDirectory.FullName 'CyberScout' }) }
+  catch { Write-Verbose 'no list of drives' }
+  foreach ($d in ($c | Where-Object { $_ -match '^([A-Za-z]:|/)' } | Sort-Object -Unique)) {
+    if ($d.TrimEnd('\', '/') -ne $Dir.TrimEnd('\', '/') -and (Test-Path -LiteralPath (Join-Path $d 'data\app.db'))) { $d }
+  }
+}
+function Get-InstallText([string]$d) {
+  $n = @(Get-ChildItem -Path (Join-Path $d 'data\events\*\matches\*.json') -ErrorAction SilentlyContinue).Count
+  $m = if (Test-Path -LiteralPath (Join-Path $d 'data\models\robot.onnx')) { 'yes' } else { 'no' }
+  $t = (Get-Item -LiteralPath (Join-Path $d 'data\app.db')).LastWriteTime.ToString('yyyy-MM-dd')
+  return "last used $t, $n matches tracked, robot detector: $m"
+}
 if (-not $Existing -and -not $PSBoundParameters.ContainsKey('Dir')) {
+  $found = @(Find-Install)
+  if ($found.Count -gt 0) {
+    Write-Host ''
+    Write-Bold 'There is a Cyber-Scout server on this machine already'
+    foreach ($d in $found) { Write-Info $d; Write-Info "    $(Get-InstallText $d)" }
+    if (Test-Interactive) {
+      Write-Info 'Using it keeps its accounts, notes, results and settings. Only the code and the containers are new.'
+      foreach ($d in $found) {
+        if (Test-YesAnswer "Use $d ? (n = make a new, empty server)" 'y') { $Dir = $d; $EnvFile = Join-Path $Dir '.env'; $Existing = Test-Path -LiteralPath $EnvFile; break }
+      }
+    } else { Test-Need "Not picking one by itself. Run this again with -Dir `"$($found[0])`", or -Dir `"$Dir`" for a new, empty server." }
+  }
+}
+if (-not $Existing -and -not $PSBoundParameters.ContainsKey('Dir') -and -not (Test-Path -LiteralPath (Join-Path $Dir 'data\app.db'))) {
   $Dir = [IO.Path]::GetFullPath((Read-Answer 'Install folder' $Dir)); $EnvFile = Join-Path $Dir '.env'
   $Existing = Test-Path -LiteralPath $EnvFile
 }
@@ -348,6 +404,36 @@ if (-not $Existing -and (Test-Path -LiteralPath $Dir -PathType Container)) {
     elseif (-not (Test-YesAnswer 'Install into it anyway?' 'n')) { Exit-Fail 'Nothing was changed. Pick another folder (-Dir DIR).' }
   }
 }
+
+# ---------------------------------------------------------------- where match video goes
+$SetMedia = ''; $envMedia = Read-EnvValue 'MEDIA_DIR'
+if ($Media) { $SetMedia = $Media }
+elseif ($envMedia -match '^[A-Za-z]:' -and -not (Test-Path -LiteralPath $envMedia)) {
+  Write-Warn "Its video folder is gone: $envMedia (a drive that isn't connected, or has another letter now?)"
+  if (Test-Interactive) { $SetMedia = Read-Answer 'Where are the match videos now' (Join-Path $Dir 'data\media') }
+  else { Test-Need 'connect that drive, or say where match video goes: -Media DIR' }
+} elseif (-not $Existing) {
+  $big = $null
+  try {
+    $big = [IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -eq 'Fixed' } | Sort-Object AvailableFreeSpace -Descending | Select-Object -First 1
+  } catch { Write-Verbose 'no list of drives' }
+  $hereGB = Get-FreeGB $Dir
+  if ($big -and (Test-Interactive) -and $big.AvailableFreeSpace / 1GB -gt 100 -and $big.AvailableFreeSpace / 1GB -gt 2 * $hereGB) {
+    $bigGB = [math]::Floor($big.AvailableFreeSpace / 1GB)
+    Write-Host ''
+    Write-Info 'Match video is the big part: about 2 GB for every hour of a recorded stream, 100 MB for every match.'
+    Write-Info "  $([IO.Path]::GetPathRoot($Dir))  $hereGB GB free"
+    Write-Info "  $($big.Name)  $bigGB GB free"
+    $SetMedia = Read-Answer 'Where should match video go?' (Join-Path $big.RootDirectory.FullName 'CyberScout\media')
+  }
+}
+if ($SetMedia) {
+  $SetMedia = [IO.Path]::GetFullPath($SetMedia)
+  if ($SetMedia -match '[#$"'']') { Exit-Fail "a folder without # `$ or quotes in its name, please: $SetMedia" }
+  if ($SetMedia -eq (Join-Path $Dir 'data\media')) { $SetMedia = ''; $MediaDir = $envMedia = './data/media' } else { $MediaDir = $SetMedia }
+} elseif ($envMedia) { $MediaDir = $envMedia } else { $MediaDir = './data/media' }
+$MediaPath = $MediaDir; if ($MediaPath -match '^\./') { $MediaPath = Join-Path $Dir ($MediaPath.Substring(2) -replace '/', '\') }
+
 $SetPort = ($Port -ne 0); $SetBind = [bool]$Bind; $SetPrefix = $PSBoundParameters.ContainsKey('Prefix'); $SetGpuIds = [bool]$GpuIds
 if (-not $Bind) { $Bind = Read-EnvValue 'WEB_BIND' }; if (-not $Bind) { $Bind = '0.0.0.0' }
 if ($Port -eq 0) { $ep = Read-EnvValue 'WEB_PORT'; if ($ep) { $Port = [int]$ep } else { $Port = 7560 } }
@@ -357,7 +443,7 @@ if ($Port -eq 0) { $ep = Read-EnvValue 'WEB_PORT'; if ($ep) { $Port = [int]$ep }
 $SameStack = $false
 if ($DockerOk) {
   $other = ((Invoke-Quiet 'docker' @('ps', '-a', '--filter', "label=com.docker.compose.project=$Prefix", '--format',
-            '{{.Label "com.docker.compose.project.working_dir"}}')).Out -split "`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
+            '{{.Label `com.docker.compose.project.working_dir`}}')).Out -split "`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
   if ($other) {
     $other = $other.Trim()
     if ([IO.Path]::GetFullPath($other).TrimEnd('\', '/') -eq $Dir.TrimEnd('\', '/')) { $SameStack = $true }
@@ -484,9 +570,26 @@ if ($UseGpu) {
     }
   }
   if ($GpuIds -ne $envIds) { $SetGpuIds = $true }
-  Write-Info "worker + recorder: GPU $GpuIds"
+  Write-Info "main worker + recorder: GPU $GpuIds"
 } elseif ($ComposeVer -and -not (Test-VersionAtLeast $ComposeVer '2.24.4')) {
   Test-Need "CPU-only mode needs Docker Compose >= 2.24.4 (you have $ComposeVer). Update Docker Desktop."
+}
+# a match on each of two cards at the same time (services processor-gpu0 / processor-gpu1)
+$Track = ''
+if ($UseGpu -and $WithWorker) {
+  if ($TrackGpus) {
+    if ($TrackGpus -notmatch '^[01](,[01])?$') { Exit-Fail "-TrackGpus: 0, 1 or 0,1 ($TrackGpus)" }
+    foreach ($t in ($TrackGpus -split ',')) { if ($GpuTested -and -not $GpuOk[[int]$t]) { Exit-Fail "-TrackGpus: GPU $t doesn't work in containers here. Nothing was changed." } }
+    $Track = $TrackGpus
+  } elseif ((Read-EnvValue 'PROCESSORS_GPU0') -match '^[1-9]' -or (Read-EnvValue 'PROCESSORS_GPU1') -match '^[1-9]') { Write-Verbose 'chosen earlier: stays' }
+  elseif ($GpuTested -and $GpuOk[0] -and $GpuOk[1] -and (Test-Interactive)) {
+    $cores = [Environment]::ProcessorCount
+    Write-Host ''
+    Write-Info 'Both cards work. With both, two matches are tracked at the same time, so a full queue empties about twice as fast.'
+    Write-Info "Each match keeps about 8-10 CPU cores busy; this machine has $cores."
+    $def = 'y'; if ($cores -lt 16) { $def = 'n' }
+    if (Test-YesAnswer 'Track a match on each card at the same time?' $def) { $Track = '0,1' }
+  }
 }
 $Platform = ''
 if ($Arch -eq 'ARM64' -and $WithWorker) {
@@ -539,6 +642,75 @@ if ((Test-PortBusy $Port) -and -not (Test-OurPort $Port)) {
 }
 Write-Info "web port $Port on $Bind"
 
+# ---------------------------------------------------------------- where the code comes from
+$App = Join-Path $Dir 'app'
+$HasApp = Test-Path -LiteralPath $App; $AppGit = (Test-Path -LiteralPath (Join-Path $App '.git')) -and (Test-Cmd 'git')
+$SiteRe = '^https?://[A-Za-z0-9.:\[\]_-]+$'
+$Site = ''; if ($env:CS_SITE -and $env:CS_SITE.TrimEnd('/') -match $SiteRe) { $Site = $env:CS_SITE.TrimEnd('/') }
+$FromConf = Read-ConfValue 'SOURCE'; $FromSite = $false
+if (-not $Source -and -not $Tarball -and -not $PSBoundParameters.ContainsKey('Repo')) {   # nothing said: the same place as last time
+  if ($FromConf -eq 'site') {
+    if (-not $Site) { $Site = Read-ConfValue 'SITE' }
+    if ($Site -match $SiteRe) { $FromSite = $true }
+  } elseif ($FromConf -eq 'tarball' -and (Read-ConfValue 'TARBALL') -match '^https?://') { $Tarball = Read-ConfValue 'TARBALL' }
+  elseif ($FromConf -eq 'git') {
+    if (Read-ConfValue 'REPO') { $Repo = Read-ConfValue 'REPO' }
+    if (-not $PSBoundParameters.ContainsKey('Branch') -and (Read-ConfValue 'BRANCH')) { $Branch = Read-ConfValue 'BRANCH' }
+  }
+}
+$Swap = $false   # an app folder nobody recorded: it may have been changed by hand, so it is kept as app.bak-<time>
+if ($Source) { $CodeText = "copied from $Source"; $CodeFrom = 'source' }
+elseif ($Tarball -or $FromSite) {
+  $CodeFrom = 'tarball'; if ($Site) { $CodeFrom = 'site' }
+  $CodeText = "from $Tarball"; if ($Site) { $CodeText = "from $Site" }
+  if ($HasApp -and -not $AppGit -and -not $FromConf) { $Swap = $true }
+} else {
+  $CodeFrom = 'git'; $CodeText = "the newest from $($Repo -replace '\.git$', '')"; if ($Branch -ne 'main') { $CodeText += " ($Branch)" }
+  if ($HasApp -and -not $AppGit) {
+    $Swap = $true
+    if (-not $ReplaceApp -and -not (Test-Interactive)) {
+      Test-Need "$App isn't a git checkout (copied by hand?). Run this again with -ReplaceApp: it is kept as app.bak-<time>, the new code comes from $Repo."
+    }
+  }
+}
+if ($Swap) { $CodeText += '; the old app folder is kept as app.bak-<time>' }
+
+# ---------------------------------------------------------------- the robot detector (the code doesn't come with one)
+$ModelPath = Join-Path $Dir 'data\models\robot.onnx'
+$haveModel = (Test-Path -LiteralPath $ModelPath) -and ((Get-Item -LiteralPath $ModelPath).Length -gt 0)
+if (-not $haveModel -and -not $Model) {   # look for one on this machine
+  foreach ($d in @((Join-Path $Dir 'data\models'), $PSScriptRoot, (Get-Location).Path, $HomeDir, (Join-Path $HomeDir 'Downloads'))) {
+    if (-not $d) { continue }
+    $f = Get-ChildItem -Path (Join-Path $d 'robot*.onnx') -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 } | Select-Object -First 1
+    if ($f) { $Model = $f.FullName; break }
+  }
+}
+
+# ---------------------------------------------------------------- the plan, and one yes
+$Paused = (Read-EnvValue 'PAUSE_PROCESSING') -notin @('', '0')
+Write-Host ''
+Write-Bold 'The plan'
+if (Test-Path -LiteralPath (Join-Path $Dir 'data\app.db')) { Write-Prose 'Folder' "${Dir}: the server that is there ($(Get-InstallText $Dir)). Accounts, notes, results and settings stay." }
+else { Write-Prose 'Folder' "$Dir (new), $(Get-FreeGB $Dir) GB free" }
+Write-Prose 'Match video' "$MediaPath, $(Get-FreeGB $MediaPath) GB free"
+Write-Prose 'Address' "port $Port$(if ($Bind -ne '0.0.0.0') { " on $Bind" })"
+if (-not $WithWorker) { Write-Prose 'Tracking' 'none (no worker: matches are not processed)' }
+elseif ($Track -eq '0,1') { Write-Prose 'Tracking' 'a match on each at the same time: GPU 0 and GPU 1' }
+elseif ($UseGpu) { Write-Prose 'Tracking' "GPU $GpuIds" }
+else { Write-Prose 'Tracking' 'on the processor (slow: about 20 minutes a match)' }
+if ($haveModel) { Write-Prose 'Detector' 'there already' }
+elseif ($Model) { Write-Prose 'Detector' "robot.onnx from $Model" }
+else { Write-Prose 'Detector' 'MISSING: robot.onnx, the file that finds the robots in the video. Everything but tracking works without it.' }
+Write-Prose 'Code' $CodeText
+Write-Prose 'Updates' 'run this installer again (updating from the web app needs a Linux server)'
+if ($Paused) {
+  Write-Host ''
+  Write-Warn 'Tracking is paused in its .env (PAUSE_PROCESSING=1), and stays paused:'
+  Write-Warn 'no match is tracked until you press Resume in the web app, Admin -> Settings.'
+}
+Write-Host ''
+if ((Test-Interactive) -and -not (Test-YesAnswer 'Go? This is the last question; the first build takes 5-20 minutes' 'y')) { Exit-Fail 'Nothing was changed.' }
+
 # ---------------------------------------------------------------- folder + code
 if (-not (Test-Path -LiteralPath $Dir)) { Invoke-Step "New-Item -ItemType Directory $Dir" { New-Item -ItemType Directory -Path $Dir -Force | Out-Null } }
 Write-Host ''
@@ -554,7 +726,6 @@ if (-not $DryRun) {
   Add-LogLine "######## $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  install.ps1"
   if ($GpuNotes) { Add-LogLine $GpuNotes.Trim() }
 }
-$App = Join-Path $Dir 'app'
 $GitSha = ''
 $env:GIT_TERMINAL_PROMPT = '0'
 
@@ -565,6 +736,7 @@ function Get-GithubSlug([string]$url) {
 function Move-AppTree([string]$newDir) {   # swap in a fresh code tree (old one kept as app.prev until the stack is up)
   $prev = Join-Path $Dir 'app.prev'
   if (Test-Path -LiteralPath $prev) { Remove-Item -LiteralPath $prev -Recurse -Force }
+  if ($Swap) { $prev = Join-Path $Dir ('app.bak-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
   if (Test-Path -LiteralPath $App) { Move-Item -LiteralPath $App -Destination $prev }
   Move-Item -LiteralPath $newDir -Destination $App
 }
@@ -589,6 +761,24 @@ function Get-Tarball([string]$src) {
     Move-AppTree $top
   } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force } }
 }
+function Get-SiteCode {   # the site's newest code, checked against its SHA256SUMS
+  if ($DryRun) { Write-Host "  [dry-run] download $Site/downloads/cyberscout-src.tar.gz -> $App" -ForegroundColor DarkGray; return }
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ('cyberscout-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+  New-Item -ItemType Directory -Path $tmp | Out-Null
+  try {
+    $sums = Join-Path $tmp 'SHA256SUMS'; $ver = Join-Path $tmp 'VERSION'; $f = Join-Path $tmp 'cyberscout-src.tar.gz'
+    try {
+      Invoke-WebRequest -Uri "$Site/downloads/SHA256SUMS" -OutFile $sums -UseBasicParsing
+      Invoke-WebRequest -Uri "$Site/downloads/VERSION" -OutFile $ver -UseBasicParsing
+      Invoke-WebRequest -Uri "$Site/downloads/cyberscout-src.tar.gz" -OutFile $f -UseBasicParsing
+    } catch { Exit-Fail "couldn't reach $Site, where this server got its code last time. The installed version keeps running. From GitHub instead: -Repo https://github.com/Grindlewalt/Cyber-Scout.git" }
+    $want = ''
+    foreach ($l in [IO.File]::ReadAllLines($sums)) { if ($l -match '^([0-9a-f]{64}) [ *]cyberscout-src\.tar\.gz$') { $want = $Matches[1] } }
+    if (-not $want -or (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ne $want) { Exit-Fail "the code from $Site doesn't match its checksum: not using it" }
+    $script:GitSha = (([IO.File]::ReadAllText($ver)).Trim() -split ' ')[0] -replace '[^A-Za-z0-9]', ''
+    Get-Tarball $f
+  } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
 function Invoke-GitClone([string]$url, [string]$dest) {
   $r = Invoke-Quiet 'git' @('-c', 'core.autocrlf=false', 'clone', '--quiet', '--depth', '1', '--branch', $Branch, $url, $dest)
   return ($r.Code -eq 0)
@@ -604,6 +794,9 @@ if ($Source) {
   if ((Test-Cmd 'git') -and (Test-Path -LiteralPath (Join-Path $Source '.git'))) { $GitSha = (Invoke-Quiet 'git' @('-C', $Source, 'rev-parse', '--short', 'HEAD')).Out.Trim() }
 } elseif ($Tarball) {
   Get-Tarball $Tarball
+} elseif ($FromSite) {
+  Write-Info "downloading the newest code from $Site"
+  Get-SiteCode
 } elseif ((Test-Path -LiteralPath (Join-Path $App '.git')) -and (Test-Cmd 'git')) {
   Write-Info "updating the code (git fetch, branch $Branch)"
   if ((Invoke-Quiet 'git' @('-C', $App, 'status', '--porcelain', '--untracked-files=no')).Out.Trim()) {
@@ -613,13 +806,6 @@ if ($Source) {
   [void](Invoke-Exe 'git' @('-C', $App, '-c', 'core.autocrlf=false', 'checkout', '--quiet', '-B', $Branch, 'FETCH_HEAD'))
 } else {
   $slug = Get-GithubSlug $Repo
-  if (Test-Path -LiteralPath $App) {
-    Write-Warn "$App exists but isn't a git checkout (copied by hand?), so it can't be updated in place."
-    if ($ReplaceApp -or (-not $Yes -and (Test-YesAnswer "Replace it with a fresh copy from $Repo (the old one is kept as app.bak-<time>)?" 'n'))) {
-      $bak = Join-Path $Dir ('app.bak-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-      Invoke-Step "move $App -> $bak" { Move-Item -LiteralPath $App -Destination $bak }
-    } else { Test-Need 'Left the app folder alone. Run again with -ReplaceApp, or use -Source / -Tarball to install that code.' }
-  }
   if (Test-Cmd 'git') {
     Write-Info "downloading the code: git clone $Repo ($Branch)"
     if ($DryRun) { Write-Host "  [dry-run] git -c core.autocrlf=false clone --depth 1 --branch $Branch $Repo $App" -ForegroundColor DarkGray }
@@ -633,7 +819,7 @@ if ($Source) {
           Write-Info "https clone failed (private repo?); trying SSH: git@github.com:$slug.git"
           $env:GIT_SSH_COMMAND = 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new'
           if (-not (Invoke-GitClone "git@github.com:$slug.git" $tmp)) { Exit-Fail "couldn't clone $Repo over https or SSH (check access: ssh -T git@github.com)" }
-        } else { Exit-Fail "couldn't clone $Repo ($Branch). Private repo? Add an SSH key to GitHub, use -Repo git@github.com:OWNER/REPO.git, or -Tarball." }
+        } else { Exit-Fail "couldn't clone $Repo ($Branch). Is this machine online? (A private repo needs an SSH key: -Repo git@github.com:OWNER/REPO.git; or use -Tarball.)" }
       }
       [void](Invoke-Quiet 'git' @('-C', $tmp, 'config', 'core.autocrlf', 'false'))
       Move-AppTree $tmp
@@ -646,6 +832,7 @@ if ($Source) {
 if (-not $GitSha -and (Test-Path -LiteralPath (Join-Path $App '.git')) -and (Test-Cmd 'git')) {
   $GitSha = (Invoke-Quiet 'git' @('-C', $App, 'rev-parse', '--short', 'HEAD')).Out.Trim()
 }
+if (-not $GitSha -and $env:CS_VERSION -match '^[0-9a-f]{7,40}$') { $GitSha = $env:CS_VERSION }   # (get.ps1 knows it)
 if ($GitSha) { Write-Info "code version $GitSha" }
 if (-not $DryRun) {
   # scripts copied into Linux containers must have LF endings (a CRLF checkout breaks the entrypoints)
@@ -664,6 +851,15 @@ foreach ($f in @('docker-compose.yml', 'docker-compose.cpu.yml')) {
     }
     Copy-Item -LiteralPath $src -Destination $dst -Force
   }
+}
+
+# where it came from: a re-run uses it (read as text, never run)
+$confLines = @('# How this Cyber-Scout was installed (written by install.ps1). Running the installer again gets new code from the same place.',
+  "SOURCE=$CodeFrom", "SITE=$(if ($CodeFrom -eq 'site') { $Site })", "REPO=$(if ($CodeFrom -eq 'git') { $Repo })",
+  "BRANCH=$(if ($CodeFrom -eq 'git') { $Branch })", "TARBALL=$(if ($CodeFrom -eq 'tarball') { $Tarball })", "VERSION=$GitSha",
+  "INSTALLED_AT=$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
+Invoke-Step "write $(Join-Path $Dir 'install.conf') (SOURCE=$CodeFrom)" {
+  [IO.File]::WriteAllText((Join-Path $Dir 'install.conf'), (($confLines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
 }
 
 # ---------------------------------------------------------------- .env (infrastructure only; no secrets needed)
@@ -701,7 +897,8 @@ if (-not $Existing) {
     'PUID=1000',
     'PGID=1000',
     "TZ=$(Get-IanaTimeZone)",
-    'MEDIA_DIR=./data/media',
+    '# match videos and recordings (forward slashes)',
+    "MEDIA_DIR=$($MediaDir -replace '\\', '/')",
     'YT_FORCE_IPV4=1'
   )
   if ($UseGpu) { $lines += "GPU_IDS=$GpuIds" } else { $lines += '# no usable NVIDIA GPU: CPU-only override'; $lines += "COMPOSE_FILE=$CpuFiles" }
@@ -717,15 +914,14 @@ if (-not $Existing) {
     if ($envCpu) { if ($Gpu) { Clear-EnvKey 'COMPOSE_FILE'; Write-Info 'switched .env to GPU mode' } else { Write-Info 'GPU available, but .env is CPU-only; run with -Gpu to switch' } }
   } elseif (-not $envCpu) { Write-EnvKey 'COMPOSE_FILE' $CpuFiles; Write-Info 'added the CPU-only override to .env' }
   if ($Platform -and -not (Read-EnvValue 'DOCKER_DEFAULT_PLATFORM')) { Write-EnvKey 'DOCKER_DEFAULT_PLATFORM' $Platform }
+  if (($MediaDir -replace '\\', '/') -ne ((Read-EnvValue 'MEDIA_DIR') -replace '\\', '/')) { Write-EnvKey 'MEDIA_DIR' ($MediaDir -replace '\\', '/') }
 }
+if ($Track) { foreach ($i in 0, 1) { Write-EnvKey "PROCESSORS_GPU$i" $(if (($Track -split ',') -contains "$i") { '1' } else { '0' }) } }
 
 # ---------------------------------------------------------------- data folder + robot detector
-foreach ($d in @('data\models', 'data\media', 'data\site\api', 'data\config')) {
-  $p = Join-Path $Dir $d
+foreach ($p in @((Join-Path $Dir 'data\models'), $MediaPath, (Join-Path $Dir 'data\site\api'), (Join-Path $Dir 'data\config'), (Join-Path $Dir 'data\downloads'))) {
   if (-not (Test-Path -LiteralPath $p)) { Invoke-Step "mkdir $p" { New-Item -ItemType Directory -Path $p -Force | Out-Null } }
 }
-$ModelPath = Join-Path $Dir 'data\models\robot.onnx'
-$haveModel = (Test-Path -LiteralPath $ModelPath) -and ((Get-Item -LiteralPath $ModelPath).Length -gt 0)
 if (-not $haveModel -and $Model) {
   $part = "$ModelPath.part"
   if ($Model -match '^https?://') {
@@ -752,9 +948,59 @@ if (-not $haveModel -and $Model) {
 if ($haveModel) { Write-Info "robot detector: $ModelPath" }
 else {
   Write-Warn "No robot detector yet ($ModelPath)."
-  Write-Info "The site, setup and accounts work without it, but matches won't be processed until it's there."
-  Write-Info 'Copy robot.onnx from another Cyber-Scout server (data/models/robot.onnx) or your team, to that path'
-  Write-Info '(or run again with -Model PATH|URL). No restart needed.'
+  Write-Info 'Everything but tracking works without it.'
+}
+
+# ---------------------------------------------------------------- the Client for laptops (data\downloads; the same files as
+# deploy/client-downloads.sh makes: the builds with their checksums, get-client.* with @SITE@ left for the web container)
+function Save-ClientDownload {
+  $out = Join-Path $Dir 'data\downloads'
+  $builds = @('cyberscout-client-windows-x64.exe', 'cyberscout-client-macos-arm64', 'cyberscout-client-macos-x64', 'cyberscout-client-linux-x64', 'cyberscout-android.apk')
+  $from = ''
+  if ($Site) { $from = "$Site/downloads" } else { $slug = Get-GithubSlug $Repo; if ($slug) { $from = "https://github.com/$slug/releases/latest/download" } }
+  $want = @{}
+  if ($from) {
+    try {
+      $c = (Invoke-WebRequest -Uri "$from/SHA256SUMS" -UseBasicParsing).Content
+      if ($c -is [byte[]]) { $c = [Text.Encoding]::UTF8.GetString($c) }
+      foreach ($l in ($c -split "`n")) { if ($l.Trim() -match '^([0-9a-f]{64}) [ *](\S+)$') { $want[$Matches[2]] = $Matches[1] } }
+    } catch { Write-Verbose "nothing at $from" }
+  }
+  $sums = @{}
+  foreach ($b in $builds) {
+    $p = Join-Path $out $b
+    if ((Test-Path -LiteralPath $p)) { $sums[$b] = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
+    if (-not $want.ContainsKey($b) -or ($sums.ContainsKey($b) -and $sums[$b] -eq $want[$b])) { continue }
+    try {
+      Invoke-WebRequest -Uri "$from/$b" -OutFile "$p.part" -UseBasicParsing
+      if ((Get-FileHash -LiteralPath "$p.part" -Algorithm SHA256).Hash -eq $want[$b]) { Move-Item -LiteralPath "$p.part" -Destination $p -Force; $sums[$b] = $want[$b] }
+      else { Write-Warn "$b doesn't match its checksum: left out" }
+    } catch { Write-Verbose "no $b" }
+    Remove-Item -LiteralPath "$p.part" -ErrorAction SilentlyContinue
+  }
+  if ($sums.Count -eq 0) { return $false }
+  $enc = New-Object Text.UTF8Encoding $false; $day = Get-Date -Format 'yyyy-MM-dd'; $sha = $GitSha; if (-not $sha) { $sha = 'unknown' }
+  $fill = @{ '@SHA@' = $sha; '@DAY@' = $day; '@SERVER@' = '@SITE@'; '@SERVER_SHOWN@' = '@SITE@' }
+  foreach ($k in @(@('@SHA_macos_arm64@', $builds[1]), @('@SHA_macos_x64@', $builds[2]), @('@SHA_linux_x64@', $builds[3]), @('@SHA_windows_x64@', $builds[0]))) {
+    $fill[$k[0]] = ''; if ($sums.ContainsKey($k[1])) { $fill[$k[0]] = $sums[$k[1]] }
+  }
+  foreach ($n in 'get-client.sh', 'get-client.ps1') {
+    $t = [IO.File]::ReadAllText((Join-Path $App "site\tools\$n.in"))
+    foreach ($k in $fill.Keys) { $t = $t.Replace($k, $fill[$k]) }
+    [IO.File]::WriteAllText((Join-Path $out $n), $t.Replace("`r`n", "`n"), $enc)
+  }
+  [IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS'), ((@($sums.Keys | Sort-Object | ForEach-Object { "$($sums[$_])  $_" }) -join "`n") + "`n"), $enc)
+  $readme = @("Cyber-Scout Client ($sha, $day)", '', 'Install it with one line (Admin -> Teammates and Machines -> Add a machine give you one with your sign-in in it):',
+    '  macOS / Linux:        curl -fsSL @SITE@/downloads/get-client.sh | bash', '  Windows (PowerShell): irm @SITE@/downloads/get-client.ps1 | iex')
+  [IO.File]::WriteAllText((Join-Path $out 'README.txt'), (($readme -join "`n") + "`n"), $enc)
+  [IO.File]::WriteAllText((Join-Path $out 'VERSION'), "$sha $day @SITE@`n", $enc)   # last: it says the folder is complete
+  return $true
+}
+if ($DryRun) { Write-Host "  [dry-run] Client programs for laptops -> $(Join-Path $Dir 'data\downloads')" -ForegroundColor DarkGray }
+else {
+  $got = $false; try { $got = Save-ClientDownload } catch { Write-Verbose "$_" }
+  if ($got) { Write-Info 'the Client for laptops is ready to hand out (/downloads/)' }
+  else { Write-Info "no Client programs for laptops here yet (put them in $(Join-Path $Dir 'data\downloads') and run this again)" }
 }
 
 # ---------------------------------------------------------------- build + start
@@ -898,21 +1144,6 @@ if (-not $DryRun) {
 }
 
 # ---------------------------------------------------------------- summary (printed last, so it stays on screen)
-# a row: a dim label padded to 13 columns, then the text in -Color (commands stay on one line: copyable), then -Rest
-function Write-Row([string]$label, [string]$text, [string]$Color = '', [string]$Rest = '') {
-  Write-Host ('    ' + $label.PadRight(13) + ' ') -NoNewline -ForegroundColor DarkGray
-  if ($Color) { Write-Host $text -NoNewline -ForegroundColor $Color } else { Write-Host $text -NoNewline }
-  Write-Host $Rest
-}
-function Write-Prose([string]$label, [string]$text) {   # like Write-Row, but long text wraps under itself
-  $w = $Cols - 23; if ($w -lt 40) { $w = 40 }
-  $line = ''
-  foreach ($word in ($text.Trim() -split '\s+')) {
-    if ($line -and ($line.Length + 1 + $word.Length) -gt $w) { Write-Row $label $line; $label = ''; $line = $word }
-    elseif ($line) { $line += " $word" } else { $line = $word }
-  }
-  Write-Row $label $line
-}
 function Write-Rule {   # a horizontal rule (a heavy line where the console shows it, else =)
   $n = $Cols - 4; if ($n -gt 76) { $n = 76 }
   $c = '='; if ($Utf) { $c = [string][char]0x2501 }
@@ -922,23 +1153,12 @@ Write-Host ''
 Write-Bold 'Handy commands'
 Write-Row 'Logs' "cd `"$Dir`"; docker compose logs -f worker"
 Write-Row 'Update' 'run this installer again (the one-click updater in Admin -> Updates needs a Linux server)'
-Write-Row 'Backup' "the whole $Dir folder (data\ holds everything)"
+Write-Row 'Backup' "stop it (docker compose stop), copy $Dir, start it (docker compose start)"
+Write-Row 'Phones' 'open the address in the browser and add it to the home screen'
 Write-Row 'Uninstall' "powershell -ExecutionPolicy Bypass -File `"$App\deploy\install.ps1`" -Uninstall -Dir `"$Dir`"  (-Purge deletes the data too)"
 if (-not $DryRun) { Write-Row 'Install log' $Log }
 Write-Row 'Keep running' 'Docker Desktop -> Settings -> General -> "Start Docker Desktop when you sign in"'
 Write-Row 'Firewall' 'allow the port if Windows asks (Private networks), so other devices on your network reach it'
-# installed with get.ps1 from a downloads site: each laptop gets the Client with one line, already pointed at this server
-if ($env:CS_SITE -and $Bind -ne '127.0.0.1' -and $env:CS_SITE -match '^https?://[A-Za-z0-9.:\[\]_-]+$') {
-  Write-Host ''
-  Write-Bold 'Laptops and phones'
-  Write-Host '  The Client in one line: installs it, starts it at sign-in and connects it to this server.' -ForegroundColor DarkGray
-  Write-Row 'Windows' "`$env:CS_SERVER='$Srv'; irm $($env:CS_SITE)/downloads/get-client.ps1 | iex"
-  Write-Row 'macOS, Linux' "curl -fsSL $($env:CS_SITE)/downloads/get-client.sh | bash -s -- --server $Srv"
-  Write-Row 'Phones' "open $Srv in the browser and add it to the home screen"
-  Write-Row 'Sign-in key' 'Admin -> Users -> Connection key: one string per person that connects a Client and signs it in'
-  Write-Row '' "(paste it on the Client's Connect page, or set `$env:CS_KEY='<string>' before the line above)"
-}
-
 Write-Host ''; Write-Host ''
 Write-Rule
 Write-Host ''
@@ -951,15 +1171,22 @@ elseif ($Ok) {
 } else { Write-Host "  x Cyber-Scout didn't come up" -ForegroundColor Red }
 Write-Host ''
 $addrNote = ''; if ($Bind -eq '127.0.0.1') { $addrNote = '   (this machine only: -Bind 127.0.0.1)' }
-Write-Row 'Address' $Srv -Color Green -Rest $addrNote
-if ($Ip -ne 'localhost' -and $Bind -in @('', '0.0.0.0', '::', '[::]')) { Write-Row '' "http://localhost:$Port" -Rest '   (on this PC)' }
-if ($Ts) { Write-Row '' "http://${Ts}:$Port" -Color Green -Rest '   (Tailscale)' }
-Write-Host ''
+$LinkUrl = $Srv; if ($Code) { $LinkUrl = "$Srv/#/setup?code=$Code" }   # (what follows # never leaves the browser)
+Write-Row 'Open this' $LinkUrl -Color Green -Rest $addrNote
+if ($Code) { Write-Row '' 'It makes your admin account and walks you through the rest. Setup code, if it asks: ' -Rest $Code }
+elseif ($Ok -and -not $DryRun) { Write-Row '' 'Sign in as before: your accounts, notes and results are there.' }
+else { Write-Row '' "Setup code, once the app is up:  type `"$CodeFile`"" }
+if ($Ts) { Write-Row '' "http://${Ts}:$Port" -Rest '   (over Tailscale)' }
 if ($Code) {
-  Write-Row 'Setup code' $Code -Color White
-  Write-Row '' 'Open the address, enter the code and create the admin account.'
-} elseif ($Ok -and -not $DryRun) { Write-Row 'Sign in' 'with your admin account (setup is already done)' }
-else { Write-Row 'Setup code' "once the app is up:  type `"$CodeFile`"" }
+  Write-Host ''
+  Write-Row 'Then' 'Admin -> Teammates: invite people. Everybody gets a link or a QR code that signs them in.'
+  Write-Row '' 'Machines -> Add a machine: laptops and PCs that help with tracking.'
+}
+if (-not $haveModel -and $WithWorker) {
+  Write-Host ''
+  Write-Prose 'Still missing' "the robot detector. Without it no match is tracked; everything else works. It isn't in the code: copy robot.onnx from another Cyber-Scout server (data/models/robot.onnx) or ask your team for it, and put it here (no restart needed): $ModelPath"
+}
+if ($Paused) { Write-Host ''; Write-Row 'Paused' 'Tracking is switched off in .env. To turn it on: Admin -> Settings -> Resume.' -Color Yellow }
 if ($UpFail) {
   Write-Host ''
   $problem = $Why; if (-not $problem) { $problem = 'docker compose up failed' }

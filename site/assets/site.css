@@ -233,6 +233,15 @@ h3 { font-size: 20px; font-weight: 600; line-height: 1.3; letter-spacing: -.005e
 .cl.mine.likely::after { content: "Likely this Mac"; }
 .cl.missing { opacity: .45; pointer-events: none; }
 .cl.missing span::after { content: ", not published yet"; }
+/* phones: "open the link your admin gave you" instead of a Terminal command (download.js sets data-phone) */
+.phonebox { display: none; padding: 20px; margin-bottom: 24px; border: 2px solid var(--ink); border-radius: var(--r-m); background: var(--surface); }
+.phonebox b { font-size: 18px; }
+.phonebox p { margin: 8px 0 0; color: var(--ink-2); font-size: 16px; }
+.phonebox .btn { margin-top: 16px; }
+.phonebox .btn[hidden] { display: none; }
+.phone-only { display: none; }
+[data-phone] .phone-only, [data-phone] .phonebox { display: block; }
+[data-phone] .laptops:not(.open) { display: none; }
 .cl-note { margin: 16px 0 0; font-size: 15px; color: var(--ink-2); max-width: 64ch; }
 @media (max-width: 560px) { .clients { grid-template-columns: 1fr 1fr; } .cl { padding: 12px 12px; gap: 1px 10px; } .cl.mine { order: -1; grid-column: 1 / -1; } }
 

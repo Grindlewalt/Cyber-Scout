@@ -1,4 +1,4 @@
-# Cyber-Scout -- lives in e.g. /opt/cyber-scout (or /opt/stacks/cyber-scout): app/ = this repo, data/ = all state
+# Cyber-Scout -- lives in e.g. /opt/cyber-scout: app/ = this repo, data/ = all state
 #   docker compose up -d --build        start / update
 #   docker compose logs -f worker       watch matches being processed
 # Settings (TBA key, team, events, options) live in the web app, not here; .env holds only infra values.
@@ -13,8 +13,10 @@
 # 0.0.0.0; e.g. a LAN or Tailscale IP), WORKER_MEM_LIMIT / RECORDER_MEM_LIMIT / API_MEM_LIMIT / WEB_MEM_LIMIT /
 # PROCESSOR_MEM_LIMIT.
 # Extra tracking jobs (services processor-gpu0/-gpu1): PROCESSORS_GPU0 / PROCESSORS_GPU1 = jobs on host card 0 / 1
-# (default 0), PROCESSOR_GPU0_ID / PROCESSOR_GPU1_ID (host card, default 0 / 1), PROCESSOR_GPU_DRIVER (default:
-# GPU_DRIVER; "cdi" with ..._ID=nvidia.com/gpu=N), WORKER_TRACK (auto: the worker tracks only while no processor is alive).
+# (default 0), WORKER_TRACK (auto: the worker tracks only while no processor is alive, so a match on each of two cards =
+# PROCESSORS_GPU0=1 and PROCESSORS_GPU1=1). Per card, where Docker can't pass it the way the worker's card is passed
+# (install.sh tests each card and writes these): PROCESSOR_GPU0_DRIVER / PROCESSOR_GPU1_DRIVER (default:
+# PROCESSOR_GPU_DRIVER, else GPU_DRIVER) and PROCESSOR_GPU0_ID / PROCESSOR_GPU1_ID (default 0 / 1; nvidia.com/gpu=N with cdi).
 name: ${CS_PREFIX:-cyber-scout}
 services:
   worker:
@@ -59,8 +61,7 @@ services:
   # (<tag>-<container id>-<pid>), and write only the match outputs, the kept clip and their own state files. While
   # one is alive the worker leaves tracking to them (WORKER_TRACK=auto) and keeps TBA, site, discovery, TBA-time
   # cuts, reconcile and preview proxies; it rebuilds the site as soon as a processor's match file appears.
-  # Measured on atomosserver (docs/guide/deploy.md "Several jobs per GPU"): ~270-340 MiB VRAM and ~8-10 CPU cores
-  # per job.  PAUSE_PROCESSING=1 pauses them too.  `docker compose logs -f processor-gpu1` shows all its jobs.
+  # Measured (docs/guide/deploy.md "Several jobs per GPU"): ~270-340 MiB VRAM and ~8-10 CPU cores per job.  PAUSE_PROCESSING=1 pauses them too.  `docker compose logs -f processor-gpu1` shows all its jobs.
   processor-gpu0:
     build: ./app
     image: ${CS_PREFIX:-cyber-scout}-worker:latest
@@ -76,6 +77,7 @@ services:
     environment:
       DATA: /data
       PROCESSOR_TAG: gpu0
+      HOST_GPU: "0"                            # the card's number on this machine (its name on the Machines page)
       GPU_DEVICE: "0"                          # the one card passed in below (container-local index)
       OCR_GPU: "0"
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
@@ -87,7 +89,7 @@ services:
       resources:
         reservations:
           devices:
-            - driver: ${PROCESSOR_GPU_DRIVER:-${GPU_DRIVER:-nvidia}}
+            - driver: ${PROCESSOR_GPU0_DRIVER:-${PROCESSOR_GPU_DRIVER:-${GPU_DRIVER:-nvidia}}}
               device_ids: ["${PROCESSOR_GPU0_ID:-${GPU_DRIVER:+nvidia.com/gpu=}0}"]
               capabilities: [gpu]
 
@@ -106,6 +108,7 @@ services:
     environment:
       DATA: /data
       PROCESSOR_TAG: gpu1
+      HOST_GPU: "1"                            # the card's number on this machine (its name on the Machines page)
       GPU_DEVICE: "0"
       OCR_GPU: "0"
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
@@ -117,7 +120,7 @@ services:
       resources:
         reservations:
           devices:
-            - driver: ${PROCESSOR_GPU_DRIVER:-${GPU_DRIVER:-nvidia}}
+            - driver: ${PROCESSOR_GPU1_DRIVER:-${PROCESSOR_GPU_DRIVER:-${GPU_DRIVER:-nvidia}}}
               device_ids: ["${PROCESSOR_GPU1_ID:-${GPU_DRIVER:+nvidia.com/gpu=}1}"]
               capabilities: [gpu]
 
@@ -169,7 +172,7 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID]
     pids_limit: 256
     mem_limit: ${API_MEM_LIMIT:-1g}
-    read_only: true                            # only ./data (volume) and /tmp (tmpfs) are writable
+    read_only: true                            # only ./data, the media folder (volumes) and /tmp (tmpfs) are writable
     tmpfs:
       - /tmp:size=64m,mode=1777
     # No env_file here on purpose: the api gets an explicit allowlist of .env values (defaults = server/config.py),
@@ -186,7 +189,8 @@ services:
       MEMBER_PASSWORD_MIN: ${MEMBER_PASSWORD_MIN:-4}
       SETUP_CODE_REQUIRED: ${SETUP_CODE_REQUIRED:-1}
       PYTHONDONTWRITEBYTECODE: "1"
-      # client sync (docs/SYNC.md): media list reads MEDIA (read-only mount below); bundle cache in data/cache/sync
+      # MEDIA: lists the videos for Clients and writes the clips, recordings and tiles that helping computers send in.
+      # The bundle cache of client sync (docs/SYNC.md) is in data/cache/sync.
       MEDIA: /media
       SERVER_NAME: ${SERVER_NAME:-}
       SYNC_CACHE_MB: ${SYNC_CACHE_MB:-256}
@@ -195,7 +199,7 @@ services:
       CS_PROBE_LINKS: ${CS_PROBE_LINKS:-1}
     volumes:
       - ./data:/data
-      - ${MEDIA_DIR:-./data/media}:/media:ro  # only listed (/app/v1/sync/media); nginx serves the files
+      - ${MEDIA_DIR:-./data/media}:/media     # writable: helping computers upload clips and recordings here
     # not published: only reachable through the web container (nginx) at /app/v1/
 
   web:
@@ -222,3 +226,4 @@ services:
     volumes:
       - ./data/site/api:/usr/share/nginx/html/api:ro
       - ${MEDIA_DIR:-./data/media}:/usr/share/nginx/html/media:ro
+      - ./data/downloads:/usr/share/nginx/html/downloads:ro    # Client builds + get-client.* (no sign-in; nginx.conf)

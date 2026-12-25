@@ -38,6 +38,7 @@
       <div>
         <p class="lead">Cyber-Scout watches the match videos of your FRC event, tracks <b>every robot and every ball</b>, and hands your strategist the plan for the next match. Nobody has to sit in the stands with a tablet.</p>
         <div class="acts"><a class="btn primary" href="#install">Install it</a><a class="btn" href="demo/">Open the live demo</a></div>
+        <p class="hero-note phone-only"><b>Joining your team?</b> Open the link or QR code your admin gave you. There is nothing to install. <a href="#client">More</a></p>
         <p class="hero-note">Built by FRC 4911 for 2026 REBUILT. Runs on your team's own computer.</p>
       </div>
       <figure class="field">
@@ -167,10 +168,18 @@
     <section class="get-row" id="client" aria-labelledby="client-h">
       <div>
         <span class="step" aria-hidden="true">2</span>
-        <h2 id="client-h" class="h2">Add the Client to every laptop and phone</h2>
-        <p>The same app with a full copy of your server's data, so it keeps working on venue Wi-Fi. One command installs it, already pointed at your team's server: then sign in.</p>
+        <h2 id="client-h" class="h2">Put it on every phone and laptop</h2>
+        <p>Admins make a link for each teammate (Admin, Teammates). Opened on any phone or laptop, or scanned as a QR code, it signs them in with nothing to type.</p>
+        <p style="margin-top:12px">Laptops can also get the Client: the same app with a full copy of your server's data, so it keeps working when the venue Wi-Fi doesn't.</p>
       </div>
       <div>
+        <div class="phonebox">
+          <b>On a phone or tablet</b>
+          <p>Nothing to install. Open the link or QR code your admin gave you: it signs you in, in the browser. Then tap "Save this event on this phone" while you have good Wi-Fi, and add the page to your home screen.</p>
+          <p class="js-server" hidden>No link? Your team's server: <a></a></p>
+          <button type="button" class="btn js-laptop" aria-expanded="false">Show the commands for laptops</button>
+        </div>
+        <div class="laptops">
         <div class="oses" role="tablist" aria-label="Client: operating system">
           <button type="button" role="tab" id="ct-macos" aria-controls="cp-macos" aria-selected="true" data-os="macos">macOS</button>
           <button type="button" role="tab" id="ct-windows" aria-controls="cp-windows" aria-selected="false" tabindex="-1" data-os="windows">Windows</button>
@@ -178,16 +187,17 @@
         </div>
         <div class="cmd-panel" role="tabpanel" id="cp-macos" aria-labelledby="ct-macos">
           <div class="cmd"><code class="js-cmd" data-one="sh" data-prompt="$" data-cmd="curl -fsSL {SITE}/downloads/get-client.sh | bash">curl -fsSL /downloads/get-client.sh | bash</code><button type="button" class="copy" aria-label="Copy the macOS Client install command"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Copy</span></button></div>
-          <p class="cmd-note">In Terminal. Picks the build for this Mac (Apple silicon or Intel), checks it, installs it to <code>~/CyberScout</code>, starts it at login and opens it. No security prompts to click through.</p>
+          <p class="cmd-note">In Terminal. Picks the build for this Mac (Apple silicon or Intel), checks it, installs it to <code>~/CyberScout</code>, adds a Cyber-Scout icon, starts it at login and opens it. No security prompts to click through.</p>
         </div>
         <div class="cmd-panel" role="tabpanel" id="cp-windows" aria-labelledby="ct-windows" hidden>
           <div class="cmd"><code class="js-cmd" data-one="ps1" data-prompt="PS>" data-cmd="irm {SITE}/downloads/get-client.ps1 | iex">irm /downloads/get-client.ps1 | iex</code><button type="button" class="copy" aria-label="Copy the Windows Client install command"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Copy</span></button></div>
-          <p class="cmd-note">In PowerShell. Checks the build, installs it to your user folder (no admin rights), starts it at sign-in (minimized) and opens it. No SmartScreen prompt.</p>
+          <p class="cmd-note">In PowerShell. Checks the build, installs it to your user folder (no admin rights), adds a Cyber-Scout icon to the desktop, starts it at sign-in (minimized) and opens it. No SmartScreen prompt.</p>
         </div>
         <div class="cmd-panel" role="tabpanel" id="cp-linux" aria-labelledby="ct-linux" hidden>
           <div class="cmd"><code class="js-cmd" data-one="sh" data-prompt="$" data-cmd="curl -fsSL {SITE}/downloads/get-client.sh | bash">curl -fsSL /downloads/get-client.sh | bash</code><button type="button" class="copy" aria-label="Copy the Linux Client install command"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg><svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Copy</span></button></div>
-          <p class="cmd-note">In a terminal, x86_64. Installs it to <code>~/CyberScout</code>, starts it at login (a systemd user service) and opens it.</p>
+          <p class="cmd-note">In a terminal, x86_64. Installs it to <code>~/CyberScout</code>, adds a Cyber-Scout icon to your apps, starts it at login (a systemd user service) and opens it.</p>
         </div>
+        <p class="reach">To have it sign you in too, copy the command from the app instead: My account, Add another device. That one has your key in it.</p>
         <p class="reach">Run again to update. Remove: add <code>-s -- --uninstall</code> after <code>bash</code> (Windows: <code>$env:CS_CLIENT_UNINSTALL='1'</code> first). Or download the file yourself:</p>
         <div class="clients" style="margin-top:14px">
           <a class="cl" data-os="windows" href="downloads/cyberscout-client-windows-x64.exe" download><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><b>Windows</b><span>x64, .exe</span></a>
@@ -196,7 +206,8 @@
           <a class="cl" data-os="linux" href="downloads/cyberscout-client-linux-x64" download><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg><b>Linux</b><span>x64</span></a>
           <a class="cl" data-os="android" href="downloads/cyberscout-android.apk" download><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg><b>Android</b><span>phones, tablets, .apk</span></a>
         </div>
-        <p class="cl-note">On an iPhone or any other phone, open your server's address in the browser and add it to the home screen. The builds aren't signed yet, so your browser, Windows, macOS or Android's Play Protect asks you to confirm first: the <a href="download.html#client">step-by-step guide</a> shows each one. Not sure which Mac? Apple menu, About This Mac: a Chip named Apple M… is Apple silicon.</p>
+        <p class="cl-note">Phones don't need the Android app: the browser does the same. The builds aren't signed yet, so your browser, Windows, macOS or Android's Play Protect asks you to confirm first: the <a href="download.html#client">step-by-step guide</a> shows each one. Not sure which Mac? Apple menu, About This Mac: a Chip named Apple M… is Apple silicon.</p>
+        </div>
       </div>
     </section>
   </div>

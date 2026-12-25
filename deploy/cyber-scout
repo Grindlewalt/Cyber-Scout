@@ -1,0 +1,435 @@
+#!/usr/bin/env bash
+# cyber-scout: look after the Cyber-Scout server on this machine.
+#
+#   cyber-scout status                 is it well? address, tracking, disks, last backup, and what is wrong
+#   cyber-scout doctor                 the same and more checks, each with how to fix it
+#   cyber-scout logs [SERVICE]         follow the log (worker, recorder, api, web)
+#   cyber-scout backup [--to DIR]      accounts, notes, picklists, settings and results in one file (no video)
+#   cyber-scout restore FILE           put such a file back; what is there now is kept next to it
+#   cyber-scout move-media DIR         move the match videos to another disk
+#   cyber-scout update                 get the newest version from where this one came from
+#   cyber-scout restart [SERVICE]      restart everything, or one service
+#   cyber-scout clients [FOLDER|URL]   the Client programs this server hands to laptops at /downloads/ (e.g. client/dist)
+#
+# --yes answers the questions; --dir DIR means another install folder (default: the one this file is in).
+# install.sh links this file to /usr/local/bin/cyber-scout. It never deletes anything it didn't make itself.
+set -euo pipefail
+export COPYFILE_DISABLE=1          # (macOS tar: no ._ files)
+
+main() {
+if [ -t 1 ]; then B=$'\033[1m'; Y=$'\033[33m'; R=$'\033[31m'; G=$'\033[32m'; D=$'\033[2m'; N=$'\033[0m'
+else B=""; Y=""; R=""; G=""; D=""; N=""; fi
+# (|| :  a write that a signal interrupts, seen with macOS' bash 3.2 on a busy machine, mustn't end a backup or a check)
+info() { printf '  %s\n' "$*" || :; }
+warn() { printf '%s! %s%s\n' "$Y" "$*" "$N" >&2 || :; }
+die()  { printf '%sx %s%s\n' "$R" "$*" "$N" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# ---------------------------------------------------------------- which install (this file, through any symlinks)
+SELF="${BASH_SOURCE[0]}"
+while [ -L "$SELF" ]; do
+  l="$(readlink "$SELF")"; case "$l" in /*) SELF="$l";; *) SELF="$(dirname "$SELF")/$l";; esac
+done
+HERE="$(cd "$(dirname "$SELF")" && pwd -P)"; DIR="$(cd "$HERE/../.." && pwd -P)"
+YES=0; START=1; TO=""; CMD=""; ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dir) DIR="$(cd "${2:?--dir needs a folder}" 2>/dev/null && pwd -P)" || die "no such folder: $2"; shift 2;;
+    --to) TO="${2:?--to needs a folder}"; shift 2;;
+    --yes|-y) YES=1; shift;;
+    --no-start) START=0; shift;;                       # restore: install.sh starts it itself
+    -h|--help|help) CMD=help; shift;;
+    *) if [ -z "$CMD" ]; then CMD="$1"; else ARGS+=("$1"); fi; shift;;
+  esac
+done
+ARG="${ARGS[0]:-}"
+if [ "${CMD:-help}" = help ]; then sed -n '2,16p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0; fi
+[ -f "$DIR/docker-compose.yml" ] && [ -d "$DIR/data" ] || die "$DIR isn't a Cyber-Scout server (no docker-compose.yml and data/). Say which one: --dir DIR"
+DATA="$DIR/data"
+
+# ---------------------------------------------------------------- helpers
+tty_ok() { { true </dev/tty; } 2>/dev/null; }
+yes_no() {  # yes_no QUESTION y|n (the answer for just Enter)
+  local a=""
+  [ "$YES" = 0 ] || return 0
+  tty_ok || die "$1  Nobody is here to answer: add --yes if you mean it."
+  printf '%s (y/n) [%s]: ' "$1" "$2" >/dev/tty; read -r a </dev/tty || true
+  case "${a:-$2}" in y|Y|yes|Yes|YES) return 0;; *) return 1;; esac
+}
+stamp() { date +%Y%m%d-%H%M%S; }
+SUDO=""; [ "$(id -u)" -eq 0 ] || ! have sudo || SUDO=sudo
+as_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
+read_file() { if [ -r "$1" ]; then cat "$1"; elif [ -e "$1" ] && [ -n "$SUDO" ]; then sudo cat "$1"; fi; }
+val_in() {  # val_in KEY TEXT: the last KEY=value line, quotes off (read as text, never run)
+  local v; v="$(printf '%s\n' "$2" | sed -n "s/^\(export \)\{0,1\}$1=//p" | tail -n 1)"
+  case "$v" in \"*\") v="${v#\"}"; v="${v%\"}";; \'*\') v="${v#\'}"; v="${v%\'}";; esac
+  printf '%s' "$v"
+}
+ENV_TEXT="$(read_file "$DIR/.env")"; CONF_TEXT="$(cat "$DIR/install.conf" 2>/dev/null || true)"
+env_get() { val_in "$1" "$ENV_TEXT"; }
+conf_get() { val_in "$1" "$CONF_TEXT"; }
+set_line() {  # set_line FILE KEY VALUE: replace or add one line, keep the rest
+  local f="$1" k="$2" v="$3" t; t="$(mktemp)"
+  read_file "$f" | awk -v k="$k" -v v="$v" 'BEGIN {FS = "="} $1 == k {if (!d) print k "=" v; d = 1; next} {print} END {if (!d) print k "=" v}' > "$t"
+  if [ -w "$f" ] || [ ! -e "$f" ]; then cat "$t" > "$f"; else as_root tee "$f" < "$t" >/dev/null; fi
+  rm -f "$t"
+}
+near() { local p="$1"; while [ ! -d "$p" ] && [ "$p" != / ]; do p="$(dirname "$p")"; done; echo "$p"; }
+mount_of() { { df -Pk "$(near "$1")" 2>/dev/null || true; } | awk 'NR==2 {m=$6; for (i=7; i<=NF; i++) m=m " " $i; print m}'; }
+free_gb() { { df -Pk "$(near "$1")" 2>/dev/null || true; } | awk 'NR==2 {printf "%d", $4/1048576}'; }
+size_kb() { { du -sk "$1" 2>/dev/null || true; } | awk '{print $1; exit}'; }
+human() { awk -v k="${1:-0}" 'BEGIN {if (k >= 1048576) printf "%.1f GB", k / 1048576; else if (k >= 1024) printf "%.0f MB", k / 1024; else printf "%d KB", k}'; }
+n_matches() { { find "$1" -path '*/matches/*.json' 2>/dev/null || true; } | wc -l | tr -d ' '; }
+PREFIX="$(env_get CS_PREFIX)"; PREFIX="${PREFIX:-cyber-scout}"
+PORT="$(env_get WEB_PORT)"; PORT="${PORT:-7560}"
+BIND="$(env_get WEB_BIND)"; case "$BIND" in ""|0.0.0.0|"::"|"[::]") BIND="";; esac
+BASE="http://${BIND:-127.0.0.1}:$PORT"
+media_dir() { case "$1" in "") echo "$DATA/media";; ./*) echo "$DIR/${1#./}";; /*) echo "$1";; *) echo "$DIR/$1";; esac; }
+MEDIA="$(media_dir "$(env_get MEDIA_DIR)")"
+RUN_UID="$(env_get PUID)"; RUN_UID="${RUN_UID:-1000}"; RUN_GID="$(env_get PGID)"; RUN_GID="${RUN_GID:-1000}"
+NAME="$(basename "$0")"; [ "$NAME" != cyber-scout ] || [ -L "$0" ] || NAME="bash $0"       # (not linked: how it was started)
+
+DOCKER=()
+docker_find() {  # docker, or sudo docker when this user isn't in its group
+  [ "${#DOCKER[@]}" = 0 ] || return 0
+  have docker || return 1
+  if docker info >/dev/null 2>&1; then DOCKER=(docker); return 0; fi
+  [ -n "$SUDO" ] || return 1
+  if ! sudo -n docker info >/dev/null 2>&1; then
+    tty_ok || return 1
+    info "Docker needs sudo here (you aren't in the docker group)." >&2
+    sudo -v </dev/tty && sudo docker info >/dev/null 2>&1 || return 1
+  fi
+  DOCKER=(sudo docker)
+}
+dk() { "${DOCKER[@]}" "$@"; }
+dc() { ( cd "$DIR" && dk compose "$@" ); }
+need_docker() { docker_find || die "can't reach Docker. Is it running (sudo systemctl start docker)? May you use it (sudo)?"; }
+recording() {  # the competition whose stream is being recorded right now (the recorder writes its status every ~10 s)
+  local f
+  for f in "$DATA"/events/*/livestream.json; do
+    if [ -f "$f" ] && [ -n "$(find "$f" -mmin -2 2>/dev/null)" ] && grep -q '"state": *"recording"' "$f"; then basename "$(dirname "$f")"; return 0; fi
+  done
+  return 1
+}
+
+# ---------------------------------------------------------------- checks: ok TEXT, note TEXT [WHAT TO DO], bad TEXT FIX
+BADS=0; NOTES=0; SHOW_OK=0
+ok()   { [ "$SHOW_OK" = 0 ] || printf '  %sok%s    %s\n' "$G" "$N" "$1" || :; }
+note() { NOTES=$((NOTES + 1)); printf '  %slook%s  %s\n' "$Y" "$N" "$1" || :; [ -z "${2:-}" ] || printf '        %s\n' "$2" || :; }
+bad()  { BADS=$((BADS + 1)); printf '  %sBAD%s   %s\n' "$R" "$N" "$1" || :; [ -z "${2:-}" ] || printf '        fix: %s\n' "$2" || :; }
+last_backup() { ls -t "$DIR"/backups/cyber-scout-*.tar.gz 2>/dev/null | head -n 1 || true; }
+
+check_all() {  # check_all quick|full
+  local s="" st="" err want age at free keep m f
+  if [ -z "$ENV_TEXT" ]; then bad "there is no .env in $DIR" "run the installer again: bash $HERE/install.sh --dir $DIR"; fi
+  if docker_find; then
+    st="$(dc ps -a --format '{{.Service}} {{.State}}' 2>/dev/null || true)"
+    for s in web api worker recorder; do
+      case "$(printf '%s\n' "$st" | awk -v s="$s" '$1 == s {print $2; exit}')" in
+        running) ok "$s is running";;
+        "") bad "$s was never started" "$NAME restart $s";;
+        paused) bad "$s is paused in Docker" "cd $DIR && ${DOCKER[*]} compose unpause $s";;
+        *) err="$(dk inspect --format '{{.State.Error}}' "$PREFIX-$s" 2>/dev/null | head -n 1 | cut -c1-200 || true)"
+           bad "$s isn't running${err:+: $err}" "$NAME restart $s   (why it stopped: $NAME logs $s)";;
+      esac
+    done
+    for s in 0 1; do
+      want="$(env_get "PROCESSORS_GPU$s")"; case "$want" in [1-9]*) ;; *) continue;; esac
+      case "$st" in *"processor-gpu$s running"*) ok "tracking on GPU $s is running";; *) bad "tracking on GPU $s isn't running" "$NAME logs processor-gpu$s shows why; the installer tests each card again";; esac
+    done
+  else bad "can't reach Docker, so nothing runs" "sudo systemctl start docker"; fi
+  if curl -fsS --max-time 5 "$BASE/app/v1/health" 2>/dev/null | grep -q '"ok": *true'; then ok "the app answers on $BASE"
+  else bad "the app doesn't answer on $BASE" "$NAME restart   (then: $NAME logs api)"; fi
+  f="$DATA/worker-status.json"; at="$(sed -n 's/.*"at": *\([0-9][0-9]*\).*/\1/p' "$f" 2>/dev/null | head -n 1 || true)"
+  if [ -n "$at" ]; then
+    age=$(($(date +%s) - at))
+    if [ "$age" -gt 300 ]; then bad "the tracker was last heard from $((age / 60)) minutes ago" "$NAME restart worker   (why it stopped: $NAME logs worker)"
+    elif grep -q '"paused": *true' "$f"; then note "tracking is paused, so no match is tracked" "in the web app: Admin -> Settings -> Resume"
+    else ok "the tracker checked in $age s ago"; fi
+  else note "the tracker hasn't reported yet (normal in the first minutes)"; fi
+  if [ -s "$DATA/models/robot.onnx" ]; then ok "the robot detector is there"
+  else bad "the robot detector is missing, so no match can be tracked" "copy robot.onnx to $DATA/models/robot.onnx (from another Cyber-Scout server, or ask your team). No restart needed."; fi
+  m="$(conf_get MEDIA_MOUNT)"
+  if [ ! -d "$MEDIA" ]; then bad "the video folder is gone: $MEDIA" "mount its disk, or point MEDIA_DIR in $DIR/.env somewhere else, then: $NAME restart"
+  elif [ -n "$m" ] && [ "$(mount_of "$MEDIA")" != "$m" ]; then bad "the video disk isn't mounted at $m, so videos go to the system disk" "mount it, then: $NAME restart"
+  else
+    [ "$(id -u)" != "$RUN_UID" ] || [ -w "$MEDIA" ] || bad "the video folder can't be written: $MEDIA" "sudo chown $RUN_UID:$RUN_GID $MEDIA"
+    free="$(free_gb "$MEDIA")"; keep="$(env_get LIVE_MIN_FREE_GB)"; keep="${keep%%.*}"; keep="${keep:-30}"
+    if [ "${free:-0}" -lt "$keep" ]; then note "only $free GB free for video ($MEDIA): the recorder deletes old recordings to keep $keep GB free" "a bigger disk: $NAME move-media DIR"
+    else ok "$free GB free for video"; fi
+  fi
+  free="$(free_gb "$DIR")"
+  if [ "${free:-0}" -lt 1 ]; then bad "the disk of $DIR is full" "free some space (docker image ls shows images that nobody uses)"
+  elif [ "$free" -lt 8 ]; then note "only $free GB free where $DIR is" "an update needs about 5"
+  else ok "$free GB free for the app"; fi
+  f="$(last_backup)"
+  if [ -z "$f" ]; then note "there is no backup yet" "$NAME backup"
+  elif [ -n "$(find "$f" -mtime +14 2>/dev/null)" ]; then note "the last backup is from $(date -r "$f" +%Y-%m-%d)" "$NAME backup"
+  else ok "last backup: $(date -r "$f" '+%Y-%m-%d %H:%M')"; fi
+  [ "$1" = full ] || return 0
+
+  # doctor only
+  [ -z "$(find "$DIR/.env" -perm -004 2>/dev/null)" ] || note "every user of this machine can read $DIR/.env" "chmod 600 $DIR/.env"
+  for f in docker-compose.yml docker-compose.cpu.yml; do
+    cmp -s "$DIR/app/deploy/$f" "$DIR/$f" || note "$f isn't the one this version comes with" "bash $HERE/install.sh --dir $DIR   (it keeps the old one as .bak)"
+  done
+  if [ "${#DOCKER[@]}" -gt 0 ] && [[ "$(env_get COMPOSE_FILE)" != *docker-compose.cpu.yml* ]]; then
+    for s in worker processor-gpu0 processor-gpu1; do
+      case "$st" in *"$s running"*) ;; *) continue;; esac
+      if err="$(dc exec -T "$s" nvidia-smi -L 2>&1 </dev/null)"; then ok "$s sees its card: $(printf '%s\n' "$err" | head -n 1 | sed 's/ (UUID.*//')"
+      else bad "$s can't use its graphics card ($(printf '%s\n' "$err" | tail -n 1 | cut -c1-120))" "$NAME restart $s; if that doesn't help, run the installer again: it tests each card"; fi
+    done
+  elif [ "${#DOCKER[@]}" -gt 0 ]; then ok "no graphics card is used (CPU mode)"; fi
+  if have systemctl && [ -f "/etc/systemd/system/$PREFIX-updater.path" ]; then
+    if systemctl is-active --quiet "$PREFIX-updater.path"; then ok "updating from the web app works"
+    else bad "the update helper isn't running" "sudo systemctl restart $PREFIX-updater.path $PREFIX-updater.timer"; fi
+  fi
+  if [ -f "$DATA/downloads/VERSION" ]; then ok "it hands out the Client for laptops ($(cut -d' ' -f1 "$DATA/downloads/VERSION"))"
+  else note "it has no Client programs to hand to laptops" "$NAME clients FOLDER   (a folder with the builds, like client/dist)"; fi
+}
+
+cmd_status() {
+  local e ip=""
+  printf '%sCyber-Scout%s %s  %s%s%s\n' "$B" "$N" "$(conf_get VERSION)" "$D" "$DIR" "$N"
+  ip="$BIND"; [ -n "$ip" ] || ip="$( (hostname -I 2>/dev/null || ipconfig getifaddr en0 2>/dev/null || true) | awk '{print $1; exit}')"
+  info "Address    http://${ip:-localhost}:$PORT"
+  info "Matches    $(n_matches "$DATA/events") tracked"
+  info "Video      $MEDIA ($(free_gb "$MEDIA") GB free)"
+  if e="$(recording)"; then info "Recording  $e, right now"; fi
+  echo
+  check_all quick
+  if [ "$BADS" = 0 ] && [ "$NOTES" = 0 ]; then info "${G}All well.$N"; fi
+  [ "$BADS" = 0 ]
+}
+cmd_doctor() {
+  SHOW_OK=1; printf '%sChecking%s %s\n' "$B" "$N" "$DIR"
+  check_all full; echo
+  if [ "$BADS" -gt 0 ]; then info "$R$BADS to fix.$N"
+  elif [ "$NOTES" -gt 0 ]; then info "${G}Nothing is broken.$N $NOTES to look at."
+  else info "${G}Nothing is broken.$N"; fi
+  info "${D}What a competition still needs is in the web app: Admin -> Status.$N"
+  [ "$BADS" = 0 ]
+}
+cmd_logs() { need_docker; dc logs --tail 200 -f "${ARG:-worker}"; }
+
+# ---------------------------------------------------------------- backup
+SQL_COPY='import sqlite3, sys
+s = sqlite3.connect(sys.argv[1], timeout=30); d = sqlite3.connect(sys.argv[2])
+s.backup(d); ok = d.execute("PRAGMA quick_check").fetchone()[0]; d.close(); s.close()
+sys.exit(0 if ok == "ok" else "the copy is damaged: " + ok)'
+db_copy() {  # db_copy OUT: a clean copy of the database, safe while the server runs
+  local s=""; [ -w "$DATA/app.db" ] || s="$SUDO"
+  # shellcheck disable=SC2086
+  if have python3 && ( umask 077; $s python3 -c "$SQL_COPY" "$DATA/app.db" "$1" ) 2>/dev/null; then
+    [ -z "$s" ] || as_root chown "$(id -u):$(id -g)" "$1"
+  elif docker_find && dc exec -T api sh -c 'mkdir -p /data/cache && exec python -c "$1" /data/app.db /data/cache/backup.tmp.db' sh "$SQL_COPY" </dev/null; then
+    ( umask 077; read_file "$DATA/cache/backup.tmp.db" > "$1" )
+    dc exec -T api rm -f /data/cache/backup.tmp.db </dev/null || true
+  else return 1; fi
+}
+cmd_backup() {
+  local out w f n s="" big=() rc=0 links
+  [ -e "$DATA/app.db" ] || die "there is nothing to back up yet (no $DATA/app.db)"
+  out="${TO:-$DIR/backups}"; mkdir -p "$out" || die "can't write to $out"
+  out="$(cd "$out" && pwd -P)/cyber-scout-$(stamp).tar.gz"
+  WORK="$(mktemp -d)"; w="$WORK"; mkdir "$w/data"
+  info "copying the database"
+  db_copy "$w/data/app.db" || die "couldn't copy the database (it needs python3 on this machine, or the server running). No backup was made."
+  ( umask 077; printf '%s\n' "$ENV_TEXT" > "$w/env" )
+  n="$(n_matches "$DATA/events")"
+  printf 'MADE=%s\nVERSION=%s\nMATCHES=%s\nFROM=%s\n' "$(date '+%Y-%m-%d %H:%M')" "$(conf_get VERSION)" "$n" "$(hostname)" > "$w/MANIFEST"
+  for f in config events models site; do
+    [ -d "$DATA/$f" ] || continue
+    big+=("data/$f"); [ -z "$(find "$DATA/$f" ! -readable -print 2>/dev/null | head -n 1 || true)" ] || s="$SUDO"
+  done
+  links="$(cd "$DIR" && find "${big[@]+"${big[@]}"}" -type l 2>/dev/null || true)"; printf '%s\n' "$links" > "$w/links"
+  [ -z "$links" ] || warn "left out, because they are links to somewhere else: $(printf '%s' "$links" | tr '\n' ' ')"
+  info "packing $n matches, the results and the settings"
+  # videos stay out, and so does a waiting update request (it must not run again on another day)
+  # shellcheck disable=SC2086
+  ( umask 077; $s tar -czf - --exclude='*.mp4' --exclude='*.ts' --exclude='*.mkv' --exclude='*.webm' --exclude='*.part' --exclude='*.tmp' \
+      --exclude='data/config/update-*' -X "$w/links" -C "$w" MANIFEST env data/app.db -C "$DIR" "${big[@]+"${big[@]}"}" > "$out.part" ) || rc=$?
+  # (GNU tar says 1 when a file changed while it was read: the server is running, that is fine)
+  # (grep -c, not -q: -q stops reading at the match, tar then ends with an error, and pipefail calls a good file bad)
+  if [ "$rc" -gt 1 ] || [ "$(tar -tzf "$out.part" 2>/dev/null | grep -cx 'data/app.db' || true)" != 1 ]; then rm -f "$out.part"; die "couldn't pack the backup. Is the disk full? ($(free_gb "$out") GB free)"; fi
+  mv "$out.part" "$out"
+  printf '%sBackup%s %s (%s)\n' "$B" "$N" "$out" "$(human "$(size_kb "$out")")"
+  info "It holds password hashes and the key for The Blue Alliance: keep it private. Match videos aren't in it."
+  [ -n "$TO" ] || info "Copy it to another computer too. From there: scp $(id -un)@$(hostname):$out ."
+  info "Put it back: $NAME restore FILE     On a new server: install.sh --restore FILE"
+}
+
+# ---------------------------------------------------------------- restore: what is there now is moved aside, never deleted
+cmd_restore() {
+  local f="$ARG" names types odd man aside tmp a="" p
+  [ -n "$f" ] || die "which file? $NAME restore FILE   ($(last_backup))"
+  [ -f "$f" ] || die "no such file: $f"
+  f="$(cd "$(dirname "$f")" && pwd -P)/$(basename "$f")"
+  names="$(tar -tzf "$f" 2>/dev/null)" && types="$(tar -tvzf "$f" 2>/dev/null | cut -c1)" || die "$f isn't a backup made by '$NAME backup' (it can't be unpacked)"
+  man="$(tar -xzOf "$f" MANIFEST 2>/dev/null || true)"
+  # only the names a backup has, plain files and folders: a file from somewhere else must not write anywhere else
+  odd="$(grep -vE '^(MANIFEST|env|data/app\.db|data/(config|events|models|site)(/.*)?)$' <<<"$names" || true
+         grep -E '(^|/)\.\.(/|$)' <<<"$names" || true; grep '[^-d]' <<<"$types" || true)"
+  [ -n "$man" ] && [ -z "$odd" ] || die "$f isn't a backup made by '$NAME backup'"
+  printf '%sBackup%s from %s: %s matches (made on %s)\n' "$B" "$N" "$(val_in MADE "$man")" "$(val_in MATCHES "$man")" "$(val_in FROM "$man")"
+  aside="$DIR/before-restore-$(stamp)"
+  if [ -e "$DATA/app.db" ]; then
+    info "On this server now: $(n_matches "$DATA/events") matches, last used $(date -r "$DATA/app.db" +%Y-%m-%d)."
+    info "Accounts, notes, picklists, settings and results are replaced by the ones in the backup. The current ones move to"
+    info "$aside (nothing is deleted). Match videos and .env stay as they are."
+    if [ "$YES" = 0 ]; then
+      tty_ok || die "Nobody is here to confirm: add --yes if you mean it."
+      printf 'Type restore to go on: ' >/dev/tty; read -r a </dev/tty || true
+      [ "$a" = restore ] || die "Nothing was changed."
+    fi
+  fi
+  tmp="$(mktemp -d "$DIR/.restore.XXXXXX")" || die "can't write to $DIR"; WORK="$tmp"
+  tar -xzf "$f" --no-same-owner -C "$tmp" || die "couldn't unpack the backup (is the disk full?). Nothing was changed."
+  if [ "$START" = 1 ]; then need_docker; info "stopping the server"; dc stop >/dev/null 2>&1 || die "couldn't stop the server; nothing was changed"; fi
+  mkdir "$aside"
+  for p in app.db app.db-wal app.db-shm setup-code.txt config events site; do
+    [ ! -e "$DATA/$p" ] || move "$DATA/$p" "$aside/$p"
+  done
+  for p in app.db config events site; do [ ! -e "$tmp/data/$p" ] || move "$tmp/data/$p" "$DATA/$p"; done
+  if [ -d "$tmp/data/models" ]; then                    # a detector that is there already stays
+    mkdir -p "$DATA/models"
+    for p in "$tmp"/data/models/*; do [ ! -e "$p" ] || [ -e "$DATA/models/$(basename "$p")" ] || move "$p" "$DATA/models/$(basename "$p")"; done
+  fi
+  mkdir -p "$DATA/config" "$DATA/site/api"
+  ( umask 077; cat "$tmp/env" > "$DIR/.env.from-backup" )
+  rmdir "$aside" 2>/dev/null || info "what was here is in $aside"
+  info "The old server's .env is next to the current one as .env.from-backup (not used; delete it when you don't need it)."
+  if [ "$START" = 1 ]; then dc up -d --no-build || die "the data is back, but the server didn't start: $NAME doctor"; fi
+  printf '%sRestored.%s Sign in with the accounts from the backup.\n' "$B" "$N"
+}
+move() { mv "$1" "$2" 2>/dev/null || as_root mv "$1" "$2"; }
+
+# ---------------------------------------------------------------- move-media: copy, switch over, keep the old folder
+cmd_move_media() {
+  local to="$ARG" need free e new a b
+  [ -n "$to" ] || die "where to? $NAME move-media DIR   (now: $MEDIA)"
+  case "$to" in "~"/*) to="$HOME/${to#\~/}";; /*) ;; *) to="$(pwd)/$to";; esac
+  to="${to%/}"
+  case "$to" in ""|*[:\#\$\"\'\\]*) die "the folder can't have : # \$ quotes or backslashes in its name: $to";; esac
+  [ -d "$MEDIA" ] || die "the video folder isn't there: $MEDIA (is its disk mounted?)"
+  a="$(cd "$MEDIA" && pwd -P)"; b="$to"; [ ! -d "$to" ] || b="$(cd "$to" && pwd -P)"
+  [ "$a" != "$b" ] || die "the videos are in $to already"
+  case "$b/" in "$a"/*) die "$to is inside the folder that is being moved";; esac
+  case "$a/" in "$b"/*) die "the current folder is inside $to";; esac
+  if [ -d "$to" ] && [ ! -e "$to/.cyber-scout-moving" ] && [ -n "$(ls -A "$to" 2>/dev/null)" ]; then die "$to isn't empty. Give a new folder, e.g. $to/cyber-scout-media"; fi
+  need="$(size_kb "$a")"; free="$(free_gb "$to")"
+  printf '%sMove match videos%s\n' "$B" "$N"
+  info "from  $a ($(human "$need"))"
+  info "to    $to ($free GB free)"
+  [ "$free" -gt $((need / 1048576 + 1)) ] || die "that disk is too full"
+  if e="$(recording)"; then warn "$e is being recorded right now: the recording stops for a moment at the end."; fi
+  info "The server keeps running while the videos are copied, and restarts at the end. The old folder stays."
+  yes_no "Go?" y || die "Nothing was changed."
+  need_docker
+  new="$to"; while [ ! -d "$(dirname "$new")" ]; do new="$(dirname "$new")"; done
+  if ! mkdir -p "$to" 2>/dev/null || [ ! -w "$to" ]; then
+    info "making $to needs root (sudo)"
+    as_root mkdir -p "$to"; if [ -e "$new" ] && [ "$new" != "$to" ]; then as_root chown "$RUN_UID:$RUN_GID" "$new"; fi
+    as_root chown "$RUN_UID:$RUN_GID" "$to"
+  fi
+  : > "$to/.cyber-scout-moving" || die "can't write to $to"        # (a second try goes on where this one stopped)
+  info "copying (this can take hours for a full disk; start it again if it is interrupted)"
+  copy_tree "$a" "$to" || die "the copy failed; the server still uses $a. Run it again to go on."
+  info "stopping tracking and recording for the last files"
+  dc stop worker recorder processor-gpu0 processor-gpu1 >/dev/null 2>&1 || true
+  if ! copy_tree "$a" "$to" || [ "$(tree_sum "$a")" != "$(tree_sum "$to")" ]; then
+    dc up -d --no-build >/dev/null 2>&1 || true
+    die "the copy isn't complete; the server still uses $a. Run it again to go on."
+  fi
+  rm -f "$to/.cyber-scout-moving"
+  set_line "$DIR/.env" MEDIA_DIR "$to"
+  [ ! -f "$DIR/install.conf" ] || set_line "$DIR/install.conf" MEDIA_MOUNT "$(mount_of "$to")"
+  dc up -d --no-build || die "the videos are moved, but the server didn't start: $NAME doctor"
+  printf '%sMoved.%s The server uses %s now.\n' "$B" "$N" "$to"
+  info "The old copy is still in $a. When everything looks right in the app, you can delete it."
+}
+copy_tree() {  # copy_tree FROM TO: only what is missing or changed
+  if have rsync; then rsync -a "$1/" "$2/"
+  else ( cd "$1" && tar -cf - . ) | ( cd "$2" && tar -xf - ); fi
+}
+tree_sum() {  # files + bytes of a video folder
+  ( cd "$1" && find . -type f ! -name .cyber-scout-moving -exec ls -ln {} + 2>/dev/null ) | awk '{n++; b += $5} END {printf "%d %.0f", n, b}'
+}
+
+# ---------------------------------------------------------------- update / restart / clients
+cmd_update() {
+  local src site repo branch slug t want
+  src="$(conf_get SOURCE)"; site="$(conf_get SITE)"; repo="$(conf_get REPO)"; branch="$(conf_get BRANCH)"; branch="${branch:-main}"
+  case "$src" in
+    push|source|tarball)
+      if [ "$src" != tarball ] || [ -z "$(conf_get TARBALL | sed -n '/^https*:/p')" ]; then
+        info "This server got its code from $([ "$src" = push ] && echo "a laptop" || echo "a file or folder"), not from the internet. On a computer that has the new code:"
+        info "  bash deploy/push.sh $(id -un)@$(hostname)"
+        info "Or switch it to the newest public version from GitHub:"
+        info "  bash $HERE/install.sh --dir $DIR --repo https://github.com/Grindlewalt/Cyber-Scout.git"
+        exit 1
+      fi;;
+  esac
+  if [ -e "$DATA/app.db" ]; then
+    mkdir -p "$DIR/backups"; t="$DIR/backups/before-update-$(stamp).db"
+    db_copy "$t" || die "couldn't copy the database first, so nothing was updated"
+    info "saved the database as $t"
+    # shellcheck disable=SC2012  # our own names
+    ls -t "$DIR"/backups/before-update-*.db | tail -n +6 | while IFS= read -r want; do rm -f "$want"; done       # the last five
+  fi
+  WORK="$(mktemp -d)"; t="$WORK/install.sh"
+  if [ "$src" = site ]; then
+    curl -fsSL --retry 3 -o "$WORK/sums" "$site/downloads/SHA256SUMS" && curl -fsSL --retry 3 -o "$t" "$site/downloads/install.sh" \
+      || die "couldn't reach $site, where this server got its code. It keeps running as it is."
+    want="$(awk '$2 == "install.sh" {print $1}' "$WORK/sums")"
+    [ -n "$want" ] && [ "$( (sha256sum "$t" 2>/dev/null || shasum -a 256 "$t") | cut -d' ' -f1)" = "$want" ] || die "the installer from $site doesn't match its checksum: not running it"
+  else
+    slug="$(printf '%s' "$repo" | sed -nE 's#^https://github\.com/([^/]+/[^/]+)$#\1#p' | sed 's/\.git$//')"
+    if [ -z "$slug" ] || ! curl -fsSL --retry 2 -o "$t" "https://raw.githubusercontent.com/$slug/$branch/deploy/install.sh"; then
+      cp "$HERE/install.sh" "$t"                       # another git server: the installer that is here gets the new code
+    fi
+  fi
+  a=(--dir "$DIR"); [ "$YES" = 0 ] || a+=(--yes)
+  bash "$t" "${a[@]}" "${ARGS[@]+"${ARGS[@]}"}"
+}
+cmd_restart() {
+  local e q="Restart ${ARG:-everything}? A match that is being tracked starts over." d=y
+  need_docker
+  case "$ARG" in ""|worker|recorder|api|web|processor-gpu0|processor-gpu1) ;; *) die "no service '$ARG' (worker, recorder, api, web, processor-gpu0, processor-gpu1)";; esac
+  case "$ARG" in ""|recorder) if e="$(recording)"; then q="$e is being recorded right now. Restarting leaves a gap in the recording. Restart anyway?"; d=n; fi;; esac
+  case "$ARG" in api|web) ;; *) yes_no "$q" "$d" || die "Nothing was changed.";; esac
+  # (recreated, not only restarted: that also starts what never started, and picks up changes in .env)
+  # shellcheck disable=SC2086
+  dc up -d --no-build --force-recreate $ARG
+}
+cmd_clients() {
+  local from="$ARG"
+  if [ -z "$from" ]; then
+    case "$(conf_get SOURCE)" in
+      site) from="$(conf_get SITE)/downloads";;
+      git) from="$(conf_get REPO | sed -nE 's#^(https://github\.com/[^/]+/[^/]+)$#\1#p' | sed 's/\.git$//')"; from="${from:+$from/releases/latest/download}";;
+    esac
+  fi
+  a=(); [ -z "$from" ] || a=(--from "$from")
+  bash "$HERE/client-downloads.sh" --out "$DATA/downloads" --version "$(conf_get VERSION)" "${a[@]+"${a[@]}"}" \
+    || die "there is no Client program to hand out. Give the folder with the builds: $NAME clients client/dist"
+  info "Laptops get them with the line from Admin -> Teammates or Machines -> Add a machine."
+}
+
+WORK=""; trap 'if [ -n "$WORK" ] && [ -d "$WORK" ]; then rm -rf "${WORK:?}"; fi' EXIT       # (only ever our own mktemp -d)
+case "$CMD" in
+  status) cmd_status;;
+  doctor) cmd_doctor;;
+  logs) cmd_logs;;
+  backup) cmd_backup;;
+  restore) cmd_restore;;
+  move-media) cmd_move_media;;
+  update) cmd_update;;
+  restart) cmd_restart;;
+  clients) cmd_clients;;
+  *) die "unknown command: $CMD (cyber-scout help)";;
+esac
+}
+
+main "$@"; exit $?
