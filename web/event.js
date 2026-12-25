@@ -36,7 +36,7 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
   const notesOf = (ev, k, ts) => { const N = CS.notesNow ? CS.notesNow(ev) : null; return ((N && N.byTeam[k]) || []).filter(n => !(ts && n.created_at > ts)).sort((a, b) => b.created_at - a.created_at); };
 
   const CSS = `
-  .pkl { container-type: inline-size; min-width: 0; --t1: var(--good); --t2: color-mix(in srgb, var(--good) 40%, var(--ink-3)); }
+  .pkl, .cx { container-type: inline-size; min-width: 0; --t1: var(--good); --t2: color-mix(in srgb, var(--good) 40%, var(--ink-3)); }
   .pkl-in { display: flex; flex-direction: column; gap: var(--sp-3); }
   .pkl-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); } .pkl-top .actrow { margin-left: auto; }
   .pkl-seg { display: inline-grid; grid-auto-flow: column; gap: 2px; padding: 3px; background: var(--surface-3); border-radius: var(--r-p); }
@@ -52,7 +52,7 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
   .pkl-t .c-n { width: 52px; font-family: var(--font-num); font-stretch: var(--num-stretch); font-size: var(--fs-t3); font-weight: 700; color: var(--ink-2); white-space: nowrap; box-shadow: inset 4px 0 transparent; }
   .pkl-t tr.t1 .c-n { box-shadow: inset 4px 0 var(--t1); } .pkl-t tr.t2 .c-n { box-shadow: inset 4px 0 var(--t2); }
   .pkl-t .c-t { width: 26%; max-width: 0; } .pkl-tm { display: flex; align-items: baseline; gap: 0 6px; min-width: 0; } .pkl-tm > :not(.nk) { flex: none; } .pkl-tm a { font-family: var(--font-num); font-stretch: var(--num-stretch); font-size: 19px; font-weight: 700; } .pkl-tm .nk { color: var(--ink-2); font-size: var(--fs-foot); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .pkl-c { display: inline-block; font-size: 11px; font-weight: 600; line-height: 1.5; padding: 0 5px; border-radius: var(--r-tag); border: 1px solid var(--line-strong); color: var(--ink-2); white-space: nowrap; } .pkl-c.t1 { background: var(--t1); border-color: var(--t1); color: var(--surface); } .pkl-c.t2 { border-color: var(--t2); color: var(--ink); } .pkl-c.warn { color: var(--caution); border-color: var(--caution-line); } .pkl-c.good { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, var(--line)); } .pkl-c.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
+  .cx .pkl-c { vertical-align: middle; } .pkl-cap { display: block; font-size: var(--fs-cap); color: var(--ink-2); line-height: 1.2; } .pkl-c { display: inline-block; font-size: 11px; font-weight: 600; line-height: 1.5; padding: 0 5px; border-radius: var(--r-tag); border: 1px solid var(--line-strong); color: var(--ink-2); white-space: nowrap; } .pkl-c.t1 { background: var(--t1); border-color: var(--t1); color: var(--surface); } .pkl-c.t2 { border-color: var(--t2); color: var(--ink); } .pkl-c.warn { color: var(--caution); border-color: var(--caution-line); } .pkl-c.good { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, var(--line)); } .pkl-c.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
   .pkl-b { position: relative; display: inline-block; width: 72px; height: 10px; border-radius: 5px; background: var(--surface-3); overflow: hidden; vertical-align: middle; margin-right: 8px; } .pkl-b i { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--good) 62%, var(--surface-3)); } .pkl-b i + i { background: color-mix(in srgb, var(--good) 28%, var(--surface-3)); }
   .pkl-t .c-r { white-space: nowrap; } .pkl-t .c-r b { font-family: var(--font-num); font-stretch: var(--num-stretch); font-size: var(--fs-t3); } .pkl-t .c-r small { color: var(--ink-2); margin-left: 3px; }
   .pkl-t .c-s, .pkl-t .c-x { display: none; } .pkl-t .c-m { white-space: nowrap; text-align: right; } .pkl-t .c-m > * { vertical-align: middle; }
@@ -75,15 +75,16 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
   .dr-add { display: flex; gap: var(--sp-2); } .dr-add input { flex: 1; min-width: 0; font-size: 18px; min-height: 44px; font-variant-numeric: tabular-nums; } .dr-add button { min-height: 44px; }
   .dr-err { margin: 0; color: var(--bad); font-size: var(--fs-foot); } .dr-err:empty { display: none; }
   .dr-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); margin-top: var(--sp-2); } .dr-c { display: grid; align-content: start; gap: 4px; padding: 10px 12px 12px; border: 1px solid var(--line-strong); border-top: 5px solid var(--t2); border-radius: var(--r-m); background: var(--surface); } .dr-c.first { border-top-color: var(--t1); } .dr-c .n { font-family: var(--font-num); font-stretch: var(--num-stretch); font-size: 30px; font-weight: 700; line-height: 1.05; } .dr-c .nk { color: var(--ink-2); font-size: var(--fs-foot); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .dr-c ul { margin: 2px 0 4px; padding: 0; list-style: none; font-size: var(--fs-foot); display: grid; gap: 2px; } .dr-c li.warn { color: var(--caution); } .dr-c button { min-height: 40px; margin-top: auto; } .dr-c .rt { font-weight: 600; } .dr-c .rt small { color: var(--ink-2); font-weight: 400; }
-  .dr-l { list-style: none; margin: var(--sp-1) 0 0; padding: 0; } .dr-l li { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 0 8px; align-items: center; min-height: 52px; border-top: 1px solid var(--line); padding: 4px 0; } .dr-l .p { font-family: var(--font-num); font-stretch: var(--num-stretch); font-weight: 700; color: var(--ink-2); font-size: var(--fs-callout); } .dr-l small { display: block; color: var(--ink-2); font-size: var(--fs-foot); overflow-wrap: anywhere; } .dr-l button { min-height: 40px; min-width: 76px; } .dr-l li.no { opacity: .72; } .dr-l .warn { color: var(--caution); } .dr-l .t1 .p { color: var(--t1); }
+  .dr-l { list-style: none; margin: var(--sp-1) 0 0; padding: 0; } .dr-l li { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 0 8px; align-items: center; min-height: 52px; border-top: 1px solid var(--line); padding: 4px 0; } .dr-l .p { font-family: var(--font-num); font-stretch: var(--num-stretch); font-weight: 700; color: var(--ink-2); font-size: var(--fs-callout); } .dr-l small { display: block; color: var(--ink-2); font-size: var(--fs-foot); overflow-wrap: anywhere; } .dr-l button { min-height: 40px; min-width: 76px; } .dr-l li.no { opacity: .72; } .dr-l .warn { color: var(--caution); } .dr-l .t1 .p { color: var(--t1); } .dr-lh { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px var(--sp-3); } .dr-lh .chips { margin: 0; }
   .dr-b { list-style: none; margin: var(--sp-1) 0 0; padding: 0; } .dr-b li { display: grid; grid-template-columns: 26px repeat(3, minmax(0, 1fr)); gap: 4px; align-items: center; padding: 3px 0; border-top: 1px solid var(--line); min-height: 40px; font-variant-numeric: tabular-nums; } .dr-b li > b { color: var(--ink-2); font-size: var(--fs-foot); } .dr-b li.on { background: var(--sel); } .dr-b li.on > b { color: var(--ink); } .dr-b .s { min-height: 34px; padding: 0 4px; border-radius: var(--r-s); border: 1px dashed var(--line-strong); display: grid; place-items: center; font-weight: 700; color: var(--ink-3); } .dr-b .s.f { border-style: solid; background: var(--surface-2); color: var(--ink); } .dr-b .s.cap { background: none; border-color: var(--ink-3); } .dr-b .s.maybe { font-weight: 500; font-style: italic; } .dr-b .s.now { border-color: var(--accent); border-style: solid; color: var(--accent); } .dr-b .s.us { background: var(--accent-fill); color: var(--on-accent); border-color: var(--accent-fill); font-style: normal; } .dr-b button.s { cursor: pointer; font-size: inherit; } .dr-h { display: grid; grid-template-columns: 26px repeat(3, minmax(0, 1fr)); gap: 4px; font-size: var(--fs-cap); color: var(--ink-2); text-align: center; margin-top: var(--sp-1); }
   @container (max-width: 899.9px) { .dr-main { display: contents; } .dr > aside { order: 1; } .dr-left { order: 2; } }
   @container (min-width: 900px) { .dr { grid-template-columns: minmax(0, 1fr) 340px; align-items: start; column-gap: var(--sp-4); } .dr > aside { position: sticky; top: calc(var(--tb-h) + 6px); } }
+  @container (min-width: 640.1px) { .pkl-t.ed .pkl-tm .pkl-c { display: none; } }   /* the 1st and 2nd buttons of the row say it */
   @container (max-width: 1080px) { .pkl-t .h3 { display: none; } }
   @container (max-width: 900px) { .pkl-t .h2 { display: none; } }
   /* phone rows: number, team and what matters under it, rating, star, more */
   @container (max-width: 640px) {
-    .pkl-card { padding: 0 10px; } .pkl-t thead, .pkl-t td.h1, .pkl-t button.grip, .pkl-b { display: none; } .pkl-t, .pkl-t tbody { display: block; }
+    .pkl-card { padding: 0 10px; } .pkl-t thead, .pkl-t td.h1, .pkl-t button.grip, .pkl-b, .pkl-cap { display: none; } .pkl-t, .pkl-t tbody { display: block; }
     .pkl-t tr.pr { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto 40px 28px; column-gap: 6px; align-items: center; border-bottom: 1px solid var(--line); min-height: 58px; } .pkl-t tr.pr.open { border-bottom-color: transparent; } .pkl-t tr.pr td { border: 0; padding: 4px 0; } .pkl-t tr.pkl-g, .pkl-t tr.px, .pkl-t tr.px td, .pkl-t tr.pkl-g th { display: block; }
     .pkl-t .c-n { width: auto; padding-left: 8px !important; align-self: stretch; display: flex; align-items: center; } .pkl-t .c-t { width: auto; max-width: none; min-width: 0; grid-column: 2; padding-bottom: 0 !important; } .pkl-t .c-s { display: block; grid-column: 2; grid-row: 2; white-space: normal; padding-top: 0 !important; font-size: var(--fs-foot); color: var(--ink-2); line-height: 1.35; } .c-s .nb { white-space: nowrap; } .c-s .warn { color: var(--caution); } .c-s b { color: var(--ink); } .pkl-t .c-n, .pkl-t .c-r, .pkl-t .c-m, .pkl-t .c-x { grid-row: 1 / 3; } .pkl-t .c-r { grid-column: 3; text-align: right; } .pkl-t .c-r small { display: block; margin: 0; line-height: 1; } .pkl-t .c-m { grid-column: 4; } .pkl-t .c-m .tier, .pkl-t .c-m .tk { display: none; } .pkl-t .c-x { display: block; grid-column: 5; }
     .pkl-ib { width: 40px; height: 44px; } .c-x .pkl-ib { width: 28px; } .px-in { padding-left: 0; } .px-a > button, .px-a > a, .px-a form button, .px-a form input { min-height: 44px; }
@@ -93,9 +94,9 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
   @media (pointer: coarse) { .pkl-tm > a { position: relative; } .pkl-tm > a::after { content: ""; position: absolute; inset: -9px -6px; } .pkl-out li button, .c-m .pkl-ib { min-height: 44px; } .pkl-seg button { min-height: 44px; } .dr-l button, .dr-c button, .dr-b .s { min-height: 44px; } .pkl-say button { min-height: 40px; } }
   @media (max-width: 760px) { .dr-now { top: calc(var(--tb-h) + 2px); } }
   /* compare */
-  .cx { container-type: inline-size; display: grid; gap: var(--sp-3); min-width: 0; } .cx > * { min-width: 0; }
+  .cx { display: grid; gap: var(--sp-3); } .cx > * { min-width: 0; }
   .cx-add { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; } .cx-add input { flex: 1 1 210px; max-width: 340px; min-width: 0; min-height: 40px; font-size: 16px; } .cx-add button { min-height: 40px; }
-  .cx-say { margin: 0; font-size: var(--fs-callout); line-height: 1.5; } .cx-say .muted { font-size: var(--fs-foot); }
+  .cx-say { margin: 0; font-size: var(--fs-callout); line-height: 1.5; } .cx-say .muted { font-size: var(--fs-foot); } .cx-w { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: var(--fs-foot); line-height: 1.45; } .cx-w li { padding-left: 10px; border-left: 4px solid var(--caution); }
   .cx-t { width: 100%; table-layout: fixed; white-space: normal; border-collapse: collapse; font-variant-numeric: tabular-nums; } .cx-t col.l { width: 21%; }
   .cx-t th, .cx-t td { white-space: normal; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; overflow-wrap: anywhere; } .cx-t .term { white-space: normal; } .cx-t thead a { overflow-wrap: normal; } .cx-t tbody th { font-weight: 500; color: var(--ink-2); font-size: var(--fs-foot); } .cx-t tbody th { position: static; cursor: default; } .cx-t thead th { position: sticky; top: var(--tb-h); z-index: 3; cursor: default; border-bottom: 2px solid var(--line-strong); vertical-align: bottom; background: var(--surface); } .cx-t thead a { font-family: var(--font-num); font-stretch: var(--num-stretch); font-size: 26px; font-weight: 700; line-height: 1.1; } .cx-t thead small { display: block; font-weight: 400; color: var(--ink-2); } .cx-t thead .pkl-ib { width: 28px; height: 28px; float: right; }
   .cx-t .big { font-family: var(--font-num); font-stretch: var(--num-stretch); font-size: var(--fs-t2); font-weight: 700; line-height: 1.15; } .cx-t td small { color: var(--ink-2); } .cx-t td.best { background: color-mix(in srgb, var(--good) 14%, transparent); box-shadow: inset 3px 0 var(--good); } .cx-t .tie { display: block; font-size: var(--fs-cap); color: var(--ink-3); } .cx-t tr.gr th { padding-top: 16px; font-weight: 700; color: var(--ink); font-size: var(--fs-foot); border-bottom-color: var(--line-strong); }
@@ -137,8 +138,9 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     let { sd, rows } = await scoutRows(d, ev, ts), st = await plLoad(ev);          // st = the list as drawn; changes go through plEdit and come back with "cs:picklist"
     if (!here() || !el.isConnected) return;
     const edit = plCanEdit(), MK = "cyberscout:plmode:" + ev, WK = "cyberscout:plweights:" + ev, VK = "cs:plview:" + ev;
-    let by, flip = false, only = false, openK = null, chosen = false, dragging = false, fresh = 0, mix = lsGet(WK, null), derr = "", climbOn, zs, maxB, R;
-    by = st.order.length ? "manual" : lsGet(MK, "blend"); if (!SORTS[by] || (by === "manual" && !st.order.length)) by = "blend";
+    let by, flip = false, only = false, openK = null, chosen = false, dragging = false, fresh = 0, mix = lsGet(WK, null), derr = "", lens = "", climbOn, zs, maxB, R;
+    const ordered = () => st.order.length > 0 || Object.keys(st.tiers).length > 0;          // a 1st or 2nd mark is the start of our order
+    by = ordered() ? "manual" : lsGet(MK, "blend"); if (!SORTS[by] || (by === "manual" && !ordered())) by = "blend";
     /** everything worked out from the event's data: again when new results arrive */
     function digest() {
       climbOn = !!(sd && sd.event_stats && sd.event_stats.climb_matters); R = Object.fromEntries(rows.map(r => [r.k, r]));
@@ -151,31 +153,32 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     SORTS.custom.get = r => { let s = 0, w = 0; for (const [k] of MIX) { const x = W(k); s += x * zs[k](r); w += x; } return w ? s / w : 0; };
     const ranked = () => rows.filter(r => r.t.rank).sort((a, b) => a.t.rank - b.t.rank).map(r => r.k);
     const board = () => CS.draftBoard(st.taken, ranked(), { us });
+    /** who can't be picked any more, and where it is. Nobody is gone before the first pick is marked */
+    function gone() {
+      const m = new Map(); if (!st.taken.length) return m; if (ts) { st.taken.forEach(k => m.set(k, "taken")); return m; }
+      const l = realAlliances(), b = l ? { alliances: l, extra: [] } : board(); for (const a of b.alliances) { if (a.captain) m.set(a.captain, `captain of alliance ${a.n}`); a.picks.forEach(k => m.set(k, `picked by alliance ${a.n}`)); }
+      b.extra.forEach(k => m.set(k, "backup")); return m;
+    }
 
     // ---- playoffs already on the schedule: the real alliances (a captain is the best-ranked team of its alliance)
     const quals = (d.matches || []).filter(m => m.level === "qm"), over = !ts && quals.length > 0 && quals.every(m => m.winner || (m.red && m.red.score != null && m.red.score >= 0));
-    function realAlliances() {
-      if (ts) return null;
-      const sets = new Map(); for (const m of (d.matches || []).filter(m => m.level && m.level !== "qm")) for (const s of [m.red, m.blue]) { const t = [...new Set((s && s.teams) || [])].filter(k => R[k]); if (t.length >= 2) sets.set([...t].sort().join(), t); }
-      const l = [...sets.values()].map(t => t.sort((a, b) => (R[a].t.rank || 999) - (R[b].t.rank || 999))).sort((a, b) => (R[a[0]].t.rank || 999) - (R[b[0]].t.rank || 999)), seen = new Set(), out = [];
-      for (const t of l) { if (t.some(k => seen.has(k))) continue; t.forEach(k => seen.add(k)); out.push({ n: out.length + 1, captain: t[0], picks: t.slice(1) }); }       // (a backup robot makes a second set of the same alliance)
-      return out.length > 1 ? out : null;
-    }
+    const realAlliances = () => ts ? null : CS.playoffAlliances(d.matches, Object.fromEntries(rows.map(r => [r.k, r.t.rank || 0])));
     const pv = lsGet(VK, null);
     let view = ts ? "list" : pv && Date.now() - pv.at < 432e5 ? pv.v : over && !realAlliances() ? "draft" : "list";
 
-    // ---- the list, in groups. Our order: first picks, second picks, the rest of our order, then whoever nobody placed yet
+    // ---- the list, in groups. Our order (as CS.pickOrder gives it to the other pages, but a replay has the ratings of its time):
+    // first picks, second picks, the rest of our order, then whoever nobody placed yet, by our rating
     const val = r => { const v = SORTS[by].get ? SORTS[by].get(r) : null; return ok(v) ? v : null; };
     function arrange(m = by) {
-      const gone = new Set(st.taken), no = new Set(st.dnp), ix = new Map(st.order.map((k, i) => [k, i])), rate = r => RT(r).blend ?? -1e9;
-      let l = rows.filter(r => !no.has(r.k) && !gone.has(r.k) && (!only || st.stars.includes(r.k)));
+      const off = gone(), no = new Set(st.dnp), ix = new Map(st.order.map((k, i) => [k, i])), rate = r => RT(r).blend ?? -1e9;
+      let l = rows.filter(r => !no.has(r.k) && !off.has(r.k) && (!only || st.stars.includes(r.k)));
       if (m !== "manual") {
         const s = SORTS[m], g = s.get, dir = (s.dir || 1) * (flip && m === by ? -1 : 1);
         return [{ rows: l.sort((a, b) => { const x = g(a), y = g(b); return !ok(x) && !ok(y) ? rate(b) - rate(a) : !ok(x) ? 1 : !ok(y) ? -1 : (y - x) * dir || rate(b) - rate(a); }) }];
       }
-      if (st.order.length) l = l.filter(r => r.k !== us);                    // we don't pick ourselves
+      if (ordered()) l = l.filter(r => r.k !== us);                    // we don't pick ourselves
       l.sort((a, b) => (ix.get(a.k) ?? 1e6) - (ix.get(b.k) ?? 1e6) || rate(b) - rate(a));
-      const tier = r => st.tiers[r.k] || 0, any = l.some(tier), t0 = l.filter(r => !tier(r)), placed = t0.filter(r => ix.has(r.k)), rest = t0.filter(r => !ix.has(r.k));
+      const tier = r => st.tiers[r.k] || 0, any = l.some(tier), t0 = l.filter(r => !tier(r)), placed = t0.filter(r => st.order.includes(r.k)), rest = t0.filter(r => !st.order.includes(r.k));
       return [any && { t: 1, title: TIER[1][1], rows: l.filter(r => tier(r) === 1) }, any && { t: 2, title: TIER[2][1], rows: l.filter(r => tier(r) === 2) },
         { t: 0, title: any && placed.length ? "Also on our list" : "", rows: placed }, { t: 0, rest: true, title: st.order.length || any ? "Not placed yet, by our rating" : "", rows: rest }].filter(g => g && g.rows.length);
     }
@@ -190,7 +193,7 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       by = "manual"; flip = false; plEdit(ev, ops);
     }
     function step(k, up) { const l = flat(), i = l.indexOf(k), t = l[i + (up ? -1 : 1)]; if (t) move(k, t, (st.tiers[k] || 0) === (st.tiers[t] || 0) ? !up : up); }
-    function place(k, n) { const l = flat("manual").filter(x => x !== k), i = Math.max(0, Math.min(l.length, Math.round(n) - 1)); if (!l.length) return; if (by !== "manual" && st.order.length) { by = "manual"; flip = false; } if (i < l.length) move(k, l[i], false); else move(k, l[l.length - 1], true); }
+    function place(k, n) { const l = flat("manual").filter(x => x !== k), i = Math.max(0, Math.min(l.length, Math.round(n) - 1)); if (!l.length) return; if (by !== "manual" && ordered()) { by = "manual"; flip = false; } if (i < l.length) move(k, l[i], false); else move(k, l[l.length - 1], true); }
 
     // ---- save state: one line beside the views, and a banner when something needs a decision
     const stHtml = () => {
@@ -221,6 +224,7 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     }
     // every change comes back here: made on this page, by another strategist, or waiting in the offline outbox (picks.js looks
     // every 20 s). Nothing moves under a row that's being dragged or something being typed.
+    let late = false;
     const typing = () => { const a = document.activeElement; return !!a && el.contains(a) && a.matches("input:not([type=range]), textarea") && !!a.value; };
     const busy = () => dragging || typing();
     plHold[ev] = busy;
@@ -231,9 +235,11 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       if (s.k === "saved" && hist.items) { hist.items = null; if (hist.open && !changed) loadHist(); }
       if (!changed && e.type !== "cs:notes") return paintSt();
       st = now;
-      if (st.order.length && !chosen && by !== "manual") by = "manual";                  // the team's order arrived while this page was open
-      if (!busy()) render(); else paintSt();
+      if (ordered() && !chosen && by !== "manual") by = "manual";                  // the team's order arrived while this page was open
+      if (!busy()) render(); else { late = true; paintSt(); }
     }
+    // done typing: show what came meanwhile (after a moment: the tap that left the field has to land on its button first)
+    for (const [x, ms] of [["input", 0], ["focusout", 600]]) el.addEventListener(x, () => { if (late) setTimeout(() => { if (late && el.isConnected && !busy()) render(); }, ms); });
     for (const x of ["cs:picklist", "cs:notes"]) { document.addEventListener(x, onPl); cleanup.push(() => document.removeEventListener(x, onPl)); }
     cleanup.push(() => { delete plHold[ev]; });
 
@@ -274,21 +280,20 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       if (r.gap >= 8 && r.place <= rows.length * .6) out.push(chip("better than its rank", "good", `Our rating puts it ${ord(r.place)}, the official ranking ${ord(r.t.rank)}. Rank also depends on who it played with.`));
       if (t) out.push(chip(t.diff > 0 ? "▲ Getting better" : "▼ Getting worse", t.diff > 0 ? "good" : "warn", trendTip(t)));
       if (x) out.push(chip(`EPA says ${n0(RT(r).epa)}`, "", `Our rating says ${n0(RT(r).blend)}, EPA (official scores only) says ${n0(RT(r).epa)}. Watch a match before you decide.`));
-      return out.join("") + flagChips(r.s, ["video_higher", "auto_not_tracked", "no_reconciled"]);
+      return out.join("") + dataFlags(r.s).map(f => chip(f.short, "warn", f.text)).join("");
     }
-    const capText = c => c ? ` ${chip(`C${c}`, "", `Captain of alliance ${c} if selection started now.`)}` : "";
     function noteLink(r) { const l = notesOf(ev, r.k, +ts || 0); return l.length ? `<a class="pkl-note" href="#/${ev}/notes/${tn(r.k)}">“${H(clip(l[0].text, 70))}”${l.length > 1 ? ` +${l.length - 1}` : ""}</a>` : ""; }
     const stopCell = r => { const s = stopFact(r); return !s ? "–" : `<span${s.kIdle ? ' class="warn"' : ""}${tipA(s.text)}>${s.k}<small> of ${s.n}</small></span>`; };
-    const defCell = r => { const x = denied(r), m = VID(r, "def_matches"); return x ? `<span class="${x.sig ? "" : "sc-v grey"}"${tipA(`About ${x.v.toFixed(1)} points a match denied while defending, from ${x.tested} episodes. ${x.sig ? "Some of them are clear on their own; the size is still an assumption." : "An assumption, not measured."}`)}>${x.v.toFixed(1)}</span>` : `<span class="muted"${tipA(m ? `Defended in ${plural(m, "match", "matches")}: too few episodes to say how well.` : "Not seen defending in the tracked matches.")}>${m ? "seen" : "–"}</span>`; };
+    const defCell = r => { const x = denied(r), m = VID(r, "def_matches"); return x ? `<span class="${x.sig ? "" : "sc-v grey"}"${tipA(`About ${x.v.toFixed(1)} points a match denied while defending, from ${x.tested} episodes. ${x.sig ? "Some of them are clear on their own; the size is still an assumption." : "An assumption, not measured."}`)}>${x.v.toFixed(1)}</span>` : `<span class="muted"${tipA(m ? `Defended in ${plural(m, "match", "matches")}: too few episodes to say how well.` : "Not seen defending in the tracked matches.")}>${m ? "too few" : "–"}</span>`; };
     const COLS = [["rank", "Rank", r => r.t.rank ?? "–", "h1"], ["auto", "Auto", r => n0(RT(r).auto), "h1"], ["made", "Made", r => sv(VID(r, "made_pm"), "0"), "h1 h2"], ["acc", "Acc.", r => sv(VID(r, "acc"), "p"), "h1 h3"],
       ["def", "Denied", defCell, "h1 h2"], ["stops", "Stopped", stopCell, "h1"], ["cov", "Video", r => covPill(r.s && r.s.coverage, { short: true }), "h1 h2"]];
     const showCol = () => SORTS[by].show && !COLS.some(c => c[0] === by);
     function rowHtml(r, i, g, caps) {
       const k = r.k, n = tn(k), star = st.stars.includes(k), t = st.tiers[k] || 0, me = k === us, isOpen = openK === k, w = warnOf(r), notes = notesOf(ev, k, +ts || 0).length, c = cov(r);
-      const grip = edit && !me && !ts && (by === "manual" || !st.order.length) && !only, tier2 = [1, 2].map(v => `<button type="button" class="pkl-ib tier${v === 2 ? " two" : ""}${t === v ? " on" : ""}" data-do="tier" data-k="${k}" data-v="${v}" aria-pressed="${t === v}" title="${TIER[v][0]}" aria-label="${n}: ${TIER[v][0]}">${v === 1 ? "1st" : "2nd"}</button>`).join("");
-      const sub = [SORTS[by].show && !["manual", "blend"].includes(by) ? `<b>${H(SORTS[by].show(val(r)))}</b>` : "", r.t.rank ? `rank ${r.t.rank}` : "", c.n ? `video ${c.n}${c.of ? "/" + c.of : ""}` : "no video", w || by === "stops" ? (s => s ? `<span class="${s.kIdle ? "warn" : ""}">stopped ${s.k} of ${s.n}</span>` : "")(stopFact(r)) : "", trendOf(r) ? (trendOf(r).diff > 0 ? "getting better" : "getting worse") : "", notes ? plural(notes, "note") : ""].filter(Boolean).map(x => `<span class="nb">${x}</span>`).join(" · ");
+      const grip = edit && !me && !ts && (by === "manual" || !ordered()) && !only, tier2 = [1, 2].map(v => `<button type="button" class="pkl-ib tier${v === 2 ? " two" : ""}${t === v ? " on" : ""}" data-do="tier" data-k="${k}" data-v="${v}" aria-pressed="${t === v}" title="${TIER[v][0]}" aria-label="${n}: ${TIER[v][0]}">${v === 1 ? "1st" : "2nd"}</button>`).join("");
+      const sub = [SORTS[by].show && !["manual", "blend"].includes(by) ? `<b>${H(SORTS[by].show(val(r)))}</b>` : "", r.t.rank ? `rank ${r.t.rank}` : "", caps[k] ? `captain ${caps[k]}` : "", c.n ? `video ${c.n}${c.of ? "/" + c.of : ""}` : "no video", w || by === "stops" ? (s => s ? `<span class="${s.kIdle ? "warn" : ""}">stopped ${s.k} of ${s.n}</span>` : "")(stopFact(r)) : "", trendOf(r) ? (trendOf(r).diff > 0 ? "getting better" : "getting worse") : "", ...dataFlags(r.s).slice(-1).map(f => `<span class="warn">${H(f.short)}</span>`), notes ? plural(notes, "note") : ""].filter(Boolean).map(x => `<span class="nb">${x}</span>`).join(" · ");
       return `<tr class="pr${t ? " t" + t : ""}${me ? " us" : ""}${isOpen ? " open" : ""}" data-k="${k}"><td class="c-n">${grip ? `<button type="button" class="grip" data-g="${k}" title="Drag to move" aria-label="Move ${n}: drag, or arrow keys">${CS.icon("grip")}</button>` : ""}${me ? "us" : i}</td>
-        <td class="c-t"><div class="pkl-tm"><a href="#/${ev}/t/${k}">${n}</a><span class="nk">${H(r.t.nickname || "")}</span>${t && by !== "manual" ? chip(TIER[t][0], "t" + t) : ""}${capText(caps[k])}</div></td>
+        <td class="c-t"><div class="pkl-tm"><a href="#/${ev}/t/${k}">${n}</a><span class="nk">${H(r.t.nickname || "")}</span>${t && by !== "manual" ? chip(TIER[t][0], "t" + t) : ""}</div>${caps[k] ? `<small class="pkl-cap"${tipA(`Captain of alliance ${caps[k]} if selection started now.`)}>captain ${caps[k]}</small>` : ""}</td>
         <td class="c-r">${bar(r)}</td>${showCol() ? `<td class="nr h1"><b>${H(SORTS[by].show(val(r)))}</b></td>` : ""}${COLS.map(x => `<td class="nr ${x[3]}">${x[2](r)}</td>`).join("")}
         <td class="c-f h1"><div class="pkl-fl">${flags(r)}</div>${noteLink(r)}</td>
         <td class="c-m">${me ? "" : edit && !ts ? `${tier2}<button type="button" class="pkl-ib star${star ? " on" : ""}" data-do="star" data-k="${k}" aria-pressed="${star}" title="${star ? "Starred" : "Star"}" aria-label="Star ${n}">${CS.icon(star ? "starOn" : "star")}</button><button type="button" class="pkl-ib tk" data-do="open" data-k="${k}" aria-expanded="${isOpen}" aria-label="More about ${n}" title="More">${CS.icon("chevR")}</button>`
@@ -298,32 +303,33 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     /** the opened row: the facts in words, and everything you can do with the team */
     function more(r, g) {
       const k = r.k, n = tn(k), t = st.tiers[k] || 0, x = RT(r), s = stopFact(r), q = denied(r), v = (r.s && r.s.video) || {}, l = notesOf(ev, k, +ts || 0), tr = trendOf(r), dis = disagree(r), list = flat("manual"), at = list.indexOf(k);
+      const on = (m, t) => m && ok(m.v) && m.n ? `${t} <span class="muted">(${plural(m.n, "match", "matches")})</span>` : "", vid = [on(v.made_pm, `makes ${nv(v.made_pm, "0")} FUEL a match`), on(v.acc, `accuracy ${nv(v.acc, "p")}`), on(v.cycle_s, `a volley every ${nv(v.cycle_s, "1", " s")}`)].filter(Boolean);
       const facts = [ok(x.auto) ? `About <b>${n0(x.auto)}</b> points in auto and <b>${n0(x.teleop)}</b> in teleop. Rank ${r.t.rank ?? "–"}${x.record ? `, ${H(x.record)}` : ""}. EPA ${n0(x.epa)}, OPR ${n0(r.t.opr)}.` : "",
-        v.made_pm || v.acc ? `Makes ${nv(v.made_pm, "0")} FUEL a match, accuracy ${nv(v.acc, "p")}, a volley every ${nv(v.cycle_s, "1", " s")} <span class="muted">(${plural(cov(r).n, "tracked match", "tracked matches")})</span>.` : "No checked video: only official results.",
+        vid.length ? `On video: ${vid.join(", ")}.` : "No checked video: only official results.", ...dataFlags(r.s).map(f => `<span class="warn">${H(f.text)}</span>`),
         s ? `<span class="${s.kIdle ? "warn" : ""}">${H(s.text)}.</span>` : "",
         q ? `Defends: about ${q.v.toFixed(1)} points a match denied, from ${q.tested} episodes <i>(${q.sig ? "some clear, size assumed" : "assumption"})</i>.` : v.def_matches ? `Defended in ${plural(v.def_matches, "tracked match", "tracked matches")}: too few episodes to say how well.` : "",
         climbOn && r.s && r.s.climb ? `Climbs in ${Math.round((r.s.climb.rate || 0) * 100)}% of matches.` : "", tr ? H(trendTip(tr)) : "", dis ? `Our rating (${n0(x.blend)}) and EPA (${n0(x.epa)}) disagree: watch a match before you decide.` : "",
         ...l.slice(0, 2).map(z => `“${H(clip(z.text, 200))}” <span class="muted">${H((z.author && z.author.display_name) || "a scout")}, ${H(plAgo(z.created_at))}</span>`)].filter(Boolean);
       const b = (a, label, on, extra = "") => `<button type="button" class="${on ? "on" : ""}" data-do="${a}" data-k="${k}" ${on == null ? "" : `aria-pressed="${!!on}"`} ${extra}>${label}</button>`;
       const acts = !edit || ts || k === us ? "" : `${b("tier", "1st pick", t === 1, 'data-v="1"')}${b("tier", "2nd pick", t === 2, 'data-v="2"')}${b("taken", "Taken", null)}${b("dnp", `${CS.icon("ban")}Do not pick`, null)}
-        ${by === "manual" || !st.order.length ? `${b("up", `${CS.icon("up")}Up`, null, at === 0 && by === "manual" ? "disabled" : "")}${b("down", `${CS.icon("down")}Down`, null, at === list.length - 1 && by === "manual" ? "disabled" : "")}` : ""}<form data-place="${k}"><label for="plto">Move to place</label><input id="plto" type="number" inputmode="numeric" min="1" max="${list.length}" placeholder="${at + 1 || ""}" autocomplete="off"><button type="submit">Move</button></form>`;
+        ${by === "manual" || !ordered() ? `${b("up", `${CS.icon("up")}Up`, null, at === 0 && by === "manual" ? "disabled" : "")}${b("down", `${CS.icon("down")}Down`, null, at === list.length - 1 && by === "manual" ? "disabled" : "")}` : ""}<form data-place="${k}"><label for="plto">Move to place</label><input id="plto" type="number" inputmode="numeric" min="1" max="${list.length}" placeholder="${at + 1 || ""}" autocomplete="off"><button type="submit">Move</button></form>`;
       const cmp = CS.compare.get(ev).includes(k);
       return `<tr class="px" data-k="${k}"><td colspan="20"><div class="px-in"><ul class="px-f">${facts.map(f => `<li>${f}</li>`).join("")}</ul><div class="px-a">${acts}${b("cmp", `${CS.icon("compare")}${cmp ? "Comparing" : "Compare"}`, cmp)}<a class="cmp-btn" href="#/${ev}/t/${k}">Team page</a><a class="cmp-btn" href="#/${ev}/notes/${n}">Notes${l.length ? ` (${l.length})` : ""}</a></div></div></td></tr>`;
     }
 
     function listHtml() {
-      const gs = arrange(), bd = board(), caps = Object.fromEntries(bd.alliances.map(a => [a.captain || a.likely, a.n])), why = reasons(); let i = 0;
+      const gs = arrange(), bd = board(), off = gone(), caps = Object.fromEntries(bd.alliances.map(a => [a.captain || a.likely, a.n])), why = reasons(); let i = 0;
       const th = (k, label, cls = "") => `<th class="${cls}"${by === k ? ` aria-sort="${(SORTS[k].dir === -1) !== flip ? "ascending" : "descending"}"` : ""}><button type="button" data-do="sort" data-k="${k}" title="Sort by ${H(SORTS[k].name.toLowerCase())}">${label}${by === k && k !== "manual" ? ((SORTS[k].dir === -1) !== flip ? " ▲" : " ▼") : ""}</button></th>`;
-      const say = by !== "manual" ? `${H(SORTS[by].say)}${st.order.length ? ` Nothing changes for the team. <button type="button" data-do="sort" data-k="manual">Back to our order</button>` : edit && !ts ? " There is no team order yet: move a row to start one." : ""}`
-        : st.order.length ? "" : `There is no team order yet, so this is by our rating.${edit && !ts ? " Move a row to start one." : ""}`;
-      const nStar = st.stars.filter(k => R[k] && !st.taken.includes(k)).length, out = k => R[k] ? `<a href="#/${ev}/t/${k}">${tn(k)}</a> ${H(R[k].t.nickname || "")}` : `<b>${tn(k)}</b>`;
-      const chips = CHIPS.filter(k => k === "manual" ? st.order.length || Object.keys(st.tiers).length : k !== "gap" || rows.some(r => r.gap >= 5)).map(k => `<button type="button" class="chip${by === k ? " on" : ""}" aria-pressed="${by === k}" data-do="sort" data-k="${k}">${H(SORTS[k].name)}</button>`);
+      const say = by !== "manual" ? `${H(SORTS[by].say)}${ordered() ? ` ${st.order.length ? "Nothing changes for the team." : "The 1st and 2nd marks are the start of our order."} <button type="button" data-do="sort" data-k="manual">Go to our order</button>` : edit && !ts ? " There is no team order yet: mark a 1st or 2nd pick or move a row to start one." : ""}`
+        : ordered() ? "" : `There is no team order yet, so this is by our rating.${edit && !ts ? " Move a row to start one." : ""}`;
+      const nStar = st.stars.filter(k => R[k] && !off.has(k)).length, out = k => R[k] ? `<a href="#/${ev}/t/${k}">${tn(k)}</a> ${H(R[k].t.nickname || "")}` : `<b>${tn(k)}</b>`;
+      const chips = CHIPS.filter(k => k === "manual" ? ordered() : k !== "gap" || rows.some(r => r.gap >= 5)).map(k => `<button type="button" class="chip${by === k ? " on" : ""}" aria-pressed="${by === k}" data-do="sort" data-k="${k}">${H(SORTS[k].name)}</button>`);
       if (nStar || only) chips.splice(2, 0, `<button type="button" class="chip${only ? " on" : ""}" aria-pressed="${only}" data-do="only">${CS.icon("starOn")}Starred <span class="chipn">${nStar}</span></button>`);
       return `<nav class="qchips" aria-label="Sort the list">${chips.join("")}</nav>${say ? `<p class="pkl-say">${say}</p>` : ""}${by === "custom" ? mixHtml() : ""}
-        <section class="card pkl-card"><h2 class="vh">Team picklist</h2><table class="pkl-t"><thead><tr><th class="c-n">#</th><th>Team</th>${th("blend", "Our rating")}${showCol() ? th(by, H(SORTS[by].name), "nr h1") : ""}${COLS.map(c => th(c[0], c[1], "nr " + c[3])).join("")}<th class="h1">Flags and notes</th><th class="c-m"><span class="vh">Marks</span></th></tr></thead><tbody>
+        <section class="card pkl-card"><h2 class="vh">Team picklist</h2><table class="pkl-t${edit && !ts ? " ed" : ""}"><thead><tr><th class="c-n">#</th><th>Team</th>${th("blend", "Our rating")}${showCol() ? th(by, H(SORTS[by].name), "nr h1") : ""}${COLS.map(c => th(c[0], c[1], "nr " + c[3])).join("")}<th class="h1">Flags and notes</th><th class="c-m"><span class="vh">Marks</span></th></tr></thead><tbody>
           ${gs.map(g => `${g.title ? `<tr class="pkl-g${g.t ? " t" + g.t : ""}"><th colspan="20"><i></i>${g.title}<small>${g.rows.length}</small></th></tr>` : ""}${g.rows.map(r => rowHtml(r, r.k === us ? 0 : ++i, g, caps)).join("")}`).join("") || `<tr class="pr"><td colspan="20" class="muted">${only ? "No starred team is left." : "No team is left."}</td></tr>`}</tbody></table></section>
-        ${only ? "" : `${st.dnp.length ? `<section class="card pkl-out"><h2>${CS.icon("ban")}Do not pick <span class="muted small">${st.dnp.length}</span></h2><ul>${st.dnp.map(k => `<li><span>${out(k)}${st.taken.includes(k) ? " (taken)" : ""}${why[k] ? `: ${H(why[k])}` : edit ? ` <button type="button" data-do="why" data-k="${k}">Say why</button>` : ""}</span>${edit && !ts ? `<button type="button" data-do="undnp" data-k="${k}">Take off</button>` : ""}</li>`).join("")}</ul></section>` : ""}
-        ${st.taken.length ? `<details class="fold card pkl-out"><summary><b>Taken (${st.taken.length})</b><span class="fold-s">${st.taken.map(tn).join(", ")}</span></summary><ul>${st.taken.map(k => `<li><span>${out(k)}</span>${edit && !ts ? `<button type="button" data-do="untaken" data-k="${k}">Not taken</button>` : ""}</li>`).join("")}</ul>${edit && !ts ? `<div class="actrow"><button type="button" data-do="cleartaken">Clear all taken marks</button></div>` : ""}</details>` : ""}`}`;
+        ${only ? "" : `${st.dnp.length ? `<section class="card pkl-out"><h2>${CS.icon("ban")}Do not pick <span class="muted small">${st.dnp.length}</span></h2><ul>${st.dnp.map(k => `<li><span>${out(k)}${off.has(k) ? ` (${off.get(k)})` : ""}${why[k] ? `: ${H(why[k])}` : edit ? ` <button type="button" data-do="why" data-k="${k}">Say why</button>` : ""}</span>${edit && !ts ? `<button type="button" data-do="undnp" data-k="${k}">Take off</button>` : ""}</li>`).join("")}</ul></section>` : ""}
+        ${off.size ? `<details class="fold card pkl-out"><summary><b>Gone (${off.size})</b><span class="fold-s">${[...off.keys()].map(tn).join(", ")}</span></summary><ul>${[...off].map(([k, w]) => `<li><span>${out(k)}, ${w}</span>${edit && !ts && st.taken.includes(k) ? `<button type="button" data-do="untaken" data-k="${k}">Not taken</button>` : ""}</li>`).join("")}</ul>${edit && !ts ? `<div class="actrow"><button type="button" data-do="cleartaken">Clear all taken marks</button></div>` : ""}</details>` : ""}`}`;
     }
     const mixHtml = () => `<section class="card pkl-mix" aria-label="My mix">${MIX.map(([k, l]) => { const off = k === "climb" && !climbOn; return `<label class="${off ? "off" : ""}"${off ? ' title="Climbing hardly scores at this event, so it is off"' : ""}><span>${l}</span><input type="range" min="0" max="5" step="0.5" value="${wts()[k]}" data-w="${k}"${off ? " disabled" : ""}><b>${W(k)}</b></label>`; }).join("")}<div class="actrow"><span class="small muted" id="plwn"></span>${edit && plShared() ? `<button type="button" data-do="mixteam">Use for the team</button>` : ""}<button type="button" data-do="mixback">Back to the team's mix</button></div></section>`;
     function sayMix() { const n = el.querySelector("#plwn"); if (!n) return; const same = !mix || plEq(plWeights(mix), plWeights(st.weights)); n.textContent = same ? "This is the team's mix. Move a slider to try your own." : "Your own mix, on this device only."; el.querySelectorAll('[data-do^="mix"]').forEach(b => { b.hidden = same; }); }
@@ -339,7 +345,7 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       if (q && q.v >= 2 && q.tested >= 3 && place(x => denied(x) && denied(x).v) <= 2) good.push(`Defends: about ${n0(q.v)} points a match denied (assumption)`);
       if (c <= 2) good.push(`${nth(c)} accuracy left (${Math.round(VID(r, "acc").v * 100)}%)`);
       if (s && !s.k && s.n >= 5) good.push(`Never stopped in ${s.n} tracked matches`);
-      if (warnOf(r)) bad.push(`Stopped in ${s.kIdle} of ${s.n} tracked matches`);
+      if (countTooLow(r.s)) bad.push("The video missed much of its FUEL"); if (warnOf(r)) bad.push(`Stopped in ${s.kIdle} of ${s.n} tracked matches`);
       if (trendOf(r) && trendOf(r).diff < 0) bad.push("Getting worse"); if (!cov(r).n) bad.push("No video");
       if (l[0] && !/^do not pick/i.test(l[0].text)) bad.push(`Note: “${clip(l[0].text, 60)}”`);
       return { good: good.filter(Boolean).slice(0, i === 0 ? 3 : 2), bad: bad.slice(0, 2) };
@@ -347,32 +353,34 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     function draftHtml() {
       const real = realAlliances(), bd = real ? null : board(), al = real || bd.alliances, inAl = real ? new Set(real.flatMap(a => [a.captain, ...a.picks])) : bd.gone, why = reasons(), can = edit && !real;
       const caps = Object.fromEntries((real ? [] : al).filter(a => a.likely).map(a => [a.likely, a.n])), order = flat("manual"), rank = new Map(order.map((k, i) => [k, i])), all = rows.filter(r => !inAl.has(r.k) && r.k !== us);
-      const left = all.filter(r => !st.dnp.includes(r.k)).sort((a, b) => (rank.get(a.k) ?? 1e6) - (rank.get(b.k) ?? 1e6) || (RT(b).blend ?? -1) - (RT(a).blend ?? -1)), no = all.filter(r => st.dnp.includes(r.k)), turn = bd && bd.turn, ours = turn && bd.ours === turn.n;
+      const left = all.filter(r => !st.dnp.includes(r.k)).sort((a, b) => (rank.get(a.k) ?? 1e6) - (rank.get(b.k) ?? 1e6) || (RT(b).blend ?? -1) - (RT(a).blend ?? -1)), no = all.filter(r => st.dnp.includes(r.k)), dv = r => denied(r) ? denied(r).v : -1, shown = lens ? [...left].sort((a, b) => dv(b) - dv(a)) : left, turn = bd && bd.turn, ours = turn && bd.ours === turn.n;
       const usIn = bd && us && (bd.gone.has(us) ? al.find(a => a.captain === us || a.picks.includes(us)) : null), cap = a => a && (a.captain || a.likely);
       const wait = bd && bd.next.length ? bd.next[0] - turn.pick : null, usRank = R[us] && R[us].t.rank;
-      const usLine = real ? "" : ours ? (usIn && usIn.captain !== us ? `Our alliance picks now. Tell our captain (${tn(usIn.captain)})` : "We pick now") : !turn ? "" : bd.next.length ? `${usIn ? "Our alliance picks" : `We'd be captain of alliance ${bd.ours} and pick`} in ${wait}${bd.next.length > 1 ? `, then at pick ${bd.next[1]}` : ""}` : usIn ? "Our alliance is complete" : us ? `We're ranked ${usRank ?? "–"}, not a captain. If someone picks us, mark ${tn(us)} here` : "";
+      const usLine = real ? "" : ours ? (usIn && usIn.captain !== us ? `Tell our captain (${tn(usIn.captain)})${left[0] ? `. Next on our list: ${tn(left[0].k)}` : ""}` : left[0] ? `Next on our list: ${tn(left[0].k)}` : "") : !turn ? "" : bd.next.length ? `${usIn ? "Our alliance picks" : `We'd be captain of alliance ${bd.ours} and pick`} in ${wait}${bd.next.length > 1 ? `, then at pick ${bd.next[1]}` : ""}` : usIn ? "Our alliance is complete" : us ? `We're ranked ${usRank ?? "–"}, not a captain. If someone picks us, mark ${tn(us)} here` : "";
       const now = real ? `<div><b>Selection is over</b><small>These are the alliances of the playoffs. Below: robots that are free as backup.</small></div>`
-        : turn ? `<div><b>${ours ? `Our pick${left[0] ? `: ${tn(left[0].k)}` : ""}` : `Alliance ${turn.n} picks`}</b><small>Pick ${turn.pick} of ${bd.of}, ${turn.round === 1 ? "first" : "second"} round · captain ${tn(cap(al[turn.n - 1])) || "–"}</small>${usLine ? `<small>${H(usLine)}</small>` : ""}</div>`
+        : turn ? `<div><b>${ours ? usIn && usIn.captain !== us ? "Our alliance picks now" : "We pick now" : `Alliance ${turn.n} picks`}</b><small>Pick ${turn.pick} of ${bd.of}, ${turn.round === 1 ? "first" : "second"} round · captain ${tn(cap(al[turn.n - 1])) || "–"}</small>${usLine ? `<small>${H(usLine)}</small>` : ""}</div>`
           : `<div><b>All ${bd.of} picks are in</b><small>${bd.ours ? `We are in alliance ${bd.ours}.` : ""} Below: robots that are free as backup.</small></div>`;
       const undo = can && st.taken.length ? `<button type="button" data-do="undo" aria-label="Take back the last one: ${tn(st.taken[st.taken.length - 1])}">Undo ${tn(st.taken[st.taken.length - 1])}</button>` : "";
       const takeB = (k, main) => can ? `<button type="button" class="${main && ours ? "primary" : ""}" data-do="take" data-k="${k}" aria-label="${ours ? "We pick" : "Taken:"} ${tn(k)}">${ours && main ? "We pick it" : "Taken"}</button>` : "";
       const slot = (k, a, cls) => k ? can && cls === "f" ? `<button type="button" class="s f${k === us ? " us" : ""}" data-do="fix" data-k="${k}" title="Wrong team? Tap to change it">${tn(k)}</button>` : `<span class="s f ${cls}${k === us ? " us" : ""}">${tn(k)}</span>` : "";
       const pickNo = (a, j) => j === 0 ? a.n : 2 * al.length + 1 - a.n;
       const boardHtml = `<aside class="card"><h2>Alliances</h2><div class="dr-h"><span></span><span>Captain</span><span>1st pick</span><span>2nd pick</span></div><ol class="dr-b">${al.map(a => `<li class="${turn && turn.n === a.n ? "on" : ""}"><b>A${a.n}</b>${a.captain ? slot(a.captain, a, "cap") : `<span class="s maybe${a.likely === us ? " us" : ""}" title="If nobody picks them first">${a.likely ? tn(a.likely) : "–"}</span>`}${[0, 1].map(j => a.picks[j] ? slot(a.picks[j], a, real ? "" : "f") : `<span class="s${turn && turn.n === a.n && a.picks.length === j ? " now" : ""}">${real ? "–" : turn && turn.n === a.n && a.picks.length === j ? "now" : `<small>${pickNo(a, j)}</small>`}</span>`).join("")}</li>`).join("")}</ol>
-        <p class="pkl-say" style="margin-top:8px">${real ? "" : "Captains come from the ranking and move up by themselves when one is picked. Slanted: not decided yet. "}${bd && bd.extra.length ? `Backup: ${bd.extra.map(tn).join(", ")}.` : ""}</p>
+        <p class="pkl-say" style="margin-top:8px">${real ? "" : "Captains come from the ranking and move up by themselves when one is picked. Slanted: not decided yet. "}${can && st.taken.length ? "Wrong team? Tap it to change it. " : ""}${bd && bd.extra.length ? `Backup: ${bd.extra.map(tn).join(", ")}.` : ""}</p>
         <div class="actrow"><button type="button" data-do="copyal">${CS.icon("copy")}Copy alliances</button>${can && st.taken.length ? `<button type="button" data-do="cleartaken">Start over</button>` : ""}</div></aside>`;
-      const li = (r, i) => { const t = st.tiers[r.k] || 0, w = warnOf(r), x = RT(r), l = notesOf(ev, r.k); return `<li class="${i < 0 ? "no" : ""}${t ? " t" + t : ""}"><span class="p">${i < 0 ? CS.icon("ban") : i + 1}</span><span><span class="pkl-tm"><a href="#/${ev}/t/${r.k}">${tn(r.k)}</a><span class="nk">${H(clip(r.t.nickname, 24))}</span>${st.stars.includes(r.k) ? `<span class="pl-mk on" style="width:auto">${CS.icon("starOn")}<span class="vh">Starred</span></span>` : ""}${t ? chip(TIER[t][0], "t" + t) : ""}${capText(caps[r.k])}</span>
-        <small>${i < 0 ? `Do not pick${why[r.k] ? `: ${H(why[r.k])}` : ""}` : `${ok(x.blend) ? `${n0(x.blend)} ±${n0(x.sd)}` : "no rating"} · rank ${r.t.rank ?? "–"} · ${cov(r).n ? `video ${cov(r).n}${cov(r).of ? "/" + cov(r).of : ""}` : "no video"}${w ? ` · <span class="warn">stopped ${w.k} of ${w.n}</span>` : ""}${l.length ? ` · ${plural(l.length, "note")}` : ""}`}</small></span>${takeB(r.k)}</li>`; };
+      const li = (r, i) => { const t = st.tiers[r.k] || 0, w = warnOf(r), x = RT(r), l = notesOf(ev, r.k); return `<li class="${i < 0 ? "no" : ""}${t ? " t" + t : ""}"><span class="p">${i < 0 ? CS.icon("ban") : i + 1}</span><span><span class="pkl-tm"><a href="#/${ev}/t/${r.k}">${tn(r.k)}</a><span class="nk">${H(clip(r.t.nickname, 24))}</span>${st.stars.includes(r.k) ? `<span class="pl-mk on" style="width:auto">${CS.icon("starOn")}<span class="vh">Starred</span></span>` : ""}${t ? chip(TIER[t][0], "t" + t) : ""}</span>
+        <small>${i < 0 ? `Do not pick${why[r.k] ? `: ${H(why[r.k])}` : ""}` : `${lens ? `${denied(r) ? `<b>about ${denied(r).v.toFixed(1)} points denied a match</b>` : VID(r, "def_matches") ? "defended, too few episodes to judge" : "not seen defending"} · ` : ""}${ok(x.blend) ? `${n0(x.blend)} ±${n0(x.sd)}` : "no rating"} · rank ${r.t.rank ?? "–"}${caps[r.k] ? `, captain ${caps[r.k]} if nobody picks it` : ""} · ${cov(r).n ? `video ${cov(r).n}${cov(r).of ? "/" + cov(r).of : ""}` : "no video"}${w ? ` · <span class="warn">stopped ${w.k} of ${w.n}</span>` : ""}${l.length ? ` · ${plural(l.length, "note")}` : ""}`}</small></span>${takeB(r.k)}</li>`; };
       return `<div class="dr"><div class="dr-main"><div class="dr-now${ours ? " mine" : ""}" role="status">${now}${undo}</div>
-        ${can && turn ? `<form class="dr-add" data-take><label class="vh" for="drq">Team that was picked</label><input id="drq" class="csin" inputmode="numeric" autocomplete="off" enterkeyhint="done" placeholder="Team number they picked"><button type="submit" class="primary">Taken</button></form><p class="dr-err" role="alert">${H(derr)}</p>` : ""}
-        ${real ? "" : `<section class="card"><h2>${ours ? "Who we should take" : "Best left for us"}<small>${st.order.length ? "in our order" : "by our rating"}</small></h2><div class="dr-3">${left.slice(0, 3).map((r, i) => { const w = whyPick(r, left), x = RT(r); return `<article class="dr-c${i ? "" : " first"}"><a class="n" href="#/${ev}/t/${r.k}">${tn(r.k)}</a><span class="nk">${H(r.t.nickname || "")}</span><span class="rt">${n0(x.blend)} <small>±${n0(x.sd)} points · video ${cov(r).n || 0}${cov(r).of ? "/" + cov(r).of : ""}</small></span><ul>${w.good.map(t => `<li>${H(t)}</li>`).join("")}${w.bad.map(t => `<li class="warn">${H(t)}</li>`).join("")}</ul>${takeB(r.k, true)}</article>`; }).join("") || `<p class="muted">Nobody is left.</p>`}</div></section>`}
-        <section class="card dr-left"><h2>${real ? "Free as backup" : "Who is left"}<small>${left.length}</small></h2><ol class="dr-l">${left.map(li).join("")}${no.map(r => li(r, -1)).join("")}</ol></section></div>${boardHtml}</div>`;
+        ${can && turn ? `<form class="dr-add" data-take><label class="vh" for="drq">Team that was picked</label><input id="drq" class="csin" ${KEYS()} autocomplete="off" enterkeyhint="done" placeholder="Team number they picked"><button type="submit" class="primary">Taken</button></form><p class="dr-err" role="alert">${H(derr)}</p>` : ""}
+        ${real ? "" : `<section class="card"><h2>${ours ? "Who we should take" : "Best left for us"}<small>${ordered() ? "in our order" : "by our rating"}</small></h2><div class="dr-3">${left.slice(0, 3).map((r, i) => { const w = whyPick(r, left), x = RT(r); return `<article class="dr-c${i ? "" : " first"}"><a class="n" href="#/${ev}/t/${r.k}">${tn(r.k)}</a><span class="nk">${H(r.t.nickname || "")}</span><span class="rt">${n0(x.blend)} <small>±${n0(x.sd)} points · video ${cov(r).n || 0}${cov(r).of ? "/" + cov(r).of : ""}</small></span><ul>${w.good.map(t => `<li>${H(t)}</li>`).join("")}${w.bad.map(t => `<li class="warn">${H(t)}</li>`).join("")}</ul>${takeB(r.k, true)}</article>`; }).join("") || `<p class="muted">Nobody is left.</p>`}</div></section>`}
+        <section class="card dr-left"><div class="dr-lh"><h2>${real ? "Free as backup" : "Who is left"}<small>${left.length}</small></h2><div class="chips" role="group" aria-label="Sort who is left">${[["", ordered() ? "Our order" : "Our rating"], ["def", "Best defenders"]].map(([k, t]) => `<button type="button" class="chip${lens === k ? " on" : ""}" aria-pressed="${lens === k}" data-do="lens" data-k="${k}">${t}</button>`).join("")}</div></div>${lens ? `<p class="pkl-say">${SORTS.def.say}</p>` : ""}<ol class="dr-l">${shown.map(li).join("")}${no.map(r => li(r, -1)).join("")}</ol></section></div>${boardHtml}</div>`;
     }
-    /** a pick typed in: "4089", "frc4089" */
+    // a team here may have a letter in its number (9990B): then the phone's number pad isn't enough
+    const KEYS = () => rows.some(r => /[A-Z]$/.test(r.k)) ? 'autocapitalize="characters" spellcheck="false"' : 'inputmode="numeric"';
+    /** a pick typed in: "4089", "frc4089", "9990b" */
     function takeTyped(q) {
-      const n = (/\d{1,5}/.exec(q) || [""])[0], k = "frc" + n, bd = board(); derr = "";
-      if (!n) return; if (!R[k]) derr = `${n} isn't at this event.`; else if (bd.gone.has(k)) { const a = bd.alliances.find(x => x.captain === k || x.picks.includes(k)); derr = a ? `${n} is already in alliance ${a.n}.` : `${n} is already taken.`; }
-      if (!derr) set("taken", k, true); render(); const i = el.querySelector("#drq"); if (i) i.focus();
+      const l = typedTeams(q), k = l[0], n = k && tn(k), bd = board(); derr = "";
+      if (l.length !== 1) derr = l.length ? "Mark one team at a time." : `“${clip(q, 20)}” isn't a team number.`; else if (!R[k]) derr = `${n} isn't at this event.`; else if (bd.gone.has(k)) { const a = bd.alliances.find(x => x.captain === k || x.picks.includes(k)); derr = a ? `${n} is already in alliance ${a.n}.` : `${n} is already taken.`; }
+      const i = () => el.querySelector("#drq") || {}; i().value = ""; if (!derr) set("taken", k, true); render(); if (i().focus) i().focus();
     }
     /** the picks from the first change on are taken back, then marked again: the server keeps marks in the order they reached it */
     async function rewrite(list) {
@@ -381,43 +389,51 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       plEdit(ev, list.slice(i).map(t => ({ k: "taken", t, on: true })));
     }
     async function fixPick(k) {
-      const a = await CS.ask({ title: `Not ${tn(k)}?`, ok: "Change it", cancel: "Keep it", html: `<p style="margin-top:0">Type the team that was picked. Leave it empty to take this pick back: the picks after it move up one.</p><input class="csin" autofocus inputmode="numeric" aria-label="Team that was picked" autocomplete="off" style="width:100%;font-size:18px;min-height:44px">`,
+      const a = await CS.ask({ title: `Not ${tn(k)}?`, ok: "Change it", cancel: "Keep it", html: `<p style="margin-top:0">Type the team that was picked. Leave it empty to take this pick back: the picks after it move up one.</p><input class="csin" autofocus ${KEYS()} aria-label="Team that was picked" autocomplete="off" style="width:100%;font-size:18px;min-height:44px">`,
         mount: b => { b.querySelector("input").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); b.querySelector("[data-ok]").click(); } }; }, value: b => ({ q: b.querySelector("input").value.trim() }) });
-      if (!a) return; const n = (/\d{1,5}/.exec(a.q) || [""])[0], to = "frc" + n;
-      if (a.q && (!R[to] || board().gone.has(to))) { if (CS.toast) CS.toast(!R[to] ? `${n || a.q} isn't at this event.` : `${n} is already in an alliance.`, { kind: "warn" }); return; }
-      rewrite(st.taken.flatMap(t => t === k ? (n ? [to] : []) : [t]));
+      if (!a) return; const to = typedTeams(a.q)[0];
+      if (a.q && (!R[to] || board().gone.has(to))) { if (CS.toast) CS.toast(!R[to] ? `${to ? tn(to) : a.q} isn't at this event.` : `${tn(to)} is already in an alliance.`, { kind: "warn" }); return; }
+      rewrite(st.taken.flatMap(t => t === k ? (to ? [to] : []) : [t]));
     }
     const allianceText = () => { const al = realAlliances() || board().alliances; return [`Alliances · ${d.short_name || d.name || ev}`, ...al.map(a => `A${a.n}: ${[a.captain || (a.likely ? `${tn(a.likely)}?` : "–"), ...a.picks].map(tn).join(", ")}`)].join("\n"); };
 
     // ---- paper and chat
-    const orderText = () => `${SORTS[by].name}${only ? ", starred only" : ""}`, ourInfo = () => { const m = plMeta[ev] || {}; return by === "manual" && st.order.length && m.by ? { by: m.by.display_name, at: m.at } : { by: "", at: Date.now() / 1000 }; };
+    const orderText = () => `${SORTS[by].name}${only ? ", starred only" : ""}`, ourInfo = () => { const m = plMeta[ev] || {}; return by === "manual" && ordered() && m.by ? { by: m.by.display_name, at: m.at } : { by: "", at: Date.now() / 1000 }; };
     const dataText = () => ts ? `Replay: only what was known ${CS.fmtWhen(+ts, { day: true })}` : sd ? `Data: ${sd.quals_played ?? "?"} quals played, ${(sd.verified_matches || []).length} matches tracked on video` : "";
     const chatText = url => CS.picksText({ title: `${tn(us)} picklist`, event: d.short_name || d.name || ev, us, picks: CS.picksNow(ev), url, order: orderText(), ...ourInfo(), data: dataText(),
-      list: arrange().flatMap(g => g.rows).map(r => ({ key: r.k, rest: by === "manual" && st.order.length > 0 && !st.order.includes(r.k) && !st.tiers[r.k], name: r.t.nickname, rating: RT(r).blend, sd: RT(r).sd, n: cov(r).n, of: cov(r).of })) });
+      list: arrange().flatMap(g => g.rows).map(r => ({ key: r.k, rest: by === "manual" && ordered() && !st.order.includes(r.k) && !st.tiers[r.k], name: r.t.nickname, rating: RT(r).blend, sd: RT(r).sd, n: cov(r).n, of: cov(r).of })) });
     /** one page for the drive coach: marks in words, so it works in black and white */
     function sheet() {
       const p = document.createElement("div"), o = ourInfo(), why = reasons(); let i = 0; p.className = "ps";
       p.innerHTML = `<h2 class="ps-h">${tn(us)} picklist · ${H(d.name || ev)}</h2><p>${H([orderText(), o.by && `set by ${o.by}`, CS.fmtWhen(o.at, { day: true })].filter(Boolean).join(" · "))}. ${H(dataText())}.</p>
-        <table><thead><tr><th>#</th><th>Team</th><th>Marks</th><th>Our rating</th><th>Auto</th><th>Rank</th><th>Denied*</th><th>Stopped</th><th>Video</th><th>Newest note</th></tr></thead><tbody>${arrange().map(g => `${g.title ? `<tr class="g"><td colspan="10">${g.title}</td></tr>` : ""}${g.rows.filter(r => r.k !== us).map(r => { const s = stopFact(r), q = denied(r), l = notesOf(ev, r.k, +ts || 0);
-        return `<tr><td>${++i}</td><td class="no"><b>${tn(r.k)}</b> ${H(clip(r.t.nickname, 22))}</td><td>${H([st.stars.includes(r.k) ? "★ star" : "", st.tiers[r.k] ? TIER[st.tiers[r.k]][0] : ""].filter(Boolean).join(", "))}</td><td><b>${n0(RT(r).blend)}</b> ±${n0(RT(r).sd)}</td><td>${n0(RT(r).auto)}</td><td>${r.t.rank ?? "–"}</td><td>${q ? q.v.toFixed(1) : "–"}</td><td>${s ? `${s.k} of ${s.n}` : "–"}</td><td>${cov(r).n || 0}${cov(r).of ? "/" + cov(r).of : ""}</td><td>${l.length ? H(clip(l[0].text, 60)) : ""}</td></tr>`; }).join("")}`).join("")}</tbody></table>
+        <table><thead><tr><th>#</th><th>Team</th><th>Marks</th><th>Our rating</th><th>Auto</th><th>Rank</th><th>Denied*</th><th>Stopped</th><th>Video</th><th>Careful, newest note</th></tr></thead><tbody>${arrange().map(g => `${g.title ? `<tr class="g"><td colspan="10">${g.title}</td></tr>` : ""}${g.rows.filter(r => r.k !== us).map(r => { const s = stopFact(r), q = denied(r), l = notesOf(ev, r.k, +ts || 0);
+        return `<tr><td>${++i}</td><td class="no"><b>${tn(r.k)}</b> ${H(clip(r.t.nickname, 22))}</td><td>${H([st.stars.includes(r.k) ? "★ star" : "", st.tiers[r.k] ? TIER[st.tiers[r.k]][0] : ""].filter(Boolean).join(", "))}</td><td><b>${n0(RT(r).blend)}</b> ±${n0(RT(r).sd)}</td><td>${n0(RT(r).auto)}</td><td>${r.t.rank ?? "–"}</td><td>${q ? q.v.toFixed(1) : "–"}</td><td>${s ? `${s.k} of ${s.n}` : "–"}</td><td>${cov(r).n || 0}${cov(r).of ? "/" + cov(r).of : ""}</td><td>${[dataFlags(r.s).map(f => H(f.short)).join(", "), l.length ? H(clip(l[0].text, 60)) : ""].filter(Boolean).join(". ")}</td></tr>`; }).join("")}`).join("")}</tbody></table>
         <h2>Do not pick</h2><p>${st.dnp.length ? st.dnp.map(k => `<b>${tn(k)}</b>${why[k] ? ` (${H(why[k])})` : ""}`).join(", ") : "Nobody marked."}</p>${st.taken.length ? `<h2>Taken</h2><p>${st.taken.map(tn).join(", ")}</p>` : ""}
         <p>Our rating = points a match we expect from the robot, ± how unsure. *Denied = points a match kept from others while defending, an assumption. Stopped = stood still for 15 s or more in tracked matches. Video = matches we tracked / played.</p>`;
       return p;
     }
 
+    /** every number of every team, in our order: the Teams page's spreadsheet, then do not pick, who is gone and us */
+    async function csv() {
+      const D = await CS.teams.data(ev), l = only ? flat("manual") : [...flat("manual"), ...st.dnp, ...gone().keys(), us];
+      CS.csv(`${ev}-picklist`, CS.teams.sheet(D, [...new Set(l)].map(k => D.by[k]).filter(Boolean)));
+    }
+
     // ---- drawing, and one handler for every button
     function render() {
-      const a = document.activeElement, foc = a && el.contains(a) ? (a.dataset.do ? `[data-do="${a.dataset.do}"][data-k="${a.dataset.k || ""}"]${a.dataset.v ? `[data-v="${a.dataset.v}"]` : ""}` : a.dataset.g ? `[data-g="${a.dataset.g}"]` : a.dataset.w ? `[data-w="${a.dataset.w}"]` : "") : "", q = el.querySelector(".qchips"), sx = q ? q.scrollLeft : 0;
+      late = false; const half = (el.querySelector("#drq") || {}).value;         // a number half typed stays
+      const a = document.activeElement, foc = a && el.contains(a) ? (a.id ? "#" + a.id : a.dataset.do ? `[data-do="${a.dataset.do}"][data-k="${a.dataset.k || ""}"]${a.dataset.v ? `[data-v="${a.dataset.v}"]` : ""}` : a.dataset.g ? `[data-g="${a.dataset.g}"]` : a.dataset.w ? `[data-w="${a.dataset.w}"]` : "") : "", q = el.querySelector(".qchips"), sx = q ? q.scrollLeft : 0;
       if (a && a.dataset && a.dataset.w && el.contains(a)) { sayMix(); const old = el.querySelector(".pkl-card"), t = document.createElement("div"); t.innerHTML = listHtml(); old.replaceWith(t.querySelector(".pkl-card")); wire(); return; }          // a slider under a finger stays
       const seg = (k, t) => `<button type="button" role="radio" aria-checked="${view === k}" data-do="view" data-k="${k}">${t}</button>`, draft = view === "draft" && !ts;
-      const acts = `<button type="button" data-do="copy">${CS.icon("copy")}Copy</button><button type="button" data-do="share">${CS.icon("share")}Share</button><button type="button" data-do="print">${CS.icon("print")}Print</button>${st.stars.length > 1 ? `<a class="cmp-btn" href="${CS.compare.href(ev, st.stars.filter(k => R[k]))}" data-do="cmpstar">${CS.icon("compare")}Compare starred</a>` : ""}`;
+      const acts = `<button type="button" data-do="copy">${CS.icon("copy")}Copy</button><button type="button" data-do="share">${CS.icon("share")}Share</button><button type="button" data-do="print">${CS.icon("print")}Print</button>${ts ? "" : `<button type="button" data-do="csv">Spreadsheet</button>`}${st.stars.length > 1 ? `<a class="cmp-btn" href="${CS.compare.href(ev, st.stars.filter(k => R[k]))}" data-do="cmpstar">${CS.icon("compare")}Compare starred</a>` : ""}`;
       el.innerHTML = `<div class="pkl-in"><div class="pkl-top">${ts ? "" : `<div class="pkl-seg" role="radiogroup" aria-label="View">${seg("list", "Our picklist")}${seg("draft", "Alliance selection")}</div>`}<span id="plst" role="status" aria-live="polite"></span>${draft ? "" : `<div class="actrow">${acts}</div>`}</div>
         ${ts ? `<div class="sc-banner"><b>Replay:</b> numbers and ranks as they were ${H(CS.fmtWhen(+ts, { day: true }))}. The order and the marks are today's, so nothing can be changed here.</div>` : dataBanner()}<div id="plalert"></div>${draft ? draftHtml() : listHtml()}
         ${draft ? "" : `<div class="actrow phone-only">${acts}</div>${plShared() ? `<details class="fold card" id="plhist"${hist.open ? " open" : ""}><summary><b>History</b><span class="fold-s">who changed what, and undo</span></summary><div id="plhistb"></div>${edit && st.order.length ? `<div class="actrow" style="margin-top:12px"><button type="button" data-do="clearorder">Clear our order</button></div>` : ""}</details>` : ""}
-        <p class="pkl-say">${CS.help(`<span class="hl"><b>Our order</b> is the team's own ranking, the same for everyone. Strategists drag rows or use Up and Down; looking at another order changes nothing for anyone.</span><span class="hl"><b>1st and 2nd</b> sort robots into the two rounds of selection.</span><span class="hl"><b>Grey italic</b> numbers come from fewer than 3 matches, or are an assumption. ≥ = the real number is at least this.</span><span class="hl"><b>C3</b> = captain of alliance 3 if selection started now.</span><span class="hl"><b>Denied</b> = points a match kept from others while defending: an assumption.</span>${climbOn ? "" : `<span class="hl">Climbing isn't listed: it hardly scores at this event.</span>`}`, "How to read the picklist")} How to read this list</p>`}</div>`;
+        <label class="pkl-say">${CS.help(`<span class="hl"><b>Our order</b> is the team's own ranking, the same for everyone. Strategists drag rows or use Up and Down; looking at another order changes nothing for anyone.</span><span class="hl"><b>1st and 2nd</b> sort robots into the two rounds of selection.</span><span class="hl"><b>Grey italic</b> numbers come from fewer than 3 matches, or are an assumption. ≥ = the real number is at least this.</span><span class="hl"><b>Captain 3</b> = captain of alliance 3 if selection started now.</span><span class="hl"><b>Denied</b> = points a match kept from others while defending: an assumption. Too few = it defended, but too seldom to say how well. – = not seen defending.</span>${climbOn ? "" : `<span class="hl">Climbing isn't listed: it hardly scores at this event.</span>`}`, "How to read the picklist")} How to read this list</label>`}</div>`;
       el.appendChild(sheet());
       paintSt(); sayMix(); wire(); const nq = el.querySelector(".qchips"); if (nq) nq.scrollLeft = sx;
       const h = el.querySelector("#plhist"); if (h) { h.ontoggle = () => { hist.open = h.open; if (h.open && !hist.items && !hist.busy) loadHist(); }; if (hist.open) { if (!hist.items && !hist.busy) loadHist(); else paintHist(); } }
+      if (half) (el.querySelector("#drq") || {}).value = half;
       if (foc) { const f = el.querySelector(foc); if (f) f.focus({ preventScroll: true }); }
     }
     function wire() {
@@ -426,17 +442,21 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
     }
     const DO = {
       view(k) { view = k; lsSet(VK, { v: k, at: Date.now() }); openK = null; render(); scrollTo(0, 0); },
-      sort(k) { flip = k === by && k !== "manual" && !!SORTS[k].get && !flip; by = k; chosen = true; if (!st.order.length) lsSet(MK, k); render(); },
+      sort(k) { flip = k === by && k !== "manual" && !!SORTS[k].get && !flip; by = k; chosen = true; if (!ordered()) lsSet(MK, k); render(); }, lens(k) { lens = k; render(); },
       only() { only = !only; render(); }, open(k) { openK = openK === k ? null : k; render(); },
-      star(k) { set("star", k, !st.stars.includes(k)); }, tier(k, b) { const v = +b.dataset.v; set("tier", k, st.tiers[k] === v ? 0 : v); },
-      dnp(k) { openK = null; set("dnp", k, true); CS.askPickReason(ev, k); }, why(k) { CS.askPickReason(ev, k); }, undnp(k) { set("dnp", k, false); },
+      star(k) { set("star", k, !st.stars.includes(k)); }, tier(k, b) { const v = +b.dataset.v; if (by !== "manual") chosen = true;          // marking down the list: it stays as it is
+        set("tier", k, st.tiers[k] === v ? 0 : v); },
+      async dnp(k) {
+        openK = null; set("dnp", k, true); await CS.askPickReason(ev, k);
+        if (CS.toast) CS.toast(`${tn(k)} is on the Do not pick list, below the others.`, { action: "Undo", fn: () => set("dnp", k, false) });
+      }, why(k) { CS.askPickReason(ev, k); }, undnp(k) { set("dnp", k, false); },
       taken(k) { openK = null; set("taken", k, true); if (CS.toast) CS.toast(`${tn(k)} is marked taken.`, { action: "Undo", fn: () => set("taken", k, false) }); }, untaken(k) { set("taken", k, false); },
       take(k) { derr = ""; set("taken", k, true); }, undo() { derr = ""; const k = st.taken[st.taken.length - 1]; if (k) set("taken", k, false); }, fix(k) { fixPick(k); },
       async cleartaken() { if (await CS.ask({ title: "Clear every taken mark?", html: `<p style="margin-top:0">For the whole team: all ${st.taken.length} teams count as free again. Stars, order and do-not-picks stay.</p>`, ok: "Clear them", danger: true })) plEdit(ev, st.taken.map(t => ({ k: "taken", t, on: false }))); },
       async clearorder() { if (await CS.ask({ title: "Clear our order?", html: `<p style="margin-top:0">For the whole team. History can bring it back.</p>`, ok: "Clear it", danger: true })) plEdit(ev, [{ k: "order", v: [], was: st.order }]); },
       up(k) { step(k, true); }, down(k) { step(k, false); }, async cmp(k) { if (CS.compare.get(ev).includes(k)) CS.compare.remove(ev, k); else await CS.compare.add(ev, k); render(); }, cmpstar() { CS.compare.set(ev, st.stars.filter(k => R[k])); return true; },
       mixteam() { const v = wts(); mix = null; try { localStorage.removeItem(WK); } catch (e) { } plEdit(ev, [{ k: "weights", v, was: st.weights || null }]); render(); }, mixback() { mix = null; try { localStorage.removeItem(WK); } catch (e) { } render(); },
-      copy(k, b) { CS.copy(CS.shareUrl(location.hash).then(chatText, () => chatText("")), b); }, share(k, b) { CS.share({ title: `${tn(us)} picklist`, text: chatText(""), hash: location.hash }, b); }, print() { CS.print(sheet(), `${tn(us)} picklist, ${d.name || ev}`); }, copyal(k, b) { CS.copy(allianceText(), b); },
+      copy(k, b) { CS.copy(CS.shareUrl(location.hash).then(chatText, () => chatText("")), b); }, share(k, b) { CS.share({ title: `${tn(us)} picklist`, text: chatText(""), hash: location.hash }, b); }, print() { CS.print(sheet(), `${tn(us)} picklist, ${d.name || ev}`); }, copyal(k, b) { CS.copy(allianceText(), b); }, csv() { csv().catch(e => CS.toast && CS.toast(`No spreadsheet: ${e.message}`, { kind: "warn" })); },
       reload() { route(false); }, retry() { plRetry(ev); }, discard() { plDiscard(ev); }, theirs() { plChoose(ev, false); }, mine() { plChoose(ev, true); }, restore(k, b) { restore(+b.dataset.v, b); }, older() { hist.n += 8; loadHist(); },
     };
     el.onclick = e => {
@@ -494,13 +514,13 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
   async function comparePane(el, d, ev, arg) {
     css(); el.classList.add("cx");
     const here = CS.here(), T = Object.fromEntries((d.teams || []).map(t => [t.key, t])), sched = await api(`${ev}/schedule.json`).catch(() => null), us = d.team || (sched && sched.team) || ""; if (!here()) return;
-    if (arg) CS.compare.set(ev, arg.split(",").map(k => k.startsWith("frc") ? k : "frc" + k).filter(k => T[k]));
+    if (arg) CS.compare.set(ev, typedTeams(arg).filter(k => T[k]));
     let show = lsGet("cyberscout:cmpshow", "all"), err = "";
     const sel = () => CS.compare.get(ev).filter(k => T[k]);
     // the teams are also in the address, so a comparison can be shared; replaceState keeps the page as it is
     const toUrl = () => { try { history.replaceState(history.state, "", CS.compare.href(ev, sel())); } catch (e) { } };
     async function add(q) {
-      const nums = (q.match(/\d{1,5}/g) || []).map(n => "frc" + n).filter(k => T[k]), byName = nums.length ? [] : (d.teams || []).filter(t => (t.nickname || "").toLowerCase().includes(q.toLowerCase()));
+      const nums = typedTeams(q).filter(k => T[k]), byName = nums.length ? [] : (d.teams || []).filter(t => (t.nickname || "").toLowerCase().includes(q.toLowerCase()));
       err = ""; if (!nums.length && byName.length !== 1) err = byName.length ? `${byName.length} teams match “${q}”: type the number.` : `No team “${q}” at this event.`;
       for (const k of nums.length ? nums : err ? [] : [byName[0].key]) await CS.compare.add(ev, k);
       build();
@@ -510,9 +530,10 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       const run = build.n = (build.n || 0) + 1, got = CS.picks(ev).catch(() => null); let P = await Promise.race([got, new Promise(r => setTimeout(r, 250, "late"))]); if (!here()) return;
       if (P === "late") { P = CS.picksNow(ev); got.then(x => { if (x && here() && build.n === run && !el.contains(document.activeElement)) build(); }); }
       toUrl(); const l = sel();
-      const stars = P ? [...P.stars].filter(k => T[k]) : [], order = P ? P.order.filter(k => T[k] && k !== us && !P.taken.has(k) && !P.dnp.has(k)) : [], best = order.length ? order : (d.teams || []).filter(t => t.rank && t.key !== us).sort((a, b) => a.rank - b.rank).map(t => t.key);
+      const stars = P ? [...P.stars].filter(k => T[k]) : [], gone = P && P.taken.size ? CS.gone(ev) : new Set();
+      const order = P && (P.order.length || Object.keys(P.tiers).length) ? CS.pickOrder(ev).map(x => x.team).filter(k => T[k] && k !== us && !gone.has(k) && !P.dnp.has(k)) : [], best = order.length ? order : (d.teams || []).filter(t => t.rank && t.key !== us).sort((a, b) => a.rank - b.rank).map(t => t.key);
       const same = x => x.length === l.length && x.every(k => l.includes(k)), offer = [stars.length > 1 && !same(stars.slice(0, 4)) && ["stars", `${CS.icon("starOn")}Compare starred (${Math.min(4, stars.length)})`], l.length < 2 && best.length > 2 && ["best", order.length ? "Top 3 of our order" : "Top 3 of the ranking"], us && l.length && l.length < 4 && !l.includes(us) && ["us", `+ us (${tn(us)})`]].filter(Boolean);
-      const top = `<h2 class="vh">Compare teams</h2>${dataBanner()}<form class="cx-add"><label class="vh" for="cxq">Add a team</label><input id="cxq" class="csin" list="cxl" autocomplete="off" enterkeyhint="done" placeholder="${l.length ? "Add a team: number or name" : "Type 2 to 4 team numbers"}"${l.length >= 4 ? " disabled" : ""}><datalist id="cxl">${(d.teams || []).filter(t => !l.includes(t.key)).map(t => `<option value="${H(t.number)} ${H(t.nickname || "")}"></option>`).join("")}</datalist><button type="submit" class="primary"${l.length >= 4 ? " disabled" : ""}>Add</button>
+      const top = `<h2 class="vh">Compare teams</h2>${dataBanner()}<form class="cx-add"><label class="vh" for="cxq">Add a team</label><input id="cxq" class="csin" list="cxl" autocomplete="off" enterkeyhint="done" placeholder="${l.length ? "Add a team: number or name" : "Type 2 to 4 team numbers"}"${l.length >= 4 ? " disabled" : ""}><datalist id="cxl">${(d.teams || []).filter(t => !l.includes(t.key)).map(t => `<option value="${tn(t.key)} ${H(t.nickname || "")}"></option>`).join("")}</datalist><button type="submit" class="primary"${l.length >= 4 ? " disabled" : ""}>Add</button>
         ${offer.map(([k, t]) => `<button type="button" data-o="${k}">${t}</button>`).join("")}${l.length > 1 ? `<button type="button" data-o="share" class="pkl-xl">${CS.icon("share")}Share</button><button type="button" data-o="print" class="pkl-xl">${CS.icon("print")}Print</button>` : ""}</form>${err ? `<p class="dr-err" role="alert">${H(err)}</p>` : ""}`;
       const wireTop = () => {
         el.querySelector(".cx-add").onsubmit = e => { e.preventDefault(); const q = el.querySelector("#cxq").value.trim(); if (q) add(q); };
@@ -527,7 +548,7 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       const [files, sd] = await Promise.all([Promise.all(l.map(k => getTeam(ev, k).catch(() => null))), scoutData(ev)]); if (!here() || !el.isConnected || String(sel()) !== String(l)) return;
       const rs = l.map((k, i) => ({ k, t: T[k], f: files[i] || {}, s: (sd && sd.by[k]) || null })), climbOn = !!(sd && sd.event_stats && sd.event_stats.climb_matters);
       const per = (r, g) => { const ks = new Set(cov(r).keys || []); return ((r.f.matches) || []).filter(m => ks.has(m.match)).map(m => g((m.analytics && m.analytics.scoring) || {})); };
-      const fact = m => m && m.tier === "fact" && !m.lower_bound && !m.undercount;
+      const fact = m => m && m.tier === "fact" && !m.lower_bound && !m.undercount, seen = (r, k) => !countTooLow(r.s) && fact(VID(r, k));          // seen: and the video caught its shots
       // [name, cells, how sure each number is, lower is better]: a number is only marked best when the gap is bigger than both ± together
       const rows = [], row = (name, f, o = {}) => { const c = rs.map(f); if (c.some(x => x && x !== "–")) rows.push({ name, c, ...o, best: o.num ? clearBest(rs.map(o.num), o.dir) : null }); }, group = t => rows.push({ g: t });
       const rate = (key, sdKey) => r => ok(RT(r)[key]) ? { v: RT(r)[key], se: RT(r)[sdKey || "sd"] } : null;
@@ -536,9 +557,11 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       row(`In auto ${CS.help("The auto and teleop parts have no ± of their own, so the rating's ± is used to tell if a difference is real.", "How sure the auto and teleop numbers are")}`, r => ok(RT(r).auto) ? `<span class="big">${n0(RT(r).auto)}</span>` : "–", { id: "auto", num: rate("auto") });
       row("In teleop", r => ok(RT(r).teleop) ? `<span class="big">${n0(RT(r).teleop)}</span>` : "–", { id: "teleop", num: rate("teleop") });
       group("From video we checked");
-      row(CS.term("made"), r => sv(VID(r, "made_pm"), "0"), { id: "FUEL made", num: r => { const m = VID(r, "made_pm"); return fact(m) ? { v: m.v, se: spread((m.per_match || []).filter(x => x.gate !== "under").map(x => x.scaled)) } : null; } });
+      row("Careful", r => dataFlags(r.s).map(f => `<span class="warn"${tipA(f.text)}>${H(f.short)}</span>`).join("<br>") || "–");
+      row(CS.term("made"), r => sv(VID(r, "made_pm"), "0"), { id: "FUEL made", num: r => { const m = VID(r, "made_pm"); return seen(r, "made_pm") ? { v: m.v, se: spread((m.per_match || []).filter(x => x.gate !== "under").map(x => x.scaled)) } : null; } });
       row(CS.term("accuracy"), r => { const m = VID(r, "acc"); return sv(m, "p") + (m && m.undercount ? `<small> of the shots the video could credit</small>` : ""); }, { id: "accuracy", num: r => fact(VID(r, "acc")) ? { v: VID(r, "acc").v, se: spread(per(r, s => s.accuracy)) } : null });
-      row(CS.term("cycle"), r => sv(VID(r, "cycle_s"), "1", " s"), { id: "cycle time", dir: -1, num: r => fact(VID(r, "cycle_s")) ? { v: VID(r, "cycle_s").v, se: spread(per(r, s => s.cycle_s)) } : null });
+      row(CS.term("cycle"), r => sv(VID(r, "cycle_s"), "1", " s"), { id: "cycle time", dir: -1, num: r => seen(r, "cycle_s") ? { v: VID(r, "cycle_s").v, se: spread(per(r, s => s.cycle_s)) } : null });
+      row("Pace, hub on", r => dataFlags(r.s).some(f => f.k === "no_reconciled") ? "–" : sv(VID(r, "pts_active_min"), "0", " FUEL a minute"));
       row("Hub on", r => { const h = hubPhaseSummary(r.f.analytics && r.f.analytics.hub); return h && h.on.n ? `${H(h.on.label)} <small>${plural(h.on.n, "match", "matches")}</small>` : "–"; }); row("Hub off", r => { const h = hubPhaseSummary(r.f.analytics && r.f.analytics.hub); return h && h.off.n ? `${H(h.off.label)} <small>${plural(h.off.n, "match", "matches")}</small>` : "–"; });
       group("Can we count on it?");
       row(CS.term("stops"), r => { const s = stopFact(r); return s ? `<span class="${s.kIdle ? "warn" : ""}">${s.k}</span> <small>of ${s.n} matches${s.text.includes(": ") ? `: ${H(s.text.split(": ")[1])}` : ""}</small>` : "–"; });
@@ -547,20 +570,24 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
       group("Defense");
       row("Plays it", r => { const n = cov(r).n; return n ? `${VID(r, "def_matches") || 0} <small>of ${n} matches</small>` : "–"; });
       row(`Points denied a match <span class="tie">assumption</span>`, r => { const x = denied(r); return x ? `<span class="sc-v grey">${x.v.toFixed(1)}</span> <small>${x.tested} episodes</small>` : "–"; });
+      row("Gets defended", r => { const m = r.f.analytics && r.f.analytics.defended && r.f.analytics.defended.time_s; return m && ok(m.v) && m.n ? `${n0(m.v)} s <small>a match, ${plural(m.n, "match", "matches")}</small>` : "–"; });
       group("Results");
       row("Rank", r => `${r.t.rank ?? "–"} <small>${H(RT(r).record || "")}</small>`); if (climbOn) row(CS.term("climb"), r => r.s && r.s.climb ? pct(r.s.climb.rate) : "–");
       row(`${CS.term("epa")}`, r => n0(RT(r).epa)); row(`${CS.term("opr")}`, r => n0(RT(r).opr ?? r.t.opr));
       group("Our picklist");
       row("Newest note", r => { const n = notesOf(ev, r.k); return n.length ? `“${H(clip(n[0].text, 90))}” <small>${H((n[0].author && n[0].author.display_name) || "a scout")}</small>${n.length > 1 ? ` <a href="#/${ev}/notes/${tn(r.k)}">${n.length - 1} more</a>` : ""}` : `<span class="muted">none</span>`; });
-      rows.push({ name: "Marks", c: rs.map(r => r.k === us ? "us" : `<span data-pb="${r.k}"></span><span class="print-only">${P ? [P.stars.has(r.k) && "star", P.tiers && P.tiers[r.k] && TIER[P.tiers[r.k]][0], P.dnp.has(r.k) && "do not pick", P.taken.has(r.k) && "taken"].filter(Boolean).join(", ") || "none" : ""}</span>`) });
+      rows.push({ name: "Marks", c: rs.map(r => { const t = P && P.tiers[r.k]; return r.k === us ? "us" : `${t ? `<span class="pkl-c t${t} no-print">${TIER[t][0]}</span> ` : ""}${gone.has(r.k) ? `<span class="no-print">already in an alliance</span> ` : ""}<span data-pb="${r.k}"></span><span class="print-only">${P ? [P.stars.has(r.k) && "star", t && TIER[t][0], P.dnp.has(r.k) && "do not pick", gone.has(r.k) && "already in an alliance"].filter(Boolean).join(", ") || "none" : ""}</span>`; }) });
       // the answer in words, from the same rows
       const by = (id, w) => { const x = rows.find(r => r.id === id); return x && x.best >= 0 ? `${w || id} (${tn(l[x.best])})` : ""; }, main = rows.find(r => r.id === "rating"), rt = rs.map(r => RT(r)), srt = rs.filter(r => ok(RT(r).blend)).sort((a, b) => RT(b).blend - RT(a).blend);
       const wins = ["auto", "teleop", "FUEL made", "accuracy", "cycle time"].map(x => by(x)).filter(Boolean), stopW = rs.map(r => [r, stopFact(r)]).filter(([r]) => warnOf(r));
-      const say = [!main || srt.length < 2 ? "No rating for these teams yet." : main.best >= 0 ? `<b>${tn(l[main.best])} is clearly the strongest:</b> we expect ${n0(rt[main.best].blend)} ±${n0(rt[main.best].sd)} points a match; next is ${tn(srt[1].k)} with ${n0(RT(srt[1]).blend)} ±${n0(RT(srt[1]).sd)}.` : `<b>Too close to call on our rating:</b> ${srt.slice(0, 2).map(r => `${tn(r.k)} ${n0(RT(r).blend)} ±${n0(RT(r).sd)}`).join(" and ")}.`,
+      const top1 = main && main.best >= 0 ? rs[main.best] : null, EP = r => RT(r).epa, flip = top1 && ok(EP(top1)) ? rs.filter(r => ok(EP(r)) && EP(r) >= EP(top1) + 5).sort((a, b) => EP(b) - EP(a))[0] : null;          // official scores alone say another one is stronger
+      const careful = rs.flatMap(r => dataFlags(r.s).map(f => `<b>${tn(r.k)}:</b> ${H(f.text)}`));
+      const say = [!main || srt.length < 2 ? "No rating for these teams yet." : main.best >= 0 ? `<b>${flip ? `Our rating puts ${tn(l[main.best])} first:` : `${tn(l[main.best])} is clearly the strongest:`}</b> we expect ${n0(rt[main.best].blend)} ±${n0(rt[main.best].sd)} points a match; next is ${tn(srt[1].k)} with ${n0(RT(srt[1]).blend)} ±${n0(RT(srt[1]).sd)}.` : `<b>Too close to call on our rating:</b> ${srt.slice(0, 2).map(r => `${tn(r.k)} ${n0(RT(r).blend)} ±${n0(RT(r).sd)}`).join(" and ")}.`,
+        flip ? `EPA, from official scores only, ranks them the other way: ${tn(flip.k)} ${n0(EP(flip))}, ${tn(top1.k)} ${n0(EP(top1))}. Watch a match of both before you decide.` : "",
         wins.length ? `Clear differences: ${wins.join(", ")}.` : "Nothing else is clearly different.", stopW.length ? `Careful: ${stopW.map(([r, s]) => `${tn(r.k)} stopped in ${s.kIdle} of ${s.n}`).join(", ")} tracked matches.` : ""].filter(Boolean);
-      chat = () => [`${l.map(tn).join(" · ")} compared, ${d.short_name || d.name || ev}`, ...say.map(s => s.replace(/<[^>]*>/g, ""))].join("\n");
+      chat = () => [`${l.map(tn).join(" · ")} compared, ${d.short_name || d.name || ev}`, ...[...say, ...careful].map(s => s.replace(/<[^>]*>/g, ""))].join("\n");
       const vids = new Set(((sd && sd.verified_matches) || []).map(shortKey)); if (!SHOW_CHIPS.some(c => c[0] === show)) show = "all";
-      el.innerHTML = `${top}<div class="cx-body" style="display:grid;gap:12px"><p class="cx-say">${say.join(" ")} <span class="muted">Green = better by more than the two ± together.</span></p>
+      el.innerHTML = `${top}<div class="cx-body" style="display:grid;gap:12px"><p class="cx-say">${say.join(" ")} <span class="muted">Green = better by more than the two ± together.</span></p>${careful.length ? `<ul class="cx-w" aria-label="Careful with these numbers">${careful.map(t => `<li>${t}</li>`).join("")}</ul>` : ""}
         <div class="card" style="padding:4px 10px 10px"><table class="cx-t${l.length > 3 ? " four" : ""}"><colgroup><col class="l">${l.map(() => "<col>").join("")}</colgroup><thead><tr><th><span class="vh">What</span></th>${rs.map(r => `<th scope="col"><button type="button" class="pkl-ib" data-rm="${r.k}" aria-label="Take ${tn(r.k)} out" title="Take out">${CS.icon("close")}</button><a href="#/${ev}/t/${r.k}">${tn(r.k)}</a><small>${H(r.t.nickname || "")}</small></th>`).join("")}</tr></thead><tbody>
           ${rows.filter((x, i) => !x.g || (rows[i + 1] && !rows[i + 1].g)).map(x => x.g ? `<tr class="gr"><th colspan="${l.length + 1}">${x.g}</th></tr>` : `<tr><th scope="row">${x.name}${x.num && x.best < 0 ? `<span class="tie q">${rs.map(x.num).every(z => z && ok(z.se)) ? "too close to call" : "can't tell"}</span>` : ""}</th>${x.c.map((c, i) => `<td class="${x.best === i ? "best" : ""}">${c}${x.best === i ? '<span class="vh"> (clearly best)</span>' : ""}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
         <section class="card"><h2>Where they shoot from</h2><div class="chipbar no-print" style="align-items:center"><div class="chips" id="cmpsc"></div>${shotLegend()}</div><div class="cx-ch" style="--n:${l.length};margin-top:8px">${rs.map((r, i) => `<figure><figcaption>${tn(r.k)}</figcaption><div data-c="${i}"></div></figure>`).join("")}</div></section>

@@ -1101,9 +1101,10 @@ table.vp-grid tr.vp-sec th { position: static; text-align: left; padding: var(--
 /* a scout's first look (app.js firstLook): one line above the dashboard */
 #csnew { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0 var(--sp-3); max-width: calc(1320px - 2 * var(--gut)); margin: var(--sp-3) var(--gut) 0; padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4); border-radius: var(--r-m); background: var(--accent-tint); border: 1px solid var(--accent-line); }
 body:has(#csnew) #csvenue:not(:has(.cx-prog)) { display: none; }      /* one thing at a time */
+#csnew > b, #csnew > .qchips, #csnew > .tb-btn { grid-row: 1; } #csnew > p { grid-area: 2 / 1 / auto / -1; margin: 0; padding: var(--sp-1) 0; color: var(--ink-2); font-size: var(--fs-foot); line-height: 1.45; text-wrap: pretty; }
 #csnew .qchips { margin: 0; } #csnew .chip { min-height: 36px; background: var(--surface); color: var(--ink); font-size: var(--fs-foot); font-weight: 600; } #csnew .chip:hover { border-color: var(--accent); }
 @media (pointer: coarse) { #csnew .chip { min-height: 44px; } }
-@media (max-width: 760px) { #csnew { grid-template-columns: minmax(0, 1fr) auto; padding: 0 0 var(--sp-2) var(--sp-3); } #csnew > b { grid-area: 1 / 1; } #csnew .tb-btn { grid-area: 1 / 2; } #csnew .qchips { grid-column: 1 / -1; padding-right: var(--sp-2); gap: 6px; } #csnew .chip { padding: 4px 11px; } }
+@media (max-width: 760px) { #csnew { grid-template-columns: minmax(0, 1fr) auto; padding: 0 0 var(--sp-2) var(--sp-3); } #csnew > p { padding: 0 var(--sp-3) var(--sp-2) 0; } #csnew > .qchips { grid-area: 3 / 1 / auto / -1; padding-right: var(--sp-2); gap: 6px; } #csnew .chip { padding: 4px 11px; } }
 .words { max-width: 760px; } .words dl { margin: var(--sp-4) 0 0; display: grid; gap: var(--sp-4); } .words dt { font-weight: 600; font-size: var(--fs-callout); } .words dd { margin: 2px 0 0; line-height: 1.55; color: var(--ink-2); text-wrap: pretty; }
 #readytop { max-width: calc(1320px - 2 * var(--gut)); margin: var(--sp-3) var(--gut) 0; } #readytop:empty { display: none; }
 

@@ -198,7 +198,7 @@ async function analyzePage(ev, key) {
         <div class="mv-sh"><h2 id="mvTeamsH">Robots</h2><span class="muted small" id="mvWhen"></span>${CS.help(`<span class="hl"><b>FUEL made / shots</b>, counted from the video. Before you press play it is the whole match; while it plays, the match so far.</span><span class="hl">Tap a robot for its shots, stops and defense; each button jumps there.</span><span class="hl">The colour is the robot's colour on the field. A percentage beside a number is how sure we are that it is that team.</span><span class="hl">${esc(UNATTR_TIP)}</span>`, "How to read this")}
           ${canFix ? `<button type="button" class="mv-fixb" id="mvFixB" aria-expanded="false" aria-controls="mvFix">Wrong team?</button>` : ""}</div>
         ${[CS.matchSeenText(trust, d), unsure.length ? `We aren't sure which robot is ${unsure.map(t => t.label).join(" or ")}. Check the bumper number in the video.` : ""].filter(Boolean).map(t => `<p class="mv-warn">${esc(t)}</p>`).join("")}
-        <div id="mvFix" hidden></div>
+        <div id="mvFix" hidden></div><p class="mv-warn" id="mvFixSay" style="background:var(--surface-2);border-color:var(--line)" hidden></p>
         ${["red", "blue"].map(al => `<div class="mv-al ${al}">
           <div class="mv-alh"><b>${al === "red" ? "Red" : "Blue"}</b><span id="mvA-${al}" class="mv-n"></span></div>
           ${tracks.filter(t => t.alliance === al).map(t => `<button type="button" class="mv-rs" data-i="${t.i}" aria-expanded="false" aria-controls="mvMo"><span class="sw" style="background:${t.color}"></span><span class="team ${al[0]}">${esc(t.label)}</span>${t.tc != null && t.tc < IDC.hi && !t.manual ? `<span class="idp ${t.tc >= IDC.mid ? "warn" : "bad"}" title="how sure we are that this is ${esc(t.label)}">${pct(t.tc)}</span>` : ""}<span class="mv-n" id="mvT-${t.i}"></span>${CS.icon("chevR")}${RB[t.i].stops.length ? `<span class="mv-stp">stopped ${Math.round(Math.max(...RB[t.i].stops.map(x => x.s)))} s</span>` : ""}</button>`).join("")}
@@ -249,11 +249,9 @@ async function analyzePage(ev, key) {
   // ---- notes + identity fixes (notes.js; server/routers/scouting.py). Track idx = the key overrides.json uses.
   {
     const al = a => (d[a] && d[a].teams) || [];
-    const fixer = canFix ? CS.idFix.mount(document.getElementById("mvFix"), ev, key,
+    if (canFix) CS.fixButton(document.getElementById("mvFixB"), document.getElementById("mvFix"), document.getElementById("mvFixSay"), ev, key,
       tracks.map(t => ({ idx: t.idx != null ? t.idx : t.i, alliance: t.alliance, team: t.team || "", label: t.label, color: t.color, tc: t.tc })),
-      { red: al("red"), blue: al("blue") }) : null;
-    const fb = document.getElementById("mvFixB");
-    if (fixer && fb) fb.onclick = () => { fixer.toggle(fb); fb.setAttribute("aria-expanded", String(!document.getElementById("mvFix").hidden)); };
+      { red: al("red"), blue: al("blue") });
     if (CS.notes) CS.notes.mount(document.getElementById("mvNotes"), ev, { match: key, teams: [...al("red"), ...al("blue")] });
   }
   // ---- elements

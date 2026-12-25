@@ -184,8 +184,6 @@
   let nq = 0;      // waiting notes went out: read the list again, now with their ids
   document.addEventListener("cs:outbox", () => { const n = pend(isNew()).length, sent = n < nq; nq = n; for (const ev in NS) { if (sent) CS.notesAll(ev, { fresh: true }).catch(() => { }); else tell(ev); } });
   document.addEventListener("cs:sent", e => { if (/^notes\/|\/notes$/.test((e.detail || {}).path || "")) for (const ev in NS) CS.notesAll(ev, { fresh: true }).catch(() => { }); });
-  // signed out on a shared laptop: the kept notes go too
-  addEventListener("hashchange", () => { if (CS.platform && CS.session && !CS.user) { for (const ev in NS) delete NS[ev]; try { Object.keys(localStorage).filter(k => /^cs:note(s|draft):/.test(k)).forEach(k => localStorage.removeItem(k)); } catch (e) { } } });
 
   // ---- quick tags: words at the start of a note ("Broke, Tippy: chain came off"), so they stay plain text everywhere
   const TAGS = ["Broke", "Fixed", "Defends", "Fast", "Tippy", "Good driver", "No show"], TAG_CLS = { Broke: "bad", Tippy: "bad", "No show": "bad", Fixed: "good" };
@@ -194,19 +192,20 @@
   CS.noteTags = parseTags;
   const joinTags = (tags, text) => [TAGS.filter(t => tags.includes(t)).join(", "), text.trim()].filter(Boolean).join(": ");
 
-  /** the event's matches and teams, for the pickers */
+  /** the event's matches and teams, for the pickers. t: when it starts, as on the Schedule (the newest estimate, else the planned time) */
   async function field(ev) {
     const [e, s] = await Promise.all([api(`${ev}/event.json`).catch(() => null), api(`${ev}/schedule.json`).catch(() => null)]);
-    const ms = s && s.matches && s.matches.length ? s.matches.map(m => ({ key: m.key, short: m.short || shortKey(m.key), t: m.time, played: !!m.played, red: m.red || [], blue: m.blue || [] }))
-      : ((e && e.matches) || []).map(m => ({ key: m.key, short: m.short || shortKey(m.key), t: m.time, played: !!m.winner || m.state === "done", red: (m.red && m.red.teams) || [], blue: (m.blue && m.blue.teams) || [] }));
+    const est = Object.fromEntries(((e && e.matches) || []).map(m => [m.key, m.pred])), start = m => est[m.key] && m.time && Math.abs(est[m.key] - m.time) < 4 * 3600 ? est[m.key] : m.time;
+    const ms = s && s.matches && s.matches.length ? s.matches.map(m => ({ key: m.key, short: m.short || shortKey(m.key), t: start(m), played: !!m.played, red: m.red || [], blue: m.blue || [] }))
+      : ((e && e.matches) || []).map(m => ({ key: m.key, short: m.short || shortKey(m.key), t: start(m), played: !!m.winner || m.state === "done", red: (m.red && m.red.teams) || [], blue: (m.blue && m.blue.teams) || [] }));
     return { ms, by: Object.fromEntries(ms.map(m => [m.key, m])), names: Object.fromEntries(((e && e.teams) || []).map(t => [t.key, t.nickname || ""])), name: (e && (e.short_name || e.name)) || ev };
   }
-  /** the match a scout in the stands is watching: the one on the field, else the one that just ended, else the next one soon; "" = none */
+  /** the match a scout in the stands is watching: the one on the field (results can be late: the last one that started), else the one that
+   *  just ended, else the next one soon; "" = none */
   function matchNow(ms, now = Date.now() / 1000) {
-    const l = ms.filter(m => m.t).sort((a, b) => a.t - b.t), next = l.find(m => !m.played), last = l.filter(m => m.played).pop();
-    if (next && next.t - now < 90 && now - next.t < 1800) return next.key;
-    if (last && now - last.t < 1800) return last.key;
-    return next && next.t - now < 3600 && now - next.t < 1800 ? next.key : "";
+    const l = ms.filter(m => m.t).sort((a, b) => a.t - b.t), ago = m => m ? now - m.t : 9e9, last = l.filter(m => m.played).pop(), open = l.filter(m => !m.played && !(last && m.t < last.t));
+    const on = open.filter(m => ago(m) > -90).pop(), next = open.find(m => ago(m) <= -90);
+    return ago(on) < 1800 ? on.key : ago(last) < 1800 ? last.key : next && ago(next) > -3600 ? next.key : "";
   }
   CS.matchNow = matchNow;
   // what was typed and not added yet, also over a reload (a note must not get lost in the seconds a dead connection takes)
@@ -222,7 +221,7 @@
     style();
     const team = opt.team || null, match = opt.match || null, all = !team && !match;
     el.classList.add("card", "nt-card"); if (all) el.classList.add("nt-all");
-    const S = { removed: null, showRemoved: false, editing: null, busy: false, q: opt.q || "", n: 60, F: null };
+    const S = { removed: null, showRemoved: false, editing: null, busy: false, q: opt.q || "", mine: false, n: 60, F: null };
     const dk = `${ev}|${team || ""}|${match || ""}`, D = draft(dk, { text: "", tags: [], team: team || "", match: match || "", auto: false });
     const hid = "ntH" + Math.random().toString(36).slice(2, 7);
     el.setAttribute("aria-labelledby", hid);
@@ -242,34 +241,41 @@
           <textarea class="nt-ta" id="ntText" maxlength="${NOTE_MAX}" placeholder="${match ? "What happened in this match that the numbers don't show?" : "What did you see? Drive, intake, defense, breakdowns…"}"></textarea>
           <div class="nt-row"><span class="nt-cnt nt-grow" id="ntCnt" aria-live="polite"></span><button type="submit" class="primary" id="ntAdd">Add note</button></div>${all ? `<div class="nt-msg" role="status" aria-live="polite"></div>` : ""}</form>`}
       ${all ? "" : `<div class="nt-msg" role="status" aria-live="polite"></div>`}<div class="nt-list-w">${all ? head : ""}
-        ${all ? `<div class="nt-find"><input class="csin" type="search" id="ntQ" placeholder="Search: a team, Q12, a word, a name" aria-label="Search notes" autocomplete="off" spellcheck="false" enterkeyhint="search" value="${H(S.q)}"></div>` : ""}<div class="nt-body"></div>
+        ${all ? `<div class="nt-find"><input class="csin" type="search" id="ntQ" placeholder="Search: a team, Q12, a word, a name" aria-label="Search notes" autocomplete="off" spellcheck="false" enterkeyhint="search" value="${H(S.q)}">${CS.can("scout") ? `<button type="button" class="chip" id="ntMine" aria-pressed="false">Mine</button>` : ""}</div>` : ""}<div class="nt-body"></div>
         ${all ? `${CS.can("scout") && !locked() ? "" : `<div class="nt-msg" role="status" aria-live="polite"></div>`}<div class="actrow"><button type="button" id="ntCopy">${CS.icon("copy")}Copy all</button><button type="button" id="ntCsv">Spreadsheet</button>${removedBox}</div>` : ""}</div>`;
     const $ = q => el.querySelector(q);
 
     // ---- writing
     const f = $("#ntNew"), ta = $("#ntText");
+    /** "Broke" about a whole match helps nobody: which robot? (D.whole: "Whole match" was pressed) */
+    const which = () => D.tags.length > 0 && !team && !D.team && !D.whole && !!$(".nt-who");
     function drawAbout() {
       if (!f) return;
       const ms = S.F ? S.F.ms.filter(m => !team || m.red.includes(team) || m.blue.includes(team)) : [];
-      const opts = l => l.map(m => `<option value="${H(m.key)}"${D.match === m.key ? " selected" : ""}>${H(m.short)}</option>`).join("");
+      const T = Date.now() / 1000, onNow = Object.fromEntries(ms.map(m => [m.key, m.t && !m.played && T - m.t > -30 && T - m.t < 360]));      // (about now: as on the Schedule)
+      const opts = l => l.map(m => `<option value="${H(m.key)}"${D.match === m.key ? " selected" : ""}>${H([m.short, CS.fmtWhen(m.t), onNow[m.key] ? "about now" : ""].filter(Boolean).join(" · "))}</option>`).join("");
       const done = ms.filter(m => m.played).sort((a, b) => (b.t || 0) - (a.t || 0)), next = ms.filter(m => !m.played).sort((a, b) => (a.t || 0) - (b.t || 0));
       const sel = `<select id="ntMatch" aria-label="Which match"><option value="">No match</option>${next.length && done.length && all && D.match && !S.F.by[D.match].played ? `<optgroup label="Coming up">${opts(next)}</optgroup><optgroup label="Played">${opts(done)}</optgroup>` : `${done.length ? `<optgroup label="Played">${opts(done)}</optgroup>` : ""}${next.length ? `<optgroup label="Coming up">${opts(next)}</optgroup>` : ""}`}</select>`;
       const pickM = match || !ms.length ? "" : all ? `<span class="nt-step"><button type="button" data-step="-1" aria-label="The match before">${CS.icon("chevL")}</button>${sel}<button type="button" data-step="1" aria-label="The next match">${CS.icon("chevR")}</button></span>` : `<label>${sel}</label>`;
       // a match: its six robots are one tap away; no match: any team of the event
       const WHOLE = `<button type="button" class="chip" data-who="">Whole match</button>`, m = !team && S.F && S.F.by[D.match], six = m ? [...m.red.map(t => [t, "red"]), ...m.blue.map(t => [t, "blue"])] : (opt.teams || []).map(t => [t, ""]);
-      const pickT = team ? "" : six.length && (match || m) ? `${all ? WHOLE : ""}<div class="nt-who" role="group" aria-label="About which robot">${all ? "" : WHOLE}${six.map(([t, a]) => `<button type="button" class="chip ${a}" data-who="${H(t)}" title="${H(nick(t))}">${H(num(t))}</button>`).join("")}</div>`
-        : all && S.F ? `<input id="ntTeam" class="csin" inputmode="numeric" list="ntTl" autocomplete="off" placeholder="Team number" aria-label="Which team" value="${H(num(D.team))}"><datalist id="ntTl">${Object.keys(S.F.names).map(t => `<option value="${H(num(t))}">${H(nick(t))}</option>`).join("")}</datalist><p class="nt-hint" id="ntTn">${H(nick(D.team))}</p>` : "";
+      const pickT = team ? "" : six.length && (match || m) ? `${all ? WHOLE : ""}<div class="nt-who" role="group" aria-label="About which robot">${all ? "" : WHOLE}${six.map(([t, a]) => `<button type="button" class="chip ${a}" data-who="${H(t)}" title="${H(nick(t))}">${H(num(t))}</button>`).join("")}</div><p class="nt-hint" id="ntAsk" role="status"></p>`
+        : all && S.F ? `<input id="ntTeam" class="csin"${Object.keys(S.F.names).some(t => /[A-Z]$/.test(t)) ? ` autocapitalize="characters"` : ` inputmode="numeric"`} list="ntTl" autocomplete="off" placeholder="Team number" aria-label="Which team" value="${H(num(D.team))}"><datalist id="ntTl">${Object.keys(S.F.names).map(t => `<option value="${H(num(t))}">${H(nick(t))}</option>`).join("")}</datalist><p class="nt-hint" id="ntTn">${H(nick(D.team))}</p>` : "";
       $(".nt-about").innerHTML = pickM + pickT;
       const sm = $("#ntMatch"); if (sm) sm.onchange = () => { D.match = sm.value; D.auto = false; if (!team && D.match && !(S.F.by[D.match].red.concat(S.F.by[D.match].blue)).includes(D.team)) D.team = ""; drawAbout(); keepDraft(dk, D); const x = $("#ntMatch"); if (x) x.focus(); };
-      const st = $("#ntTeam"); if (st) st.oninput = () => { const n = (/\d{1,5}/.exec(st.value) || [""])[0], k = "frc" + n; D.team = n && k in S.F.names ? k : ""; $("#ntTn").textContent = D.team ? nick(k) : n.length > 3 ? `${n} isn't at this event` : ""; paintForm(); };
+      const st = $("#ntTeam"); if (st) st.oninput = () => { const k = CS.teamKeyOf(st.value.trim().split(/\s/)[0]) || ""; D.team = k in S.F.names ? k : ""; $("#ntTn").textContent = D.team ? nick(k) : k.length > 6 ? `${num(k)} isn't at this event` : ""; paintForm(); };
       // one match earlier or later, in playing order; from "No match": the newest one
       el.querySelectorAll("[data-step]").forEach(b => { const l = [...ms].sort((x, y) => (x.t || 0) - (y.t || 0)), i = l.findIndex(x => x.key === D.match), j = i < 0 ? Math.max(0, done.length ? l.indexOf(done[0]) : 0) : i + +b.dataset.step; b.disabled = i >= 0 && !l[j];
         b.onclick = () => { D.match = l[j].key; D.auto = false; if (!l[j].red.concat(l[j].blue).includes(D.team)) D.team = ""; drawAbout(); keepDraft(dk, D); const x = el.querySelector(`[data-step="${b.dataset.step}"]`); if (x) x.focus({ preventScroll: true }); }; });
-      const who = () => el.querySelectorAll("[data-who]").forEach(b => { const on = D.team === b.dataset.who; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
-      el.querySelectorAll("[data-who]").forEach(b => b.onclick = () => { D.team = b.dataset.who; who(); keepDraft(dk, D); }); who();
+      el.querySelectorAll("[data-who]").forEach(b => b.onclick = () => { D.team = b.dataset.who; D.whole = !D.team; paintForm(); }); paintWho();
+    }
+    function paintWho() {
+      const ask = which(), h = $("#ntAsk"); if (h) h.textContent = ask ? "Which robot? Tap its number, or Whole match." : "";
+      el.querySelectorAll("[data-who]").forEach(b => { const on = D.team === b.dataset.who && !ask; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
     }
     function paintForm() {
       if (!f) return;
+      paintWho();
       const n = joinTags(D.tags, D.text).length, c = $("#ntCnt"); keepDraft(dk, D);
       c.textContent = n > NOTE_MAX - 500 ? counter(n) : ""; c.className = cntCls(n) + " nt-grow";
       $("#ntAdd").disabled = S.busy || !n || n > NOTE_MAX;
@@ -288,12 +294,18 @@
       ta.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); f.requestSubmit(); } };
       f.onsubmit = async e => {
         e.preventDefault(); const text = joinTags(D.tags, D.text); if (S.busy || !text) return;
+        if (which()) { $(".nt-who .chip[data-who^=frc]").focus(); return; }
+        const was = { ...D };
         S.busy = true; paintForm(); const slow = setTimeout(() => msg("ok", "Sending…"), 800);
         const body = { text }; if (team || D.team) body.team = team || D.team; if (match || D.match) body.match = match || D.match;
         try {
           const r = await CS.notesAdd(ev, body);
-          const what = all ? [num(D.team), D.match && short(D.match)].filter(Boolean).join(" in ") : "";
-          Object.assign(D, { text: "", tags: [], team: team || (D.match ? "" : D.team), match: match || (D.auto ? "" : D.match), auto: false }); ta.value = "";
+          const what = all ? [num(was.team), was.match && short(was.match)].filter(Boolean).join(" in ") : "";
+          // what was written while it was being sent is the next note: only what went out goes
+          if (D.text.startsWith(was.text)) D.text = D.text.slice(was.text.length).replace(/^\s+/, "");
+          D.tags = D.tags.filter(t => !was.tags.includes(t));
+          if (!D.text && !D.tags.length && D.team === was.team && D.match === was.match) { D.team = team || (D.match ? "" : D.team); if (D.auto) D.match = match || ""; D.auto = D.whole = false; }
+          if (ta.value !== D.text) ta.value = D.text;
           drawAbout(); msg("ok", r && r.queued ? QMSG() : what ? `Added: ${what}.` : "Note added.");
         } catch (x) { msg("err", errMsg(x)); }
         clearTimeout(slow); S.busy = false; paintForm();
@@ -301,7 +313,7 @@
       paintForm(); drawAbout();
     }
     if (f || all) field(ev).then(F => { S.F = F; if (!el.isConnected) return;
-      const asked = "frc" + S.q;                              // #/<ev>/notes/<team>: a new note is about that team; else the match on the field, its robots one tap away
+      const asked = CS.teamKeyOf(S.q);                        // #/<ev>/notes/<team>: a new note is about that team; else the match on the field, its robots one tap away
       if (all && f && !D.text && !D.tags.length && !D.team && !D.match) { if (asked in F.names) D.team = asked; else D.match = matchNow(F.ms); }
       drawAbout(); drawList(); });
 
@@ -316,7 +328,7 @@
     function listed() {
       const l = S.showRemoved && S.removed ? [...rows(ev).filter(n => n.queued), ...S.removed] : rows(ev);
       const words = S.q.toLowerCase().split(/\s+/).filter(Boolean);
-      return l.filter(n => { if (!scope(n)) return false; if (!words.length) return true;
+      return l.filter(n => { if (!scope(n) || (S.mine && !(n.author && n.author.id === me()))) return false; if (!words.length) return true;
         const hay = `${n.text} ${num(n.team)} ${nick(n.team)} ${n.match ? short(n.match) : ""} ${name(n.author)}`.toLowerCase(), hw = hay.split(/[^\p{L}\p{N}]+/u);
         return words.every(w => hw.some(x => x.startsWith(w)) || (w.length > 3 && hay.includes(w))); });
     }
@@ -346,11 +358,11 @@
       const s = slot(ev), l = listed(), wait = l.filter(n => n.queued || n.pending).length, have = !!s.list || l.length;
       const err = s.err && !s.list ? (s.err.status === 404 ? "Notes aren't available on this server." : !s.err.status || (s.err.data && s.err.data.offline) || s.err.status >= 502
         ? "Not connected: everyone's notes show here once the server can be reached." : errMsg(s.err)) : "";
-      $(".nt-n").textContent = err ? "not connected" : !have ? "" : [l.length ? `${l.length}${S.q ? " found" : ""}` : S.q ? "none found" : "none yet", wait ? `${wait} waiting to send` : ""].filter(Boolean).join(" · ");
+      $(".nt-n").textContent = err ? "not connected" : !have ? "" : [l.length ? `${l.length}${S.q ? " found" : ""}` : S.q ? "none found" : S.mine ? "none by you yet" : "none yet", wait ? `${wait} waiting to send` : ""].filter(Boolean).join(" · ");
       if (S.editing != null && $(`#nted${S.editing}`)) return;        // someone is editing one of them: the list waits
       $(".nt-body").innerHTML = `${err ? `<div class="nt-ro">${H(err)}</div>` : ""}${s.saved && !err ? `<div class="nt-ro">Saved copy from ${H(when(s.saved))}: notes written since then show once the server can be reached.</div>` : ""}
         ${l.length ? `<ul class="nt-list">${l.slice(0, S.n).map(item).join("")}</ul>${l.length > S.n ? `<button type="button" data-more>Show ${Math.min(60, l.length - S.n)} more</button>` : ""}`
-          : err ? "" : !have ? `<div class="muted small">Loading…</div>` : `<div class="muted small nt-none">${S.q ? "No note matches that." : s.saved ? "No notes in the saved copy." : all ? "No notes yet. The first one shows here for the whole team." : "No notes yet."}</div>`}`;
+          : err ? "" : !have ? `<div class="muted small">Loading…</div>` : `<div class="muted small nt-none">${S.q ? "No note matches that." : S.mine ? "You haven't written one here yet." : s.saved ? "No notes in the saved copy." : all ? "No notes yet. The first one shows here for the whole team." : "No notes yet."}</div>`}`;
       const more = $("[data-more]"); if (more) more.onclick = () => { S.n += 60; drawList(); };
       el.querySelectorAll(".nt-i [data-act]").forEach(b => b.onclick = async () => {
         const id = +b.closest(".nt-i").dataset.id, a = b.dataset.act;
@@ -384,6 +396,7 @@
     }
     const rmb = $("#ntRm"); if (rmb) rmb.onchange = () => { S.showRemoved = rmb.checked; reload(); };
     const sq = $("#ntQ"); if (sq) sq.oninput = () => { S.q = sq.value.trim(); S.n = 60; drawList(); };
+    const mb = $("#ntMine"); if (mb) mb.onclick = () => { S.mine = !S.mine; mb.classList.toggle("on", S.mine); mb.setAttribute("aria-pressed", S.mine); S.n = 60; drawList(); };
     const out = () => listed().filter(n => !n.removed && n.pending !== "delete");
     const cp = $("#ntCopy"); if (cp) cp.onclick = () => {
       const l = out(), c = CS.compInfo && CS.compInfo(ev), where = (c && c.name) || (S.F && S.F.name) || ev;

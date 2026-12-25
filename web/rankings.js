@@ -132,7 +132,7 @@
   // projections say nothing once every qual is played, and district points exist only at district events (MATCH-21, MATCH-36)
   const colsOf = d => { const t = d.teams || [], has = { bl: r => r.blend != null, gap: r => r.gap != null, dn: r => r.district, dp: r => r.district, dc: r => r.district };
     return COLS.filter(c => ["pr", "t8"].includes(c[0]) ? !over(d) && t.some(r => r.projection) : !has[c[0]] || t.some(has[c[0]])); };
-  const sorted = d => { const c = COLS.find(x => x[0] === S.sort.k) || COLS[0]; return [...(d.teams || [])].sort((a, b) => { const x = c[2](a), y = c[2](b); return x == null && y == null ? 0 : x == null ? 1 : y == null ? -1 : (x - y) * S.sort.dir || (a.rank || 99) - (b.rank || 99); }); };
+  const sorted = d => { const c = COLS.find(x => x[0] === S.sort.k) || COLS[0]; return [...(d.teams || [])].sort((a, b) => { const x = c[2](a), y = c[2](b); return x == null && y == null ? 0 : x == null ? 1 : y == null ? -1 : (c[0] === "team" ? teamNoOrder(x, y) : x - y) * S.sort.dir || (a.rank || 99) - (b.rank || 99); }); };
 
   /** us, in one sentence: now, where we'll finish, and what our rating says */
   function usCard(d) {
@@ -193,7 +193,7 @@
       print: () => { const x = document.createElement("div"); x.className = "rkx"; x.innerHTML = usCard(d) + table(d); CS.print(x, `Rankings, ${name}, ${d.quals_played} of ${d.quals_total} quals`); } })[b.dataset.a]());
     const gf = $app.querySelector(".goalf"); if (gf) gf.ontoggle = () => lsSet("cs:goalopen", gf.open);
     draw();
-    const iv = setInterval(async () => { try { const n = await api(`${ev}/rankings.json`); if (n.generated !== d.generated) route(false); } catch (e) { } }, 90000);
+    const iv = setInterval(async () => { try { const n = await api(`${ev}/rankings.json`); if (here() && n.generated !== d.generated && !document.querySelector("dialog[open]")) route(false); } catch (e) { } }, 90000);
     cleanup.push(() => clearInterval(iv));
   });
   CS.nav({ key: "rankings", href: ev => `#/${ev}/rankings` });

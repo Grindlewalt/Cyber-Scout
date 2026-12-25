@@ -46,14 +46,14 @@
     ["sources", "Video setup"], ["events", "Competitions"], ["settings", "Settings"], ["users", "Accounts"], ["auth", "Sign-ins"], ["sessions", "Signing everyone out"], ["server", "The server's own settings"], ["update", "Updates"], ["http", "Other requests"]];
   // the log in sentences: "Sam saved the picklist", "Shop PC finished tracking a match · Q71"
   const ACT = {
-    "auth.login": "signed in", "auth.login_failed": "tried to sign in (wrong password)", "auth.logout": "signed out", "auth.password": "changed their password", "auth.setup": "created the first admin account",
+    "auth.login": "signed in", "auth.login_failed": "tried to sign in (wrong password)", "auth.logout": "signed out", "auth.password": e => e.after && e.after.first ? "set a password" : "changed their password", "auth.setup": "created the first admin account",
     "auth.key_created": e => e.after && e.after.own_device ? "made a sign-in link for another device of their own" : "made a sign-in link for a teammate", "auth.key_revoked": "cancelled a sign-in link", "auth.key_login": "signed in with a link", "auth.key_login_failed": "tried a sign-in link that didn't work",
     "events.follow": "followed a competition", "events.unfollow": "unfollowed a competition",
     "note.create": "wrote a note", "note.edit": "edited a note", "note.delete": "deleted a note", "note.hide": "hid a note", "note.restore": "restored a note",
     "override.request": "asked to correct a robot's team", "override.reject": "rejected a robot correction", "override.withdraw": "took back a robot correction", "override.approve": "approved a robot correction", "override.set": "corrected a robot's team", "override.clear": "removed a robot correction",
     "picklist.save": "changed the picklist", "picklist.delete": "deleted a picklist", "picklist.restore": "restored a picklist", "sessions.revoke_all": "signed everyone out", "settings.security": "changed the safety switches or sign-in rules", "settings.tba_key": "changed the TBA key",
     "settings.update": e => e.target === "addresses" ? "changed the server's addresses" : "changed the settings",
-    "server.env": "changed the server's own settings", "update.check": "looked for an update", "update.apply": "updated Cyber-Scout", "update.rollback": "went back to the version before", "update.ytdlp": "updated the video downloader",
+    "server.env": "changed the server's own settings", "server.detector": "uploaded the robot detector", "update.check": "looked for an update", "update.apply": "updated Cyber-Scout", "update.rollback": "went back to the version before", "update.ytdlp": "updated the video downloader",
     "sources.auto_setup_accept": "accepted an automatic camera set-up", "sources.auto_setup_confirm": "checked an automatic camera set-up: it fits", "sources.auto_setup_undo": "took an automatic camera set-up back",
     "sources.calibration_forced": "saved a camera set-up although its check failed", "sources.dynamic": "changed whether a camera moves", "sources.video_mode": "changed which videos are used",
     "users.create": "added a teammate", "users.delete": "deleted an account", "users.profile": "changed their name", "users.update": "changed an account",
@@ -94,6 +94,7 @@
     if (fam === "processing") return e.action === "processing.upload" ? [A.seconds ? `${(A.seconds / 60).toFixed(1)} min` : "", A.media === false ? "without its video" : ""].filter(Boolean).join(", ") : clip(String(A.reason || ""), 120);
     if (e.action === "sources.calibration_forced") return clip((A.reasons || []).filter(Boolean).join("; ") || String(A.verdict || ""), 160);
     if (/^sources\.auto_setup/.test(e.action)) return "";
+    if (e.action === "server.detector") return `${A.bytes ? `${Math.round(A.bytes / 1048576)} MB` : ""}${B.bytes ? ", instead of the one before" : ""}`;
     if (e.action === "users.update" && A.connect_key_revoked) return [diff(B, A), "their unused links were cancelled"].filter(Boolean).join("; ");
     // an account made or deleted: who it is, not a field-by-field diff
     if (e.action === "users.create" || e.action === "users.delete" || e.action === "auth.setup") { const u = e.action === "users.delete" ? B : A; return [u.role, u.username, u.has_password === false ? "no password" : ""].filter(Boolean).join(", "); }
@@ -210,13 +211,14 @@
     CS.markActive && CS.markActive("fixes");
     crumbs([["Check robots", `#/${ev}/fixes`]]); $updated.textContent = "";
     // robots the tracker isn't sure about: event.json matches[].id_low (older builds don't have it)
-    const evj = await api(`${ev}/event.json`).catch(() => null), ids = ((evj && evj.matches) || []).filter(m => m.id_low != null), low = ids.filter(m => m.id_low < IDC.hi).sort((a, b) => a.id_low - b.id_low);
-    let pend = [], elsewhere = [], off = null;
-    const shown = {};
+    const evj = await api(`${ev}/event.json`).catch(() => null), ids = ((evj && evj.matches) || []).filter(m => m.id_low != null),       small = m => m.feed_ok != null && m.feed_ok < .5, low = ids.filter(m => m.id_low < IDC.hi).sort((a, b) => small(a) - small(b) || a.id_low - b.id_low);      // (little to look at: last)
+    let pend = [], fixed = {}, elsewhere = [], off = null;
+    const shown = {}, at = k => CS.app("GET", `events/${encodeURIComponent(k)}/overrides`);
+    if (!strat && CS.platform && CS.user) await at(ev).then(o => { pend = o.pending || []; fixed = o.overrides || {}; }, () => { });
     if (strat && CS.platform) try {
-      const evs = await CS.app("GET", "events"), at = k => CS.app("GET", `events/${encodeURIComponent(k)}/overrides`);
+      const evs = await CS.app("GET", "events");
       const [o, others] = await Promise.all([at(ev), Promise.all(evs.filter(e => e.key !== ev).map(e => at(e.key).then(x => ({ e, n: (x.pending || []).length })).catch(() => ({ e, n: 0 }))))]);
-      pend = o.pending || []; elsewhere = others.filter(x => x.n); setPending(ev, pend.length);
+      pend = o.pending || []; fixed = o.overrides || {}; elsewhere = others.filter(x => x.n); setPending(ev, pend.length);
       // corrections name robots by track idx: say the number the match page shows for it (its m/<match>.json), else "#idx"
       await Promise.all([...new Set(pend.map(p => p.match))].map(m => api(`${ev}/m/${m}.json`).then(d => { shown[m] = Object.fromEntries((d.tracks || []).map((t, i) => [String(t.idx != null ? t.idx : i), t.team ? num(t.team) : null])); }).catch(() => { })));
     } catch (e) { off = e.status ? CS.sentence(e.message) : "The corrections waiting for you are on the server, and it can't be reached right now."; }
@@ -224,13 +226,25 @@
     const side = (d, m) => ["red", "blue"].flatMap(a => Object.entries((d && d[a]) || {}).map(([i, t]) => { const l = (shown[m] || {})[i]; return `${a} ${l ? `robot shown as ${esc(l)}` : `robot #${esc(i)}`} is <b>${esc(String(t).replace(/^frc/, ""))}</b>`; })).join(", ") || "no robot named";
     const mlink = (k, t) => `<a href="#/${esc(ev)}/m/${esc(k)}">${t}</a>`;
     const paused = CS.processing && CS.processing.paused;
+    // what became of it: a scout who sent a correction doesn't send it again
+    const sent = m => { const p = pend.filter(x => x.match === m.key); return p.some(x => x.by && x.by.id === CS.user.id) ? "You sent a correction: it waits for a strategist." : p.length ? "A correction was sent: it waits for a strategist."
+      : fixed[m.key] ? `Corrected: this page follows ${paused ? "when processing is on again" : "within a few minutes"}.` : small(m) ? `Little to look at: the field camera was on screen for ${Math.round(m.feed_ok * 100)}% of the match.` : ""; };
+    const item = m => `<li data-m="${esc(m.key)}"><div><b>${esc(m.short || shortKey(m.key))}</b> <span>one robot, ${Math.round(m.id_low * 100)}% sure</span>${sent(m) ? `<small>${esc(sent(m))}</small>` : ""}</div><a class="cmp-btn" href="#/${esc(ev)}/m/${esc(m.key)}">Check</a></li>`;
     $app.innerHTML = `<div class="al"><h1>Check robots</h1>
       ${strat ? `<section class="card"><h2>Corrections to approve</h2>${off ? `<p class="cserr">${esc(off)}</p>` : pend.length ? `<p class="muted small">Look at the match, then decide. An approved one counts ${paused ? "when processing is on again" : "within a few minutes"}.</p><ul class="fxq">${pend.map(p => `<li data-id="${esc(p.id)}"><div>${mlink(p.match, esc(shortKey(p.match)))}: ${side(p.data, p.match)}
           <small>${esc(p.by ? p.by.display_name : "Someone")}, ${esc(CS.fmtWhen(p.at))}${p.stale ? " · corrected by someone else since then" : ""}</small></div><button type="button" class="primary" data-act="approve">Approve</button><button type="button" data-act="reject">Reject</button></li>`).join("")}</ul>` : `<p class="muted">None waiting.</p>`}
         ${elsewhere.length ? `<p class="small">Also waiting: ${elsewhere.map(x => `<a href="#/${esc(x.e.key)}/fixes">${esc(x.e.name || x.e.key)}</a> (${x.n})`).join(", ")}</p>` : ""}</section>` : ""}
       <section class="card"><h2>Robots the tracker isn't sure about</h2>${low.length ? `<p class="muted small">Open a match, look at the bumpers, and tap “Wrong team?” if a number is wrong.</p>
-        <ul class="fxq">${low.map(m => `<li><div><b>${esc(m.short || shortKey(m.key))}</b> one robot is only ${Math.round(m.id_low * 100)}% sure</div><a class="cmp-btn" href="#/${esc(ev)}/m/${esc(m.key)}">Check</a></li>`).join("")}</ul>`
+        <ul class="fxq" data-low></ul><button type="button" data-more hidden style="margin-top:var(--sp-3)"></button>`
         : `<p class="muted">${ids.length ? `None: every robot in the ${ids.length} tracked matches was read clearly.` : "No match is tracked yet."}</p>`}</section></div>`;
+    // the matches in steps, each with the robots by name: those are in the match's own file
+    const ul = $app.querySelector("[data-low]"), more = $app.querySelector("[data-more]"); let n = 0;
+    const next = () => {
+      const l = low.slice(n, n += 8); ul.insertAdjacentHTML("beforeend", l.map(item).join("")); more.hidden = n >= low.length; more.textContent = `Show ${low.length - n} more`;
+      l.forEach(m => api(`${ev}/m/${m.key}.json`).then(d => { const r = (d.tracks || []).filter(t => tconf(t) != null && tconf(t) < IDC.hi).sort((a, b) => tconf(a) - tconf(b)), s = ul.querySelector(`[data-m="${m.key}"] span`);
+        if (r.length && s) s.textContent = r.map(t => `${t.alliance} ${t.team ? num(t.team) : "robot without a number"} (${Math.round(tconf(t) * 100)}% sure)`).join(", "); }, () => { }));
+    };
+    if (ul) { next(); more.onclick = next; }
     $app.querySelector(".al").onclick = async e => {
       const b = e.target.closest("[data-act]"), li = b && b.closest("[data-id]"); if (!li) return;
       b.disabled = true;

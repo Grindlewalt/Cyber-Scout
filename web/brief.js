@@ -40,10 +40,13 @@
   const perKey = k => String(k || "").toLowerCase().replace("shift", "s");
   const BONUS = { energized: "ENERGIZED", supercharged: "SUPERCHARGED", traversal: "TRAVERSAL" };
   CS.say = { wp5, ord, plural, listed, clock, shifts, bonus: k => BONUS[k] || k || "" };       // for the pages around a brief
-  /** the teams worth picking, best first: our list's order when there is one, else our rating; without us and do-not-pick.  P = CS.picks() */
-  CS.bestPicks = (d, P) => {
+  /** the teams worth picking, best first: the Picklist page's own order (CS.pickOrder, picks.js; group = our 1st and 2nd picks), else our
+   *  rating; without us and do-not-pick.  P = CS.picks() */
+  CS.bestPicks = (d, P, ev) => {
+    const l = ev && CS.pickOrder && CS.pickOrder(ev), at = new Set(((d && d.ratings) || []).map(r => r.team)), ok = (l || []).filter(x => at.has(x.team) && x.team !== d.team && !(P && P.dnp && P.dnp.has(x.team)));
+    if (ok.length) return { ordered: ok.some(x => x.group !== "rest") || !!(P && (P.order || []).length), list: ok.map(x => x.team), group: Object.fromEntries(ok.map(x => [x.team, x.group])) };
     const all = ((d && d.ratings) || []).slice().sort((x, y) => ((y.blend || {}).total ?? -1) - ((x.blend || {}).total ?? -1)).map(r => r.team), order = P && P.order && P.order.length ? P.order.filter(t => all.includes(t)) : null;
-    return { ordered: !!order, list: (order ? [...order, ...all.filter(t => !order.includes(t))] : all).filter(t => t !== d.team && !(P && P.dnp && P.dnp.has(t))) };
+    return { ordered: !!order, group: {}, list: (order ? [...order, ...all.filter(t => !order.includes(t))] : all).filter(t => t !== d.team && !(P && P.dnp && P.dnp.has(t))) };
   };
 
   // ---------------------------------------------------------------- what we know about one robot
@@ -111,23 +114,26 @@
     if (a.caution) why.push(a.caution);
     if (a.if_won && a.if_lost && a.if_won.win_prob != null) why.push(`Our win chance is ${wp5(a.if_won.win_prob)} if we win auto and ${wp5(a.if_lost.win_prob)} if we lose it.`);
     if (h && h.us != null) why.push(`These robots' alliances made ${n0(h.us)} (ours) and ${n0(h.them)} (theirs) auto FUEL on average in their last matches.`);
-    if (starts.length) why.push(`Where our robots started from this station before: ${starts.map(s => `${tn(s.team)} ${s.text}`).join(", ")}.`);
+    if (starts.length) why.push(`Where our robots started before: ${startText(starts)}`);
     return { k: "auto", label: "Auto", text, basis: { t: "simulation", tier: "model" }, why, card: true };
   }
 
   // how firmly to say it: an order only for a defender worth something, "consider" for a small gain, "no defender" in goal mode or under 5 FUEL
   const strengthOf = (df, their) => df.strength || (df.goal_note || df.skip_note || df.denied_fuel < 5 ? "skip" : df.basis === "measured" || (df.denied_fuel >= 8 && df.denied_fuel >= .03 * (their || 0)) ? "order" : "option");
+  /** " (1+3 if we win auto)": the defender's shifts when auto goes the other way */
+  const swap = (pl, df) => { const a = (pl.queue && pl.queue.auto) || {}, w = a.if_won || {}, d = w.defend_in, off = w.our_active; if (!(df.when_alt && df.when_alt.length)) return "";
+    const won = d ? shifts(d) === shifts(df.when) : off ? shifts(off) !== shifts(df.when) : a.p_win_auto >= .5; return ` (${shifts(df.when_alt).replace(/^shifts? /, "")} if we ${won ? "lose" : "win"} auto)`; };
   function defendLine(pl, op, R) {
     const df = pl.queue && pl.queue.defend; if (!df || !df.target) return null;
     const st = strengthOf(df, pl.prediction && pl.prediction.score && pl.prediction.score[op] && pl.prediction.score[op].mean);
-    const by = tn(df.defender), on = tn(df.target), at = df.where && df.where.zone_ours ? `, ${df.where.zone_ours}` : "", when = shifts(df.when), gain = df.denied_fuel != null ? `about ${n0(df.denied_fuel)} FUEL` : "";
+    const by = tn(df.defender), on = tn(df.target), at = df.where && df.where.zone_ours ? `, ${df.where.zone_ours}` : "", when = shifts(df.when) + swap(pl, df), gain = df.denied_fuel != null ? `about ${n0(df.denied_fuel)} FUEL` : "";
     const text = st === "order" ? `${by} defends ${on} in ${when}${at}. Worth ${gain}.`
       : st === "option" ? `Consider ${by} on ${on} in ${when}${at}. Worth ${gain}.`
-        : `No defender: keep all three robots scoring.${df.denied_fuel >= 2 ? ` If you want one: ${by} on ${on}, ${when}${at} (${gain}).` : df.denied_fuel != null ? " No opponent is worth one." : ""}`;
+        : `No defender: keep all three robots scoring.${df.denied_fuel >= 2 ? ` If you want one: ${by} on ${on} in ${when}, ${gain}.` : df.denied_fuel != null ? " No opponent is worth one." : ""}`;
     const why = [], sug = pl.plan && pl.plan.suggested_defender, d1 = (pl.plan && pl.plan.defend || []).find(x => x.target === df.target);
     if (df.goal_note || df.skip_note) why.push(df.goal_note || df.skip_note);
-    if (df.when_alt && df.when_alt.length) why.push(`Those are the shifts their hub is likely on. If auto goes the other way: ${shifts(df.when_alt)}.`);
-    if (df.where && df.where.share) why.push(`${pct(df.where.share)} of the FUEL we saw ${on} make came from there (${covOf(R[df.target] && R[df.target].coverage).t}).`); else if (!df.where) why.push(`No trusted shot locations for ${on} yet, so there is no spot to name.`);
+    if (df.when_alt && df.when_alt.length) why.push("Those are the shifts their hub is on, which auto decides.");
+    if (df.where && df.where.share) why.push(`${pct(df.where.share)} of the FUEL we saw ${on} make came from ${df.where.zone_ours || "one spot"} (${covOf(R[df.target] && R[df.target].coverage).t}).`); else if (!df.where) why.push(`No trusted shot locations for ${on} yet, so there is no spot to name.`);
     why.push(df.basis === "measured" ? "The gain is measured from defended matches at this event." : `The gain is an assumption: defense has not been shown to slow scorers at this event${d1 && d1.rate_retained ? ` (defended robots kept about ${pct(d1.rate_retained)} of their shot rate)` : ""}.`);
     if (sug && sug.why && sug.team === df.defender) why.push(`Why ${by}: ${sug.why.replace(new RegExp(`^${by} `), "it ")}.`);
     if (df.alt && df.alt.text) why.push(df.alt.text);
@@ -135,7 +141,7 @@
   }
 
   /** the server's own sentences in the words the pages use */
-  const said = t => String(t ?? "").replace(/verified match/g, "tracked match").replace(/no verified video/g, "no tracked match yet").replace(/no verified passing data/g, "no passing seen on video").replace(/hub is inactive/g, "hub is off").replace(/~(\d+) passes\/min on video/g, "about $1 passes a minute on video");
+  const said = t => String(t ?? "").replace(/^Goal mode: /, "").replace(/^Expect defense from /, "Expect it from ").replace(/verified match/g, "tracked match").replace(/no verified video/g, "no tracked match yet").replace(/no verified passing data/g, "no passing seen on video").replace(/hub is inactive/g, "hub is off").replace(/~(\d+) passes\/min on video/g, "about $1 passes a minute on video");
   function theirDLine(pl) {
     const dd = pl.queue && pl.queue.defenders; if (!dd || !dd.text) return null;
     const ns = (dd.teams || []).map(x => x.n_video || 0), lo = Math.min(...ns, 99), hi = Math.max(...ns, 0), why = (dd.teams || []).map(x => `${tn(x.team)}: ${x.label}.`);
@@ -156,14 +162,14 @@
   }
   function foulLine(pl, us) {
     const fl = pl.queue && pl.queue.fouls, f = fl && (fl.flag || []).includes(us) && (fl.teams || []).find(x => x.team === us); if (!f) return null;
-    return { k: "fouls", label: "Careful", text: `Alliances with ${tn(us)} give away ${n0(f.avg_given)} foul points a match (average here: ${n0(fl.event_avg)}).`, basis: { t: `whole alliance, ${plural(f.n, "match", "matches")}`, tier: "fact" }, why: [`${cap(fl.note || "Foul points are counted per alliance, so a partner may have made them")}.`], card: false };
+    return { k: "fouls", label: "Careful", text: `We give away ${n0(f.avg_given)} foul points a match (average ${n0(fl.event_avg)}).`, basis: { t: `whole alliance, ${plural(f.n, "match", "matches")}`, tier: "fact" }, why: [`${cap(fl.note || "Foul points are counted per alliance, so a partner may have made them")}.`], card: true };
   }
 
   /** one sentence: what decides this match */
   function swingOf(pl, goal) {
     const a = (pl.queue && pl.queue.auto) || {}, pr = pl.prediction || {}, w = a.if_won && a.if_won.win_prob, l = a.if_lost && a.if_lost.win_prob, out = [];
     if (w != null && l != null) {
-      if (Math.abs(w - l) >= .1 && wp5(w) !== wp5(l)) out.push(`Auto swings it most: ${wp5(w)} if we win auto, ${wp5(l)} if we lose it`);
+      if (Math.abs(w - l) >= .1 && wp5(w) !== wp5(l)) out.push(`Auto swings our win chance most: ${wp5(w)} if we win it, ${wp5(l)} if we lose it`);
       else if (pr.win_prob != null && (pr.win_prob < .1 || pr.win_prob > .9)) out.push(pr.win_prob < .5 ? `Winning auto alone doesn't turn this one (${wp5(w)} at best)${goal ? `, so the ${BONUS[goal.bonus] || goal.bonus} RP is what we can still get` : ""}` : `Even losing auto we stay at ${wp5(l)}${goal ? `, so play for the ${BONUS[goal.bonus] || goal.bonus} RP too` : ""}`);
       else out.push("Auto alone doesn't decide it");
     }
@@ -173,13 +179,18 @@
     return out.length ? cap(out.join("; ")) + "." : "";
   }
 
+  /** "left side (2 of 2)", "either side (2 seen)"; the server counts starts from this driver station when there are any, else from all of them */
+  const startOf = s => !s || !s.of ? "" : `${s.text.replace(/^our /, "")} (${/either/.test(s.text) ? `${s.of} seen` : `${s.n} of ${s.of}`}${/any/.test(s.at || "") ? ", other stations" : ""})`;
+  CS.say.start = startOf;
+  const sameSide = st => { for (const s of ["left", "right", "centre"]) { const l = st.filter(x => new RegExp(`\\b${s}\\b`).test(x.text)); if (l.length > 1) return `${listed(l.map(x => tn(x.team)))} ${l.length > 2 ? "all" : "both"} start ${s === "centre" ? "in the middle" : s}: agree on spots.`; } return ""; };
+  const startText = st => `${st.map(s => `${tn(s.team)} ${s.text}`).join(", ")}. ${sameSide(st)}`.trim();
   /** where our robots start, from the plan (robots[].start) or the field file, which knows everything up to the match (so never in replay) */
   function startsOf(pl, mp, teams, asof) {
     const out = [], M = mp && !(asof && !(mp.as_of <= asof)) ? mp : null;
     for (const t of teams) {
       const s = pl && pl.robots && pl.robots[t] && pl.robots[t].start, r = M && (M.robots || []).find(x => x.team === t), rs = r && r.start;
       const seen = rs && !rs.stand_in && /side in (\d+) of (\d+)/.exec(rs.basis || ""), side = rs && { L: "left", R: "right", C: "centre" }[rs.side];
-      if (s && s.text) { if (s.of) out.push({ team: t, text: /either/.test(s.text) ? `${s.text} (${plural(s.of, "match", "matches")} seen)` : `${s.text.replace(/^our /, "")} (${s.n} of ${s.of})`, n: s.of, xy: seen ? rs.xy : null }); }
+      if (s && s.text) { if (s.of) out.push({ team: t, text: startOf(s), n: s.of, xy: seen ? rs.xy : null }); }
       else if (seen && side) out.push({ team: t, text: `${side} side (${seen[1]} of ${seen[2]})`, n: +seen[2], xy: rs.xy });
     }
     return out;
@@ -187,13 +198,14 @@
 
   /** a robot's one-word reasons to care, the most useful first */
   function tagsOf(t, us, pl, w, sc) {
-    const out = [], q = (pl && pl.queue) || {}, st = robotStops(sc), dd = ((q.defenders || {}).teams || []).find(x => x.team === t), fl = ((q.fouls || {}).flag || []).includes(t) && (q.fouls.teams || []).find(x => x.team === t);
+    const out = [], likely = (((pl && pl.queue && pl.queue.defenders) || {}).likely || []).some(x => (x.team || x) === t), q = (pl && pl.queue) || {}, st = robotStops(sc), dd = ((q.defenders || {}).teams || []).find(x => x.team === t), fl = ((q.fouls || {}).flag || []).includes(t) && (q.fouls.teams || []).find(x => x.team === t);
     if (w && w.team === t) out.push({ t: `Top scorer${w.share ? `, ${pct(w.share)}` : ""}`, c: "hot" });
-    if (st && st.idle) out.push({ t: `Stopped in ${st.k} of ${st.n}`, c: "warn", tip: st.text });
-    if (fl) out.push({ t: `Fouls: ${n0(fl.avg_given)} a match`, c: "warn", tip: `Foul points its alliances gave away per match (the event average is ${n0(q.fouls.event_avg)}). Counted for the whole alliance, not this robot alone.` });
     // the count every other page shows; the plan's own only when there is no scouting data
-    const [dk, dn] = sc && sc.video && sc.video.def_matches != null && sc.coverage && sc.coverage.n ? [sc.video.def_matches, sc.coverage.n] : dd ? [dd.n_defended, dd.n_video] : [0, 0];
-    if (dk && dk >= .25 * dn) out.push({ t: `Defends in ${dk} of ${dn}`, c: "", tip: "Tracked matches in which it played defense." });
+    const [dk, dn] = sc && sc.video && sc.video.def_matches != null && sc.coverage && sc.coverage.n ? [sc.video.def_matches, sc.coverage.n] : dd ? [dd.n_defended, dd.n_video] : [0, 0], def = dk && (likely || dk >= .25 * dn) ? { t: `Defends in ${dk} of ${dn}`, c: "", tip: "Tracked matches in which it played defense." } : null;
+    if (def && likely) out.push(def);
+    if (st && st.idle) out.push({ t: `Stopped in ${st.k} of ${st.n}`, c: "warn", tip: `${st.text}. It stood still for 15 s or more: broken, blocked or waiting, the video can't say which.` });
+    if (fl) out.push({ t: `Fouls: ${n0(fl.avg_given)} a match`, c: "warn", tip: `Foul points its alliances gave away per match (the event average is ${n0(q.fouls.event_avg)}). Counted for the whole alliance, not this robot alone.` });
+    if (def && !likely) out.push(def);
     const e = (pl && pl.plan && pl.plan.endgame || []).find(x => x.team === t), top = !us && ((pl && pl.plan && pl.plan.key_factors) || []).find(x => x.kind === "top_scorer" && x.team === t);
     if (e && e.p_any >= .15) out.push({ t: `Climbs ${pct(e.p_any)}`, c: "" });
     if (!out.length && top) out.push({ t: "Top scorer", c: "hot" });
@@ -202,10 +214,11 @@
 
   /** result against the plan: the biggest gaps first */
   function lessons(b, pl, mp, d, sc) {
-    const out = [], r = b.result, us = b.alliance, op = other(us), lm = d && d.last_match;
-    if (lm && lm.key === b.key && (lm.lines || []).length) return lm.lines.slice(0, 4);           // the server compared every period already
+    const out = [], r = b.result, us = b.alliance, op = other(us), lm = d && d.last_match, q = (pl && pl.queue) || {}, goal = q.lever && q.lever.bonus, hit = goal && r.bonus ? r.bonus[goal] : null;
+    const went = hit == null ? [] : [`We went for the ${BONUS[goal] || goal} RP and ${hit ? "got it" : "missed it"} (the plan said ${wp5(q.lever.p)}).`];
+    if (lm && lm.key === b.key && (lm.lines || []).length) return [...lm.lines.slice(0, 5), ...(lm.lines.some(x => /\bRP\b/.test(x)) ? [] : went)];           // the server compared every period already
     if (!pl) return out;
-    const S = (pl.prediction && pl.prediction.score) || {}, q = pl.queue || {}, A = mp && mp.played && mp.alliances;
+    const S = (pl.prediction && pl.prediction.score) || {}, A = mp && mp.played && mp.alliances;
     const range = (v, s) => v < s.lo ? ", below the range" : v > s.hi ? ", above the range" : ", inside the range";
     const add = (gap, t) => out.push([Math.abs(gap), t]);
     if (S[us] && r.ours != null) add(r.ours - S[us].mean, `We scored ${r.ours}; the plan said ${n0(S[us].mean)} (${n0(S[us].lo)} to ${n0(S[us].hi)})${range(r.ours, S[us])}.`);
@@ -216,9 +229,9 @@
     // (not the shifts: what to expect there depends on who won auto, and the plan averages over both)
     for (const p of per) { const k = perKey(p.k), g = got(pa, k), t = got(pt, k); if (/^(tr|end)/.test(k) && g != null && t != null) add(Math.max(Math.abs(g - p.ours), Math.abs(t - p.theirs)), `${cap(PER[k] || k)}: ${n0(g)} to ${n0(t)}; the plan said ${n0(p.ours)} to ${n0(p.theirs)}.`); }
     const tops = out.sort((x, y) => y[0] - x[0]).filter(x => x[0] >= 5).slice(0, 3).map(x => x[1]);
-    const wp = b.odds && b.odds.p, goal = q.lever && q.lever.bonus;
+    const wp = b.odds && b.odds.p;
     if (wp != null && !r.tie && ((r.won && wp < .4) || (!r.won && wp > .6))) tops.unshift(`Our win chance was ${wp5(wp)}, and we ${r.won ? "won" : "lost"}.`);
-    if (goal && r.bonus && r.bonus[goal] != null) tops.push(`${BONUS[goal]} RP: ${r.bonus[goal] ? "got it" : "missed it"} (the plan said ${wp5(q.lever.p)}).`);
+    tops.push(...went);
     for (const x of b.robots) { const s = sc[x.team] && sc[x.team].video && sc[x.team].video.stops, m = (s || []).find(y => shortKey(y.m) === b.short); if (m && !(m.shots >= .4 * m.s)) tops.push(`${x.number} stopped for ${n0(m.s)} s.`); }
     return tops.slice(0, 5);
   }
@@ -282,8 +295,8 @@
       const w = pl && threat(pl, op), rate = t => (R[t] && R[t].blend && R[t].blend.total) ?? (SC[t] && SC[t].rating && SC[t].rating.blend) ?? null;
       const side = (s, who) => (teams[s] || []).map((t, i) => {
         const r = R[t] || {}, sc = SC[t] || null, bl = r.blend || (sc && sc.rating && { total: sc.rating.blend, sd: sc.rating.sd, auto: sc.rating.auto, teleop: sc.rating.teleop }) || {}, x = (pl && pl.robots && pl.robots[t]) || {};
-        const tags = tagsOf(t, t === us, pl, w, sc);
-        return { team: t, number: tn(t), nickname: r.nickname || (sc && sc.nickname) || "", side: who, alliance: s, station: now || sm ? i + 1 : null, us: t === us, rank: r.rank ?? null, record: r.record || "",
+        const tags = tagsOf(t, t === us, pl, w, r.coverage && !r.coverage.n ? null : sc);          // (a replay's scouting file can be one match ahead of its plan)
+        return { team: t, number: tn(t), nickname: r.nickname || (sc && sc.nickname) || "", side: who, alliance: s, station: now || sm ? i + 1 : null, start: who === "us" ? startOf(x.start) : "", us: t === us, rank: r.rank ?? null, record: r.record || "",
           rating: bl.total ?? null, sd: bl.sd ?? null, auto: bl.auto ?? null, teleop: bl.teleop ?? null, fuel: x.fuel ?? null, fuel_sd: x.fuel_sd ?? null, hub_off: x.hub_off || null, tags, tag: tags[0] || null, coverage: r.coverage || (sc && sc.coverage) || null, note: null, star: false, dnp: false };
       }).sort((x, y) => (rate(y.team) ?? -1) - (rate(x.team) ?? -1));
       b.robots = b.ours ? [...side(op, "them"), ...side(al, "us")] : [...side("red", "red"), ...side("blue", "blue")];
@@ -313,8 +326,8 @@
     }
     return "";
   };
-  const goalText = g => `${g.likely ? "The win is likely: get" : "A win is unlikely: play for"} the ${BONUS[g.bonus] || g.bonus} RP${g.likely ? " too" : ""} (${wp5(g.p)})`;
-  const goalWhy = g => g.expected != null ? `We expect about ${n0(g.expected)} ${String(g.unit).replace(/\bpts\b/, "points")} (${n0(g.lo)} to ${n0(g.hi)}); it takes ${n0(g.needed)}.` : g.text || "";
+  const goalText = g => `${g.likely ? "Win likely: get" : "Win unlikely: play for"} ${BONUS[g.bonus] || g.bonus} RP${g.likely ? " too" : ""} (${wp5(g.p)})`;
+  const goalWhy = g => g.expected != null ? `We expect ${n0(g.expected)} ${String(g.unit).replace(/\bpts\b/, "points")} (${n0(g.lo)} to ${n0(g.hi)}); it takes ${n0(g.needed)}.` : g.text || "";
   const scoreText = s => `${n0(s.ours.mean)} (${n0(s.ours.lo)} to ${n0(s.ours.hi)}) vs ${n0(s.theirs.mean)} (${n0(s.theirs.lo)} to ${n0(s.theirs.hi)})`;
   // a weekday is enough during the event; numbers from another week carry their date
   const dated = (ts, asof) => asof || Math.abs(Date.now() / 1000 - ts) < 5 * 86400 ? fmtDay(ts) : new Date(ts * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -337,11 +350,10 @@
       if (b.goal) L.push(`GOAL: ${goalText(b.goal)}. ${goalWhy(b.goal)}`);
       for (const x of b.lines) {
         if ((x.k === "rp" && b.goal) || (x.k === "theird" && !x.card)) continue;      // said by the goal line; nobody expected to defend
-        const honest = /^(assumption|no video)/.test(x.basis.t) || x.basis.tier === "grey" ? ` [${x.basis.t}]` : "";
+        const honest = /^(assumption|no video|whole alliance)/.test(x.basis.t) || x.basis.tier === "grey" ? ` [${x.basis.t}]` : "";
         L.push(`${x.label.toUpperCase()}: ${x.text}${honest}`);
       }
-      const st = (b.starts || []).filter(s => s.n > 1 && !/either/.test(s.text));
-      if (st.length) L.push(`STARTS: ${st.map(s => `${tn(s.team)} ${s.text}`).join(", ")}`);
+      if ((b.starts || []).length) L.push(`STARTS: ${startText(b.starts)}`);
       b.robots.filter(r => r.side === "them" && r.note && !/^do not pick/i.test(r.note.text)).slice(0, 2).forEach(r => L.push(`NOTE ${r.number}: ${clip(r.note.text, 70)}`));
     }
     const a = asOfText(b); if (a) L.push(a + ".");
@@ -360,6 +372,10 @@
 .br-h.plain { background: var(--surface-2); color: var(--ink); border-bottom: 1px solid var(--line); }
 .br-h .br-m { font-family: var(--font-num); font-stretch: var(--num-stretch); font-size: 24px; font-weight: 700; line-height: 1.1; color: inherit; text-decoration: none; }
 .br-h .br-t { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; } .br-h .br-t small { font-weight: 500; font-size: var(--fs-foot); }
+.br-late { flex: 1 0 100%; text-align: right; font-weight: 500; font-size: var(--fs-foot); line-height: 1.2; }
+.br-six { display: flex; border-bottom: 1px solid var(--line); } .br-six > div { flex: 1 1 0; display: flex; position: relative; } .br-six .red { background: var(--red-tint); } .br-six .blue { background: var(--blue-tint); }
+.br-six small { position: absolute; left: 12px; top: 3px; font-size: 11px; line-height: 14px; color: var(--ink-2); pointer-events: none; }
+.br-six a { flex: 1 1 0; min-height: 44px; padding: 16px 0 3px; text-align: center; font-family: var(--font-num); font-stretch: var(--num-stretch); font-size: 19px; font-weight: 700; line-height: 25px; color: var(--ink); text-decoration: none; } .br-six a:hover { text-decoration: underline; }
 .br-b { display: grid; gap: 10px; padding: 10px 14px 12px; }
 .br-b > * { min-width: 0; }
 .br-col { display: grid; gap: 10px; align-content: start; min-width: 0; }
@@ -403,8 +419,8 @@
 .br-kv { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 5px 10px; margin: 0; } .br-kv dt { color: var(--ink-2); font-size: var(--fs-foot); padding-top: 1px; } .br-kv dd { margin: 0; overflow-wrap: anywhere; }
 .br-say { font-size: var(--fs-callout); font-weight: 550; margin: 0; text-wrap: pretty; }
 .br-off { padding: 14px; color: var(--ink-2); }
-@container (min-width: 780px) { .br-b.two { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 10px 26px; } }
-@container (max-width: 480px) { .br-l summary, .br-l > div.s { grid-template-columns: minmax(0, 1fr) auto; } .br-l .br-lab { grid-column: 1; } .br-l .br-meta { grid-column: 2; grid-row: 1; } .br-l .br-tx { grid-column: 1 / -1; } .br-why { margin-left: 0; } .br-h { padding: 6px 12px; column-gap: 9px; font-size: var(--fs-foot); letter-spacing: -.01em; } .br-b { padding: 8px 12px 10px; } }
+@container (min-width: 780px) { .br-six { display: none; } .br-b.two { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 10px 26px; } }
+@container (max-width: 480px) { .br-l summary, .br-l > div.s { grid-template-columns: minmax(0, 1fr) auto; } .br-l .br-lab { grid-column: 1; } .br-l .br-meta { grid-column: 2; grid-row: 1; } .br-l .br-tx { grid-column: 1 / -1; } .br-l summary, .br-l > div.s { padding: 5px 0; } .br-why { margin-left: 0; } .br-h { padding: 6px 12px; column-gap: 9px; font-size: var(--fs-foot); letter-spacing: -.01em; } .br-b { gap: 8px; padding: 8px 12px 10px; } .br-col { gap: 8px; } .br-goal { padding: 6px 10px; } }
 @media (pointer: coarse) { .br-tb tbody.rb th a { display: inline-block; padding: 11px 5px 11px 0; margin: -11px 0; } .br-why a, .br-kv a { display: inline-block; padding: 14px 8px 14px 0; margin: -10px 0; } .br-h a.br-m { padding: 9px 6px 9px 0; margin: -9px 0; } }
 /* the page */
 .br-page { display: grid; gap: 12px; } .br-page > * { min-width: 0; }
@@ -433,11 +449,11 @@
 
   const OPEN = new Set();       // "why" sections the reader opened: a page that redraws itself (auto-refresh) keeps them open
   const basisHtml = x => `<span class="br-bs ${x.tier || ""}">${H(x.t)}</span>`;
-  function lineHtml(b, x, print) {
+  function lineHtml(b, x, size) {
     const id = `${b.key}:${x.k}`, body = `<span class="br-lab">${H(x.label)}</span><span class="br-tx">${H(x.text)}</span>`;
-    if (print || !(x.why || []).length) return `<div class="br-l${x.strength ? " s-" + x.strength : ""}"><div class="s">${body}<span class="br-meta">${basisHtml(x.basis)}</span></div></div>`;
+    if (size === "print" || !(x.why || []).length) return `<div class="br-l${x.strength ? " s-" + x.strength : ""}"><div class="s">${body}<span class="br-meta">${basisHtml(x.basis)}</span></div></div>`;
     return `<details class="br-l${x.strength ? " s-" + x.strength : ""}" data-id="${H(id)}" data-k="${x.k}"${OPEN.has(id) ? " open" : ""}><summary>${body}<span class="br-meta">${basisHtml(x.basis)} <span class="br-more">Why ${CS.icon("chevR")}</span></span></summary>
-      <ul class="br-why">${x.why.map(t => `<li>${H(cap(t))}</li>`).join("")}${x.target || x.team ? `<li><a href="#/${b.ev}/${x.target ? "selection/defense" : "t"}/${H(x.target || x.team)}">${x.target ? `How to defend ${tn(x.target)}` : `All about ${tn(x.team)}`}</a></li>` : ""}</ul></details>`;
+      <ul class="br-why">${x.why.map(t => `<li>${H(cap(t))}</li>`).join("")}${x.target || x.team ? `<li><a href="#/${b.ev}/${x.target ? "selection/defense" : "t"}/${H(x.target || x.team)}">${x.target ? `How to defend ${tn(x.target)}` : `All about ${tn(x.team)}`}</a></li>` : ""}</ul>${size === "card" && x.k === "defend" ? fieldHtml(b) : ""}</details>`;
   }
   const starHtml = r => r.star ? `<span class="br-star" title="Starred by our team">${CS.icon("starOn")}<span class="vh">starred</span></span>` : "";
   const dnpHtml = r => r.dnp ? `<span class="br-tag dnp">${CS.icon("ban")}Do not pick</span>` : "";
@@ -445,7 +461,8 @@
   function robotsHtml(b, size) {
     const ref = b.asof, big = size !== "card", tab = b.ours ? [["them", `Against us, ${other(b.alliance).toUpperCase()}`, other(b.alliance)], ["us", `With us, ${b.alliance.toUpperCase()}`, b.alliance]] : [["red", "RED", "red"], ["blue", "BLUE", "blue"]];
     const row = r => {
-      const bits = dnpHtml(r) + r.tags.slice(0, big ? 3 : 1).map(t => `<span class="br-tag ${t.c}"${t.tip && size !== "print" ? tipA(t.tip) : ""}>${H(t.t)}</span>`).join("")
+      const bits = dnpHtml(r) + r.tags.slice(0, big ? 3 : 2).map(t => `<span class="br-tag ${t.c}"${t.tip && size !== "print" ? tipA(t.tip) : ""}>${H(t.t)}</span>`).join("")
+        + (!big && r.start ? `<span>Starts ${H(r.start)}. </span>` : "")
         + (big && r.side === "them" && offText(r.hub_off) && !/^defends/.test(r.hub_off.text) ? `<span>Hub off: ${H(offText(r.hub_off))}. </span>` : "")
         + (r.dnp && r.reason && size !== "print" && !(r.note && r.note.text.includes(r.reason)) ? `<span>${H(clip(r.reason, 80))}. </span>` : "") + (r.note ? noteHtml(r.note, ref, size === "full" ? 150 : 90) : "");
       const cov = size === "print" ? H(covOf(r.coverage).t.replace("video ", "")) : covPill(r.coverage, { short: true });
@@ -465,14 +482,15 @@
     return `<div class="br-fw"><svg class="br-f" viewBox="-6 -14 ${W + 12} ${L + 28}" role="img" aria-label="The field from our driver station"><rect class="bg" width="${W}" height="${L}" rx="4"/><rect class="z ${op}" width="${W}" height="${(.244 * L).toFixed(1)}"/><rect class="z ${al}" y="${Y(.244)}" width="${W}" height="${(.244 * L).toFixed(1)}"/><line class="mid" x2="${W}" y1="${L / 2}" y2="${L / 2}"/>
       <text x="${W / 2}" y="-5">Their wall</text><text x="${W / 2}" y="${L + 10}">Our wall</text>${df ? `<circle class="rg" cx="${X(df.field[0])}" cy="${Y(df.field[1])}" r="12"/><circle class="${op}" cx="${X(df.field[0])}" cy="${Y(df.field[1])}" r="9"/><text class="on" x="${X(df.field[0])}" y="${+Y(df.field[1]) + 2.5}">${tn(df.target)}</text>` : ""}
       ${st.map(s => `<circle class="${al}" cx="${X(s.u)}" cy="${Y(s.v)}" r="9"/><text class="on" x="${X(s.u)}" y="${+Y(s.v) + 2.5}">${H(s.t)}</text>`).join("")}</svg>
-      <div>${df ? `<p><b>${tn(df.target)}</b> shoots most from the ringed spot.</p>` : ""}${(b.starts || []).length ? `<p>Our usual starts: ${b.starts.map(s => `<b>${tn(s.team)}</b> ${H(s.text)}`).join(", ")}.${sameSide(b.starts)}</p>` : ""}<p>Seen from our driver station.</p></div></div>`;
+      <div>${df ? `<p><b>${tn(df.target)}</b> shoots most from the ringed spot.</p>` : ""}${(b.starts || []).length ? `<p>Our usual starts: ${b.starts.map(s => `<b>${tn(s.team)}</b> ${H(s.text)}`).join(", ")}. ${H(sameSide(b.starts))}</p>` : ""}<p>Seen from our driver station.</p></div></div>`;
   }
-  const sameSide = st => { for (const s of ["left", "right", "centre"]) { const n = st.filter(x => new RegExp(`\\b${s}\\b`).test(x.text)).length; if (n > 1) return ` ${n === 2 ? "Two" : "All three"} on the ${s === "centre" ? "middle" : s}: agree on spots.`; } return ""; };
 
+  /** the six numbers first: who is with us and against us. Where the table is beside the plan (wide), it isn't needed */
+  const sixHtml = b => `<div class="br-six">${(b.ours ? [["us", "With", b.alliance], ["them", "Against", other(b.alliance)]] : [["red", "Red", "red"], ["blue", "Blue", "blue"]]).map(([s, t, c]) => { const l = b.robots.filter(r => r.side === s && !r.us); return `<div class="${c}" role="group" style="flex-grow:${l.length}" aria-label="${t}${b.ours ? " us" : ""}"><small aria-hidden="true">${t}</small>${l.map(r => `<a href="#/${b.ev}/t/${H(r.team)}">${H(r.number)}</a>`).join("")}</div>`; }).join("")}</div>`;
   function headHtml(b, size) {
     const t = b.start, link = size === "card", m = `<${link ? `a href="#/${b.ev}/match/${H(b.key)}"` : "span"} class="br-m">${H(b.short)}</${link ? "a" : "span"}>`;
     return `<header class="br-h${b.ours ? "" : " plain"}">${m}${b.ours ? `<span>${b.result ? "We were" : "We are"} ${b.alliance.toUpperCase()}${b.station ? `, station ${b.station}` : ""}</span>` : ""}
-      <span class="br-t">${H(t.text)}${b.result || size === "print" ? "" : ` <small class="br-cd" data-t="${t.est || ""}"></small>`}${t.note ? `<br><small>${H(t.note)} (scheduled ${H(clock(t.time, b.asof))})</small>` : ""}</span></header>`;
+      <span class="br-t">${H(t.text)}${b.result || size === "print" ? "" : ` <small class="br-cd" data-t="${t.est || ""}"></small>`}</span>${t.note ? `<small class="br-late">${H(t.note)} (scheduled ${H(clock(t.time, b.asof))})</small>` : ""}</header>${size === "print" || b.result ? "" : sixHtml(b)}`;
   }
   function oddsHtml(b) {
     if (!b.odds) return b.ours && !b.result ? `<div class="br-sc">No win chance yet for this match.</div>` : "";
@@ -485,7 +503,7 @@
   }
   function matchHtml(b, size) {
     if (b.missing) return `<div class="br-in"><div class="br-off"><b>${H(b.short)}</b> ${H(b.missing)}</div></div>`;
-    const print = size === "print", card = size === "card", lines = (card ? b.lines.filter(x => x.card).slice(0, 4) : b.lines).map(x => lineHtml(b, x, print)).join("");
+    const print = size === "print", card = size === "card", lines = (card ? b.lines.filter(x => x.card) : b.lines).map(x => lineHtml(b, x, size)).join("");
     const swing = b.swing ? `<div class="br-sw">${H(b.swing)}</div>` : "", notes = !card && (b.notes || []).length ? `<div>${b.notes.map(n => `<div>${noteHtml(n, b.asof, 200)}</div>`).join("")}</div>` : "";
     const plan = `${oddsHtml(b)}${lines ? `<div>${lines}</div>` : ""}`;
     const left = b.result ? `<div class="br-res">${H(headline(b))}${b.result.rp != null && b.key.includes("_qm") ? ` <span class="br-sc">${b.ours ? `${b.result.rp} RP for us` : ""}</span>` : ""}</div>
@@ -616,13 +634,13 @@
     const [P, N] = await Promise.all([CS.picks ? soon(CS.picks(ev)) : null, CS.notesAll ? soon(CS.notesAll(ev)) : null]);
     const rs = d.ratings || [], me = rs.find(r => r.team === us) || {}, ours = d.schedule || [], ps = plansOf(d);
     const over = d.phase ? d.phase !== "quals" : !!(d.event && d.event.quals_total && d.event.quals_played >= d.event.quals_total), pj = (d.our_team && d.our_team.projection) || me.projection;
-    const has = (s, t) => !!(s && s.has && s.has(t)), R = Object.fromEntries(rs.map(r => [r.team, r])), { list, ordered } = CS.bestPicks(d, P);
+    const has = (s, t) => !!(s && s.has && s.has(t)), R = Object.fromEntries(rs.map(r => [r.team, r])), { list, ordered, group } = CS.bestPicks(d, P, ev), gone = (CS.gone && CS.gone(ev)) || (P && P.taken);
     const vid = rs.map(r => (r.coverage && r.coverage.n) || 0);
     return { v: 1, ev, asof, us, name: (d.event && d.event.name) || ev, rank: me.rank ?? null, of: rs.length || null, record: me.record || "", rp: me.rp ?? null, rating: me.blend || null, projection: !over && pj && pj.rank_mean != null ? pj : null, over, phase: d.phase || null, open: d.next_playoff || null, ref,
       as_of: { ts: d.event && d.event.now, quals_played: d.event && d.event.quals_played, quals_total: d.event && d.event.quals_total },
       next: ours.filter(s => !s.played).map(s => { const p = ps.find(x => x.key === s.key), a = p && p.alliance || s.alliance, all = (p && p.teams) || null; return { key: s.key, short: s.short, when: clock((p && p.start_est) || s.time, ref), alliance: a, with: (all ? all[a] : [us, ...(s.partners || [])]).filter(t => t !== us), against: all ? all[other(a)] : s.opponents || [], win: wp5((p && p.prediction && p.prediction.win_prob) ?? s.win_prob), goal: p && p.queue && p.queue.mode === "goal" && p.queue.lever ? p.queue.lever.bonus : null }; }),
       results: ours.filter(s => s.played && s.result).map(s => ({ key: s.key, short: s.short, alliance: s.alliance, ours: s.result[s.alliance], theirs: s.result[other(s.alliance)], won: s.result.won, tie: s.result.tie, rp: s.comp_level === "qm" ? s.result.rp : null })),
-      picks: list.slice(0, 14).map(t => ({ team: t, number: tn(t), nickname: R[t].nickname || "", rank: R[t].rank, rating: (R[t].blend || {}).total, sd: (R[t].blend || {}).sd, auto: (R[t].blend || {}).auto, coverage: R[t].coverage, star: has(P && P.stars, t), taken: has(P && P.taken, t) })), ordered, picks_by: P && P.updated_by ? (P.updated_by.display_name || P.updated_by) : null,
+      picks: list.slice(0, 14).map(t => ({ team: t, number: tn(t), nickname: R[t].nickname || "", rank: R[t].rank, rating: (R[t].blend || {}).total, sd: (R[t].blend || {}).sd, auto: (R[t].blend || {}).auto, coverage: R[t].coverage, star: has(P && P.stars, t), taken: has(gone, t), group: /\d/.test(group[t]) ? group[t] : "" })), ordered, picks_by: P && P.updated_by ? (P.updated_by.display_name || P.updated_by) : null,
       dnp: P && P.dnp ? [...P.dnp].map(t => ({ number: tn(t), reason: (!asof && P.reasons && P.reasons[t]) || "" })) : [],
       notes: ((N && N.list) || []).filter(x => x && x.text && !(asof && x.created_at > asof)).sort((x, y) => y.created_at - x.created_at).slice(0, 5).map(x => ({ team: x.team ? tn(x.team) : null, match: x.match ? shortKey(x.match) : null, text: x.text, by: (x.author && x.author.display_name) || "a scout", at: x.created_at })),
       video: vid.length ? { lo: Math.min(...vid), hi: Math.max(...vid), none: vid.filter(x => !x).length } : null };
@@ -635,7 +653,7 @@
     const L = [`${tn(b.us)} at ${b.name}: ${evStand(b)}`]; if (evProj(b)) L.push(evProj(b));
     b.next.forEach(m => L.push(`${m.short} ${m.when} ${m.alliance.toUpperCase()}: with ${m.with.map(tn).join(", ")}, against ${m.against.map(tn).join(", ")}. Win ${m.win}${m.goal ? `, play for ${goalShort(m.goal)}` : ""}`));
     if (!b.next.length && b.results.length) L.push(b.results.map(m => `${m.short} ${m.tie ? "T" : m.won ? "W" : "L"} ${m.ours}-${m.theirs}`).join(", "));
-    L.push(`${b.ordered ? "Our pick order (for our team only)" : "Best by our rating"}: ${b.picks.slice(0, 12).map(p => `${p.number}${p.star ? " (starred)" : ""}`).join(", ")}`);
+    L.push(`${b.ordered ? "Our pick order (for our team only)" : "Best by our rating"}: ${b.picks.slice(0, 12).map(p => `${p.number}${p.group || p.taken || p.star ? ` (${[p.group && `${p.group} pick`, p.taken && "taken", !p.group && p.star && "starred"].filter(Boolean).join(", ")})` : ""}`).join(", ")}`);
     if (b.dnp.length) L.push(`Do not pick: ${b.dnp.map(x => x.number + (x.reason ? ` (${clip(x.reason, 50)})` : "")).join(", ")}`);
     L.push(asOfText(b) + ".");
     return L.join("\n");
@@ -650,7 +668,7 @@
       : wait ? "" : `<div class="br-sc">${{ out: "We are out of the playoffs.", done: "The event is over.", selection: "Quals are done. Alliance selection is next.", playoffs: "Our next playoff match isn't set yet." }[b.phase] || (b.over ? "All our quals are played." : "No match of ours is planned at the moment.")}</div>`;
     const rs = b.results.length ? `<table class="br-tb"><thead><tr><th scope="col">Results</th><th scope="col">Us</th><th scope="col">Them</th><th scope="col">RP</th></tr></thead>${b.results.slice(print ? -14 : -20).map(m => `<tbody class="rb"><tr><th scope="row"><a class="n" href="#/${b.ev}/match/${H(m.key)}">${H(m.short)}</a> ${m.tie ? "Tied" : m.won ? "Won" : "Lost"}</th><td><b>${m.ours}</b></td><td>${m.theirs}</td><td>${m.rp ?? "–"}</td></tr></tbody>`).join("")}</table>` : "";
     const pk = `<table class="br-tb"><thead><tr><th scope="col">${b.ordered ? `Our pick order${b.picks_by ? `, last changed by ${H(b.picks_by)}` : ""}` : "Best robots by our rating (no team pick order yet)"}</th><th scope="col">${H(term("rating", "Our rating"))}</th><th scope="col">Auto</th><th scope="col">Rank</th><th scope="col">Video</th></tr></thead>
-      ${b.picks.map((p, i) => `<tbody class="rb"><tr><th scope="row">${i + 1}. <a class="n" href="#/${b.ev}/t/${H(p.team)}">${H(p.number)}</a>${starHtml(p)}${p.taken ? ` <span class="br-tag">Taken</span>` : ""} ${H(p.nickname)}</th><td><b>${n0(p.rating)}</b>${p.sd != null ? `<small> ±${n0(p.sd)}</small>` : ""}</td><td>${n0(p.auto)}</td><td>${p.rank ?? "–"}</td><td>${print ? H(covOf(p.coverage).t.replace("video ", "")) : covPill(p.coverage, { short: true })}</td></tr></tbody>`).join("")}</table>
+      ${b.picks.map((p, i) => `<tbody class="rb"><tr><th scope="row">${i + 1}. <a class="n" href="#/${b.ev}/t/${H(p.team)}">${H(p.number)}</a>${starHtml(p)}${p.group ? ` <span class="br-tag">${H(p.group)} pick</span>` : ""}${p.taken ? ` <span class="br-tag">Taken</span>` : ""} ${H(p.nickname)}</th><td><b>${n0(p.rating)}</b>${p.sd != null ? `<small> ±${n0(p.sd)}</small>` : ""}</td><td>${n0(p.auto)}</td><td>${p.rank ?? "–"}</td><td>${print ? H(covOf(p.coverage).t.replace("video ", "")) : covPill(p.coverage, { short: true })}</td></tr></tbody>`).join("")}</table>
       ${b.dnp.length ? `<div><b>Do not pick:</b> ${b.dnp.map(x => H(x.number + (x.reason ? ` (${clip(x.reason, 60)})` : ""))).join(", ")}</div>` : ""}`;
     el.innerHTML = `<div class="br-in"><header class="br-h plain"><span class="br-m">${tn(b.us)}</span><span>${H(b.name)}</span><span class="br-t">${H(evStand(b))}</span></header>
       <div class="br-b two"><div class="br-col">${evProj(b) ? `<div class="br-sw">${H(evProj(b))}</div>` : ""}${wait}${mt}${rs}</div><div class="br-col">${pk}${b.notes.length ? `<div><b>Newest notes</b>${b.notes.map(n => `<div>${n.team || n.match ? `<b>${H([n.team, n.match].filter(Boolean).join(", "))}</b> ` : ""}${noteHtml(n, b.asof, 120)}</div>`).join("")}</div>` : ""}</div>
@@ -696,7 +714,7 @@
       else CS.toast(await plCopy(text()) ? "Copied." : "This browser won't copy. Select the text yourself.");
     };
     if (!ts) {      // live: new data redraws the page where it is
-      const sig = JSON.stringify(d.event), iv = setInterval(async () => { const n = await file(`${ev}/dashboard.json`); if (n && root.isConnected && JSON.stringify(n.event) !== sig) route(false); }, 60000);
+      const sig = JSON.stringify(d.event), iv = setInterval(async () => { if (document.querySelector("dialog[open]")) return; const n = await file(`${ev}/dashboard.json`); if (n && root.isConnected && JSON.stringify(n.event) !== sig) route(false); }, 60000);
       cleanup.push(() => clearInterval(iv));
     }
   });

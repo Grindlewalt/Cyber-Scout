@@ -20,7 +20,165 @@
 //                   (CS.toast), the Connection sheet (pill click), Settings sections, the "Ready for the venue" card,
 //                   #/connect (sign in with a key or an invite link; the Client's first run).
 // Storage: IndexedDB "cyberscout" {outbox, reads, kv}; localStorage cs:sync:user (last signed-in user, for offline use).
+// ================================================================ the outbox: changes made here, until the server has them
+// This part runs in the page and in the service worker (sw.js imports this file), so both go by the same rules:
+//   - a change is one entry {seq, key, uid, name, method, path, body, at, state, tries, next}, written down before it is sent and sent
+//     under one key until the server has answered: a try whose answer got lost never becomes a second change
+//   - it belongs to the person who made it (uid). It goes out only while they are signed in, with the token of their own session, which
+//     the server refuses under anybody else's cookie
+//   - once it went out (out) it is never edited. Changes to the same thing go one after the other; other things don't wait for them
+//   - a picklist save carries its steps (picks.js plApply) and the list they were made on (base). What goes out is always the newest list
+//     the server told us with these steps on it: after the save before it, or after somebody else's
+//   - every look at the queue is one transaction, so two tabs and the worker don't take the same entry (busy), and a late answer finds
+//     its entry as it was sent, or nothing
+// An entry this device can't store (a private window, a full phone) is kept by the page that made it, under a broken number (12.000001).
+const csUuid = () => {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+  const h = [...b].map(x => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+};
+/** IndexedDB "cyberscout" {outbox, reads, kv} */
+const csDb = () => new Promise((res, rej) => {
+  const q = indexedDB.open("cyberscout", 1);
+  q.onupgradeneeded = () => { for (const [n, o] of [["outbox", { keyPath: "seq", autoIncrement: true }], ["reads", { keyPath: "k" }], ["kv", { keyPath: "k" }]]) if (!q.result.objectStoreNames.contains(n)) q.result.createObjectStore(n, o); };
+  q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+});
+/** h: db() -> the open database; tab: who holds an entry while it is sent; uid() of the person signed in; token(uid) of their session here;
+ *  ask() -> GET session; send(entry, token) -> {status (0 = no answer), d}; seen(entries) after every look; done(kind, entry, r, told) */
+function csOutbox(h) {
+  const LEASE = 30000, MEM = [], RUN = new Set(), WAIT = new Map(), GONE = new Set();
+  // RUN: keys being sent from here. WAIT: key -> the page still waiting for the answer. GONE: answered, but a full device kept the entry
+  let last = [];
+  const thing = x => x.path.replace(/\/(restore|approve|reject)$/, "");
+  const keep = (x, l) => { x.seq = (l.length ? l[l.length - 1].seq : 0) + (1 + Math.random()) * 1e-6; MEM.push(x); };
+  /** one look at the queue. all: first write down what only this page has, in its place in the line */
+  async function work(fn, all) {
+    let out, moved = [];
+    const go = (l, s, reads) => {
+      for (const x of l) if (GONE.has(x.key) && s) s.delete(x.seq);
+      if (all && s) for (const x of moved = MEM.splice(0)) s.put(x);
+      const list = [...l.filter(x => !GONE.has(x.key)), ...moved, ...MEM].sort((a, b) => a.seq - b.seq);
+      const put = x => {
+        if (x.seq == null && s) { const q = s.add(x); q.onsuccess = () => { x.seq = q.result; }; }
+        else if (x.seq == null) keep(x, list);
+        else if (s && !MEM.includes(x)) s.put(x);
+        if (!list.includes(x)) list.push(x);
+      };
+      const del = x => { const i = MEM.indexOf(x); list.splice(list.indexOf(x), 1); if (i >= 0) MEM.splice(i, 1); else if (s) s.delete(x.seq); };
+      out = fn(list, put, del, reads); last = list;
+    };
+    let d = null; try { d = await Promise.race([h.db(), new Promise((_, no) => setTimeout(() => no(new Error("no database")), 3000))]); } catch (e) { }
+    if (!d) go([]);
+    else await new Promise((res, rej) => {
+      const t = d.transaction(["outbox", "reads"], "readwrite"), s = t.objectStore("outbox"), q = s.getAll();
+      q.onsuccess = () => { try { go(q.result, s, t.objectStore("reads")); } catch (e) { rej(e); t.abort(); } };
+      t.oncomplete = res; t.onerror = t.onabort = () => { MEM.unshift(...moved); moved = []; rej(Object.assign(t.error || new Error("not stored"), { out })); };      // (a full device: what was decided still holds)
+    });
+    h.seen(last);
+    return out;
+  }
+  /** the entry a change ends up in. told(r | null): the page waits for the answer; null = it goes on, the change waits */
+  async function add(x, told) {
+    const wait = y => { if (told) { const w = WAIT.get(y.key); WAIT.set(y.key, told); if (w) w(null); } return y; };
+    try {
+      return await work((l, put) => {
+        // a picklist save goes into the one before it, as long as that one was never sent: one save per list, however long it waits
+        const y = x.steps && l.filter(z => z.uid === x.uid && z.path === x.path && z.state === "pending").pop();
+        const base = y && y.steps && !y.out && ((y.base.version || 0) > (x.base.version || 0) ? y : x).base, body = base && plRedo(base, [...y.steps, ...x.steps]);
+        if (body) { put(Object.assign(y, { steps: plTidy([...y.steps, ...x.steps]), base, body })); return wait(y); }
+        put(x); return wait(x);
+      }, true);
+    } catch (e) {
+      if (told && e.out && WAIT.get(e.out.key) === told) WAIT.delete(e.out.key);
+      last = last.filter(z => z !== x); keep(wait(x), last); last.push(x); h.seen(last); return x;
+    }
+  }
+  /** of everything this person changed, what is next in line: the oldest entry of each thing */
+  const heads = l => { const on = new Set(), me = h.uid(); return l.filter(x => me && x.uid === me && x.state === "pending" && !on.has(thing(x)) && on.add(thing(x))); };
+  const held = (x, t) => x.busy > t && x.busy <= t + LEASE && x.tab !== h.tab;      // another tab or the worker is sending it
+  const take = hurry => work((l, put) => {
+    const t = Date.now();
+    return heads(l).filter(x => !RUN.has(x.key) && !held(x, t) && (hurry || !(x.next > t))).map(x => {
+      const body = x.steps && !x.out && plRedo(x.base, x.steps);             // (the steps, and nothing else the page showed)
+      put(Object.assign(x, { busy: t + LEASE, tab: h.tab, out: true }, body ? { body } : null)); RUN.add(x.key); return { ...x };
+    });
+  }, MEM.length > 0).catch(e => e.out || []);
+  async function run(x) {
+    let r, t = h.token(x.uid);
+    for (let i = 0; ; i++) {
+      r = await h.send(x, t);
+      if (r.status !== 403) break;
+      // the token belongs to one session: is this another one, and whose?
+      const s = await h.ask().catch(() => null);
+      if (!s || i > 2) { r = { status: 0 }; break; }
+      if (!s.user || String(s.user.id) !== x.uid) { r = { status: s.user ? -1 : 401 }; break; }
+      if (s.csrf === t) break;                                           // the same: a real no
+      t = s.csrf;
+    }
+    return finish(x, r);
+  }
+  const listOf = d => d && d.version != null ? { version: d.version, data: d.data } : null;
+  async function finish(x, r) {
+    const ok = r.status >= 200 && r.status < 300, d = r.d, cur = r.status === 409 && d && d.detail && d.detail.current, now = Date.now();
+    let told = null;
+    const kind = await work((l, put, del, reads) => {
+      const list = x.steps && listOf(ok ? d : cur);
+      if (ok && list && reads) reads.put({ k: x.path, uid: x.uid, d, at: now });       // (the saved copy a page starts from)
+      const y = l.find(z => z.seq === x.seq && z.key === x.key), w = WAIT.get(x.key), tell = () => { told = w; WAIT.delete(x.key); };
+      if (!y) { tell(); return "gone"; }                                    // (sent from two places: the other one had the answer first)
+      y.busy = 0;
+      // a step that isn't in the answer was made on an old list, where it changed nothing ("not starred any more" while the star was still
+      // on its way): once more, on the list that came back
+      const left = ok && list && (y.turns || 0) < 5 ? y.steps.filter(o => PL_LIST[o.k] && plNorm(list.data)[PL_LIST[o.k]].includes(o.t) !== !!o.on) : [];
+      if (left.length) y.steps = left;
+      else if (ok) {
+        del(y); tell();
+        if (list) for (const z of l) if (z.uid === y.uid && z.path === y.path && z.steps && !z.out && (z.base.version || 0) < list.version) put(Object.assign(z, { base: list }));
+        return "sent";
+      }
+      if (r.status === -1) { put(Object.assign(y, { next: now + 60000 })); tell(); return "theirs"; }
+      // (422: a full device couldn't write down that this key went out, and more steps came to it since. A step done twice is done once)
+      const body = y.steps && (list ? (y.turns || 0) < 5 && plRedo(list, y.steps) : r.status === 422 && !y.turns && y.body);
+      if (body) { const key = csUuid(); put(Object.assign(y, { key, base: list || y.base, body, turns: (y.turns || 0) + 1 })); if (w) { WAIT.delete(x.key); WAIT.set(key, w); } return "again"; }
+      if (!r.status || r.status === 401 || r.status === 408 || r.status === 425 || r.status === 429 || r.status >= 500) {
+        const tries = (y.tries || 0) + 1, soon = r.status === 429 && /in (\d+) ?s/.exec((d && d.detail) || "");       // ("try again in 17s": that long, not our own guess)
+        put(Object.assign(y, { tries, error: r.why || "", next: now + (soon ? +soon[1] * 1000 + 500 : Math.min(300000, 2000 * 2 ** tries) * (0.75 + Math.random() * 0.5)) })); tell(); return "wait";
+      }
+      tell(); if (told) { del(y); return "no"; }                                 // its page says so itself
+      put(Object.assign(y, { status: r.status, error: r.why || "" }, cur ? { state: "conflict", current: cur } : { state: "failed" }));
+      return y.state;
+    }).catch(e => { if (e.out === undefined) throw e; if (e.out === "sent" || e.out === "no") GONE.add(x.key); return e.out; });
+    RUN.delete(x.key);
+    h.done(kind, x, r, !!told);
+    if (told) told(kind === "wait" || kind === "theirs" || (kind === "gone" && !ok) ? null : r);
+    return kind;
+  }
+  /** send what is ready, one after the other per thing. hurry: also what is waiting for its next try */
+  async function pump(hurry) {
+    await Promise.all((await take(hurry)).map(async x => {
+      let k; try { k = await run(x); } catch (e) { console.warn("outbox:", e); } finally { RUN.delete(x.key); }
+      if (k && k !== "wait" && k !== "theirs") await pump();
+    }));
+  }
+  return { add, pump,
+    look: () => work(() => { }).catch(() => { }),
+    /** the page stops waiting for the answer (false: the answer is just coming in) */
+    quit: (key, told) => WAIT.get(key) === told && WAIT.delete(key),
+    waiting: x => WAIT.has(x.key), sending: x => RUN.has(x.key),
+    /** only this page has it: the device couldn't store it */
+    loose: x => MEM.some(y => y.key === x.key),
+    /** when the next entry is ready to go (ms), 0 = nothing waits. busy: another tab or the worker is sending it now */
+    due: () => { const t = Date.now(), l = heads(last).filter(x => !RUN.has(x.key)).map(x => Math.max(1, x.next || 0, held(x, t) ? x.busy : 0)); return l.length ? Math.min(...l) : 0; },
+    /** someone decides about an entry: fn(entry) -> what it becomes, sent again as a new change; null = it goes */
+    edit: (seq, fn) => work((l, put, del) => {
+      const y = l.find(x => x.seq === seq), z = y && fn(y); if (!y) return;
+      if (z) put(Object.assign(y, { key: csUuid(), state: "pending", tries: 0, next: 0, turns: 0, busy: 0, out: false, error: null, current: null, status: null }, z)); else del(y);
+    }) };
+}
+
 (function () {
+  if (typeof document === "undefined") return;      // (the service worker needs only what is above)
   const ME = (document.currentScript && document.currentScript.src) || "";
   const VER = (() => { try { return new URL(ME, location.href).searchParams.get("v") || "dev"; } catch (e) { return "dev"; } })();
   const SW_OK = "serviceWorker" in navigator && window.isSecureContext;
@@ -28,19 +186,13 @@
   const EVP = "cs-ev-", CHUNK = 8 << 20, EVK_RE = /^\d{4}[a-z0-9]{1,16}$/;
   const S = CS.sync = { mode: null, status: null, ver: VER };
   const NET = { state: "online", lastFresh: 0, lastSync: 0, toastAt: 0, slow: false };
-  let OB = [], SAVED = {}, SAVED_READY = false, JOB = null, FLUSHING = false, asof = null, young = null;
+  let OB = [], SAVED = {}, SAVED_READY = false, JOB = null, asof = null, young = null;
 
   // ================================================================ small helpers
   const enc = encodeURIComponent;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
   const lsPut = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) { } };
-  const uuid = () => {
-    if (crypto.randomUUID) return crypto.randomUUID();
-    const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
-    const h = [...b].map(x => x.toString(16).padStart(2, "0")).join("");
-    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
-  };
   const fmtB = b => b == null || isNaN(b) ? "–" : b < 1024 ? `${b} B` : b < 1 << 20 ? `${Math.round(b / 1024)} KB`
     : b < 1 << 30 ? `${(b / 1048576).toFixed(b < 10 << 20 ? 1 : 0)} MB` : `${(b / 1073741824).toFixed(1)} GB`;
   const agoTxt = ms => {
@@ -90,21 +242,7 @@
 
   // ================================================================ IndexedDB (shared with sw.js: same name, version, stores)
   let dbP = null;
-  function db() {
-    if (!dbP) dbP = new Promise((res, rej) => {
-      if (!window.indexedDB) return rej(new Error("no IndexedDB"));
-      const q = indexedDB.open("cyberscout", 1);
-      q.onupgradeneeded = () => {
-        const d = q.result;
-        if (!d.objectStoreNames.contains("outbox")) d.createObjectStore("outbox", { keyPath: "seq", autoIncrement: true });
-        if (!d.objectStoreNames.contains("reads")) d.createObjectStore("reads", { keyPath: "k" });
-        if (!d.objectStoreNames.contains("kv")) d.createObjectStore("kv", { keyPath: "k" });
-      };
-      q.onsuccess = () => { const d = q.result; d.onversionchange = () => { d.close(); dbP = null; }; res(d); };
-      q.onerror = () => rej(q.error);
-    }).catch(e => { dbP = null; throw e; });
-    return dbP;
-  }
+  const db = () => dbP || (dbP = csDb().then(d => { d.onversionchange = () => { d.close(); dbP = null; }; return d; }, e => { dbP = null; throw e; }));
   async function idb(store, mode, fn) {
     const d = await db();
     return new Promise((res, rej) => {
@@ -184,11 +322,14 @@
     if (m && at(best)) noteAsOf(at(best));
     return best.json();
   };
+  /** what the pages kept for the person who leaves: their notes and a half-typed one, the picklist, odds. (A picklist change that never
+   *  got as far as the outbox stays, under their name) */
+  const forgetPages = () => { try { for (const k of Object.keys(localStorage)) if (/^(cs:(note|odds|recent)|cyberscout:(picks|cmp):)/.test(k) && !/^cyberscout:picks:unsaved:/.test(k)) localStorage.removeItem(k); } catch (e) { } };
   S.signedOut = all => {      // browser mode, Sign out: forget the user, drop what was kept without asking (events someone saved stay, unless `all`)
     S.forget();
     for (const r of Object.values(SAVED)) if (all || r.tier === "core") { delete SAVED[r.ev]; caches.delete(EVP + r.ev).catch(() => { }); kvSet("files:" + r.ev, undefined); }
     kvSet("saved", SAVED); coreTry = 0;
-    idb("reads", "readwrite", s => s.clear()).catch(() => { });
+    idb("reads", "readwrite", s => s.clear()).catch(() => { }); forgetPages();
     if (SW_OK && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: "clear-data" });
     const n = document.getElementById("csnew"), a = document.getElementById("app"); if (n) n.remove();      // no answer from the server: the page of the account that just left goes at once
     if (a && lsGet(BYE)) a.innerHTML = `<div class="empty" role="status"><b>Signed out on this device</b>The server can't be reached right now. You can sign in again when it's back.</div>`;
@@ -204,8 +345,7 @@
       S.signedOut(true);
       await idb("kv", "readwrite", s => s.delete(IDBKeyRange.bound("files:", "files;"))).catch(() => { });      // (what a stopped save had got)
       if (CACHE_OK) for (const k of await caches.keys()) if (k === "cs-data" || k === "cs-posters" || k.startsWith(EVP)) await caches.delete(k).catch(() => { });
-    } else { S.forget(); await idb("reads", "readwrite", s => s.clear()).catch(() => { }); await refresh(); }
-    try { for (const k of Object.keys(localStorage)) if (/^(cs:(note|odds|recent)|cyberscout:(picks|cmp):)/.test(k) && !/^cyberscout:picks:unsaved:/.test(k)) localStorage.removeItem(k); } catch (e) { }
+    } else { S.forget(); forgetPages(); await idb("reads", "readwrite", s => s.clear()).catch(() => { }); await refresh(); }
     if (CS.apiFresh) CS.apiFresh();
     if (had) toast(`An admin closed this account, so its copy of the data is gone from this ${DEV}.`, { kind: "warn", ms: 20000 });
   };
@@ -325,7 +465,9 @@
       ? `The main pages of a competition are kept by themselves. For match replays and plans too, use “Save this event on this ${DEV}” in the connection menu while you're online.` : "A browser only keeps pages on an https address."}`;
   };
   /** one phrasing per mode for "your change is queued" (toasts, notes, robot corrections; CLIENT-28) */
-  S.queuedMsg = () => S.mode === "client" ? "Saved on this computer. It's sent when the server is back." : "Saved on this device. It's sent when the connection to the server is back.";
+  S.queuedMsg = () => S.mode === "client" ? "Saved on this computer. It's sent when the server is back."
+    : OB.some(Q.loose) ? `This ${DEV} couldn't store it (is it full?). Keep this page open: it's sent from here when the connection is back.`
+    : "Saved on this device. It's sent when the connection to the server is back.";
   /** how the last CS.app read of `path` was answered: {at (ms), saved: true when it came from the copy on this device} */
   const RINFO = new Map();
   S.readInfo = path => RINFO.get(path) || null;
@@ -349,7 +491,6 @@
   const READ_OK = /^(events|sync\/events|events\/[^/?]+\/(notes\?[^#]*|picklists(\/[\w-]+)?|overrides))$/;
   const QUEUE_OK = [/^events\/[^/]+\/notes$/, /^notes\/\d+(\/restore)?$/, /^events\/[^/]+\/picklists\/[\w-]+$/,
     /^events\/[^/]+\/overrides\/[^/]+$/, /^events\/[^/]+\/override-requests\/[^/]+\/(approve|reject)$/];
-  const INFLIGHT = new Set();       // keys of the changes on their way right now (the outbox leaves those alone)
   // no answer, or the session ended there: neither says anything about the change or the data, so go on with what's here
   const away = e => netErr(e) || e.status === 401;
   const netErr = e => !e.status || e.status === 502 || e.status === 503 || e.status === 504 || !!(e.data && e.data.offline);
@@ -370,49 +511,52 @@
     if (!CS.session && S.mode === "browser") there(3000).then(() => { if (cantReach()) CS.reauth(); }, () => markFail());
     return s;
   };
+  /** who is signed in here, asked now. The token of the session goes with it; somebody else (another tab signed in) = this page starts over */
+  async function whoNow() {
+    const r = await fetchT("app/v1/session", { cache: "no-store", credentials: "same-origin" }, 10000), s = r.ok && (r.headers.get("content-type") || "").includes("json") ? await r.json() : null;
+    if (!s) throw new Error("no answer");
+    if (s.user && CS.user && uidOf(s.user) === uidOf(CS.user)) { if (CS.session) CS.session.csrf = s.csrf; } else if (CS.user && !expired()) CS.reauth();
+    return s;
+  }
+  /** opts: headers, timeout (setup.js); quiet: the page says itself that it waits; for a picklist save {steps, base: {version, data}}
+   *  (picks.js); kept(): the change is on disk here, whatever happens next */
   CS.app = async function (method, path, body, opts) {
     if (method === "GET") return read(path, () => rawApp(method, path, body, opts));
-    const queueable = S.mode === "browser" && CS.platform && CS.user && QUEUE_OK.some(r => r.test(path));
-    if (!queueable) {
-      const web = S.mode === "browser", login = web && /^auth\/(login|key-login)$/.test(path);
+    const web = S.mode === "browser", can = web && CS.platform && QUEUE_OK.some(r => r.test(path));
+    if (can && !CS.user) throw Object.assign(new Error("Sign in first."), { status: 401 });       // (nobody's here: the cookie may be the next person's)
+    if (!can) {
+      const login = web && /^auth\/(login|key-login)$/.test(path);
       if (web && path === "auth/logout") { lsPut(BYE, "1"); return S.isOffline() ? null : S.bye(); }
       if (login) await S.bye();
+      // with the token of the session this page belongs to: when another tab signed somebody else in, the server says no
+      const as = () => web && !login && CS.user && CS.session && CS.session.csrf ? Object.assign({}, opts, { headers: Object.assign({ "X-CSRF-Token": CS.session.csrf }, opts && opts.headers) }) : opts;
+      const go = () => orGone(rawApp(method, path, body, as()));
       try {
-        const d = await orGone(rawApp(method, path, body, opts)); if (login) lsPut(BYE, null);
+        const tok = CS.session && CS.session.csrf;
+        const d = await go().catch(async e => {
+          if (!web || login || e.status !== 403 || !CS.user) throw e;
+          const me = uidOf(CS.user), s = await whoNow().catch(() => null);
+          if (s && s.user && uidOf(s.user) !== me) throw new Error("Someone else is signed in on this device now, so that wasn't done.");
+          if (!s || !s.user || s.csrf === tok) throw e;
+          return go();
+        });
+        if (login) lsPut(BYE, null);
         if (S.mode === "client" && d && d.queued) { refresh(); if (!(opts && opts.quiet)) toast(S.queuedMsg(), { kind: "warn" }); }
         return d;
       } catch (e) { if (netErr(e) && !/^auth\//.test(path)) markFail(); throw e; }
     }
-    if (S.isOffline() || navigator.onLine === false || pendingMine().length) {      // keep the order: behind what's waiting
-      const it = await enqueue(method, path, body); flush(); return { queued: true, id: it.seq };
-    }
-    // on disk first, then on the wire: a page closed on a dead link loses nothing (OFF-6). Same key all along: if a try did
-    // arrive, the server replays its answer instead of applying the change twice.
-    const it = newItem(method, path, body), kept = store(it); let shown = false;
-    await Promise.race([kept, sleep(400)]);
-    const show = () => { if (shown) return; shown = true; OB.push(it); obChanged(); };
-    INFLIGHT.add(it.key);
-    const sent = rawApp(method, path, body, Object.assign({}, opts, { timeout: 25000, headers: Object.assign({ "Idempotency-Key": it.key }, opts && opts.headers) }))
-      .then(d => ({ d }), e => ({ e }));
-    const done = sent.then(async r => {
-      await Promise.race([kept, sleep(2000)]);
-      INFLIGHT.delete(it.key);
-      if (r.e && (away(r.e) || (shown && r.e.status === 429))) {
-        // (a request that never left this device isn't a try: the next save of the same list may still replace it)
-        if (r.e.status !== 401 && navigator.onLine !== false) backoff(it, netErr(r.e) ? "Couldn't reach the server" : r.e.message);
-        if (netErr(r.e)) markFail();
-        show(); askSync(); scheduleFlush(); return { queued: true, id: it.seq };
-      }
-      if (!shown) { await delIt(it); if (r.e) throw r.e; markOk(); return r.d; }          // in time: the page gets the server's own answer
-      const res = r.e ? await refused(it, r.e.status, r.e.data) : (await accepted(it, r.d), null);       // late: like a change sent from the outbox
-      sentToast(res ? 0 : newlySent([it.key]), res === "conflict" ? 1 : 0, res === "failed" ? 1 : 0); obChanged(); flush(true);
-      return { queued: true, id: it.seq };
-    });
-    done.catch(() => { });
-    const first = await Promise.race([done.then(d => ({ d }), e => ({ e })), sleep(2000)]);
-    if (!first) { show(); return { queued: true, id: it.seq }; }
-    if (first.e) throw first.e;
-    return first.d;
+    // written down first, then sent: a page closed on a dead link loses nothing (OFF-6)
+    const o = opts || {}, live = !S.isOffline() && navigator.onLine !== false; let told = null;
+    const answer = live ? new Promise(res => { told = res; }) : null;
+    const it = await Q.add(Object.assign({ key: csUuid(), uid: uidOf(CS.user), name: who(CS.user), method, path, body, at: Date.now(), state: "pending", tries: 0, next: 0 },
+      o.steps ? { steps: o.steps, base: { version: o.base.version, data: o.base.data } } : {}), told);
+    if (o.kept && !Q.loose(it)) o.kept();
+    flush();
+    // the page waits 2 s for the server's own answer, then it goes on
+    const r = live && await Promise.race([answer, sleep(2000).then(() => Q.quit(it.key, told) ? null : answer)]);
+    if (!r) { await Q.look(); askSync(); return { queued: true, id: it.seq }; }
+    if (r.e) throw r.e;
+    return r.d;
   };
   /** does the server answer a small question? (one at a time for everybody who wants to know) */
   let small = null;
@@ -444,10 +588,47 @@
   }
 
   // ================================================================ outbox (browser mode)
-  const pendingMine = () => OB.filter(x => (x.state === "pending" || x.state === "sending") && x.uid === uidOf(CS.user));
-  const attention = () => OB.filter(x => x.state === "failed" || x.state === "conflict");
-  S.pending = f => S.mode === "browser" ? OB.filter(x => x.state !== "failed" && x.state !== "conflict" && x.uid === uidOf(CS.user) && (!f || f(x)))
-    : COB.filter(x => !f || f(x));
+  let TAB = null;
+  const Q = csOutbox({ db, uid: () => uidOf(CS.user), ask: whoNow,
+    token: uid => uid === uidOf(CS.user) && CS.session && CS.session.csrf || "",
+    send: (x, token) => rawApp(x.method, x.path, x.body, { timeout: 25000, headers: { "Idempotency-Key": x.key, "X-CSRF-Token": token } })
+      .then(d => d == null && x.method !== "DELETE" ? { status: 0, why: "no answer from Cyber-Scout" } : { status: 200, d },
+        e => netErr(e) ? { status: 0, why: "Couldn't reach the server" } : { status: e.status, d: e.data, e, why: CS.writeErr ? CS.writeErr(e) : e.message }),
+    /** this tab, also after a reload */
+    get tab() { return S.tab; },
+    seen, done });
+  let obSig = "", obAll = "", obQuiet = false;
+  /** the queue as it is now. A change whose page still waits for the answer isn't "waiting", as far as anyone can see */
+  function seen(l) {
+    OB = l.filter(x => !Q.waiting(x));
+    const all = l.map(x => x.key + x.state).join();
+    if (all !== obAll && !obQuiet) lsPut("cs:ob", String(Date.now()));        // (other tabs look again: "storage" below)
+    obAll = all;
+    const sig = JSON.stringify(OB.map(x => [x.key, x.state, x.tries, Q.sending(x)]));
+    if (sig === obSig) return;
+    obSig = sig; obChanged();
+  }
+  const lookAgain = async () => { obQuiet = true; try { await Q.look(); } finally { obQuiet = false; } };
+  let tally = null;
+  function done(kind, x, r, told) {
+    if (r.status > 0 && r.status < 500) markOk(); else if (!r.status) markFail();
+    if (told || kind === "again" || kind === "wait" || kind === "theirs" || kind === "gone") return;
+    if (!tally) { tally = { sent: 0, conflict: 0, failed: 0 }; setTimeout(function say() { if (OB.some(Q.sending)) return setTimeout(say, 300); const t = tally; tally = null; sentToast(t.sent, t.conflict, t.failed); }, 300); }
+    tally[kind]++;
+    if (kind === "sent") document.dispatchEvent(new CustomEvent("cs:sent", { detail: { path: x.path, method: x.method, data: r.d } }));
+  }
+  const mineOB = () => OB.filter(x => x.uid === uidOf(CS.user));
+  const pendingMine = () => mineOB().filter(x => x.state === "pending");
+  const attention = () => mineOB().filter(x => x.state !== "pending");
+  /** changes by people who aren't signed in here now: [{name, n}] */
+  const others = () => {
+    if (S.mode === "client") return (S.status && S.status.outbox_others) || [];
+    const by = {}; for (const x of OB) if (x.uid !== uidOf(CS.user)) (by[x.uid] = by[x.uid] || { name: x.name || "someone else", n: 0 }).n++;
+    return Object.values(by);
+  };
+  /** this tab, also after a reload: who holds an outbox entry, whose a step of picks.js is */
+  Object.defineProperty(S, "tab", { get() { if (!TAB) try { TAB = sessionStorage.getItem("cs:tab"); if (!TAB) sessionStorage.setItem("cs:tab", TAB = csUuid()); } catch (e) { TAB = TAB || csUuid(); } return TAB; } });
+  S.pending = f => (S.mode === "browser" ? pendingMine() : COB).filter(x => !f || f(x));
   // client mode: the Client's changes (GET client/v1/outbox: waiting, conflicts, rejected, held for another server).
   // COB = the ones still to be sent here, in the browser outbox's shape, so pages can draw them (S.pending)
   const CL = { items: null, at: 0, sig: "" };
@@ -470,116 +651,21 @@
   }
   /** every change on this device / computer that isn't accepted yet, one shape for both modes (sheet + Settings) */
   function changeList() {
-    if (S.mode !== "client") return OB.filter(x => x.uid === uidOf(CS.user)).map(x => Object.assign({}, x, { ref: "b" + x.seq }));
+    if (S.mode !== "client") return mineOB().map(x => Object.assign({}, x, { ref: "b" + x.seq }, Q.sending(x) ? { state: "sending" } : null));
     return (CL.items || []).filter(x => x.state !== "sent").map(x => { const r = x.response;
       return { ref: "c" + x.id, id: x.id, method: x.method, path: String(x.path || "").replace(/^\/?app\/v1\//, ""), body: x.body,
         at: (x.created || Date.now() / 1000) * 1000, state: x.state === "queued" ? "pending" : x.state, tries: x.attempts || 0, error: x.error,
         current: (r && r.detail && typeof r.detail === "object" && r.detail.current) || null, server: x.server, held: cHeld(x) }; });
   }
-  const loadOB = () => idb("outbox", "readonly", s => s.getAll()).then(l => (l || []).sort((a, b) => a.seq - b.seq), () => OB);
-  // (leaves out a change its page is still waiting on: not queued yet, as far as anyone can see)
-  const fromDisk = l => l.filter(x => !INFLIGHT.has(x.key) || OB.some(y => y.seq === x.seq)).map(x => Object.assign(OB.find(y => y.seq === x.seq) || {}, x));
-  const saveIt = it => idb("outbox", "readwrite", s => s.put(Object.assign({}, it))).catch(() => { });
-  const delIt = it => { OB = OB.filter(x => x.seq !== it.seq); return idb("outbox", "readwrite", s => s.delete(it.seq)).catch(() => { }); };
   function obChanged() { paint(); document.dispatchEvent(new CustomEvent("cs:outbox")); }
-  const newItem = (method, path, body) => ({ key: uuid(), method, path, body, at: Date.now(), uid: uidOf(CS.user), csrf: CS.csrf ? CS.csrf() : "", state: "pending", tries: 0, next: 0 });
-  async function store(it) {
-    try { const seq = await idb("outbox", "readwrite", s => s.add(it)); it.seq = seq; }
-    catch (e) { it.seq = -Date.now(); }                     // no IndexedDB (private window): kept for this page only
-  }
   const askSync = () => { if (SW_OK) navigator.serviceWorker.ready.then(r => r.sync && r.sync.register("cs-outbox")).catch(() => { }); };
-  async function enqueue(method, path, body) {
-    const uid = uidOf(CS.user);
-    // a picklist save replaces an earlier one that was never tried: only the latest list matters
-    const prev = method === "PUT" && /\/picklists\//.test(path) && OB.find(x => x.state === "pending" && !x.tries && x.method === "PUT" && x.path === path && x.uid === uid);
-    if (prev) { prev.body = body; prev.at = Date.now(); await saveIt(prev); obChanged(); return prev; }
-    const it = newItem(method, path, body);
-    await store(it); OB.push(it); obChanged(); askSync();
-    return it;
-  }
   let flushT = 0;
-  function scheduleFlush() {
+  /** send what waits, unless it is known that nobody answers (the probe comes back here). hurry === true: also what is waiting for its next try */
+  async function flush(hurry) {
     clearTimeout(flushT);
-    const due = pendingMine().map(x => x.next || 0); if (!due.length) return;
-    flushT = setTimeout(flush, Math.max(1500, Math.min(...due) - Date.now()));
-  }
-  async function flush(manual) {
-    if (S.mode !== "browser" || FLUSHING || !CS.user || expired() || (CS.session && CS.session.offline && NET.state !== "online")) return;
-    // offline / server unreachable: don't even try (the probe flushes once it's back). A try would count against the
-    // change, and an untried picklist save can still be replaced by the next one (one save per list, CLIENT-6).
-    if (navigator.onLine === false || NET.state !== "online") return;
-    if (!pendingMine().some(x => manual || (x.next || 0) <= Date.now())) return scheduleFlush();
-    FLUSHING = true; paint();
-    let sent = 0, conflicts = 0, failed = 0;
-    const sentKeys = [];
-    const run = async () => {
-      OB = fromDisk(await loadOB());                         // the service worker may have sent some already
-      for (const it of pendingMine()) {
-        if (INFLIGHT.has(it.key)) break;                       // its own request is still out: it goes first
-        if (!manual && (it.next || 0) > Date.now()) continue;
-        it.state = "sending"; paint();
-        let r, d = null;
-        try {
-          r = await fetchT("app/v1/" + it.path, { method: it.method, credentials: "same-origin", cache: "no-store",
-            headers: Object.assign({ "Idempotency-Key": it.key, "X-CSRF-Token": (CS.csrf && CS.csrf()) || it.csrf || "" }, it.body !== undefined ? { "Content-Type": "application/json" } : {}),
-            body: it.body !== undefined ? JSON.stringify(it.body) : undefined }, 25000);
-        } catch (e) {
-          if (navigator.onLine === false) it.state = "pending";       // never left this device: not a try
-          else backoff(it, "Couldn't reach the server");
-          markFail(); break;
-        }
-        if (r.status !== 204) { try { d = await r.json(); } catch (e) { } }
-        if (r.ok) { sent++; sentKeys.push(it.key); await accepted(it, d); continue; }
-        if (r.status === 401) { it.state = "pending"; await saveIt(it); if (CS.reauth) CS.reauth(); break; }
-        if (r.status >= 500 || r.status === 408 || r.status === 429) { backoff(it, errText(d, r.status)); if (r.status >= 502) markFail(); break; }
-        if (await refused(it, r.status, d) === "conflict") conflicts++; else failed++;
-      }
-    };
-    // no Web Lock with the service worker's Background Sync: both send with the same Idempotency-Key, so a change
-    // sent twice is answered from the server's replay store (or 429 while the first is still running), never applied twice
-    try { await run(); }
-    catch (e) { console.warn("outbox:", e); }
-    finally {
-      FLUSHING = false;
-      for (const x of OB) if (x.state === "sending") x.state = "pending";
-    }
-    sentToast(newlySent(sentKeys), conflicts, failed);
-    obChanged(); scheduleFlush();
-  }
-  /** the server took a queued change */
-  async function accepted(it, d) {
-    await delIt(it); markOk();
-    await rebaseAfter(it, d);
-    document.dispatchEvent(new CustomEvent("cs:sent", { detail: { path: it.path, method: it.method, data: d } }));
-  }
-  /** ... or said no: "conflict" (someone else saved the picklist meanwhile: it asks) or "failed" (what was written is kept) */
-  async function refused(it, status, d) {
-    const cur = status === 409 && d && d.detail && d.detail.current;
-    if (cur && /\/picklists\//.test(it.path)) { it.state = "conflict"; it.current = cur; }
-    else { it.state = "failed"; it.error = CS.writeErr ? CS.writeErr({ status, message: errText(d, status) }) : errText(d, status); }
-    it.status = status; await saveIt(it);
-    return it.state;
-  }
-  /** a picklist save was accepted: later queued saves of the same list made on top of it (same base_version, i.e.
-   *  offline after it) now build on the version it created instead of conflicting with it (CLIENT-2). Not when the server put
-   *  it together with someone else's list: then the later one is compared with what it was made from, so theirs stays. */
-  const plOwn = x => { x = x || {}; return JSON.stringify([[...(x.stars || [])].sort(), [...(x.dnp || [])].sort(), x.order || [], Object.entries(x.weights || {}).sort()]); };
-  async function rebaseAfter(it, d) {
-    if (it.method !== "PUT" || !/\/picklists\//.test(it.path) || !d || d.version == null || plOwn(d.data) !== plOwn(it.body && it.body.data)) return;
-    const base = it.body && it.body.base_version;
-    for (const x of OB) if (x.path === it.path && x.seq > it.seq && x.body && x.state === "pending" && x.body.base_version === base) {
-      x.body = Object.assign({}, x.body, { base_version: d.version });
-      if (x.tries) x.key = uuid();          // tried before with the old body: the server must not replay that answer
-      await saveIt(x);
-    }
-  }
-  // the page and the service worker's Background Sync may both send (and both report) the same change: count each once
-  const SENT = new Map();
-  function newlySent(keys) {
-    const now = Date.now(); let n = 0;
-    for (const [k, t] of SENT) if (now - t > 600000) SENT.delete(k);
-    for (const k of keys || []) if (k && !SENT.has(k)) { SENT.set(k, now); n++; }
-    return n;
+    if (S.mode !== "browser" || !CS.user || expired() || NET.state !== "online" || navigator.onLine === false) return;
+    await Q.pump(hurry === true);
+    const t = Q.due(); if (t) { clearTimeout(flushT); flushT = setTimeout(flush, Math.max(1500, t - Date.now())); }
   }
   /** one toast for a flush: "3 changes sent · 1 needs your choice" */
   function sentToast(sent, conflicts, failed) {
@@ -590,30 +676,26 @@
     const att = conflicts || failed;
     toast(parts.join(" · ") + ".", att ? { kind: conflicts ? "warn" : "bad", action: "Review", fn: openSheetFromToast } : { kind: "good" });
   }
-  function backoff(it, why) {
-    it.state = "pending"; it.tries = (it.tries || 0) + 1; it.error = why;
-    it.next = Date.now() + Math.min(300000, 2000 * 2 ** it.tries) * (0.75 + Math.random() * 0.5);
-    saveIt(it);
-  }
   async function obAct(seq, act) {
     const it = OB.find(x => x.seq === seq); if (!it) return;
     if (act === "discard") {
       if (it.body && it.body.text && !confirm("Discard this change? What you wrote is deleted from this device.")) return;
-      await delIt(it); obChanged(); return;
+      return void await Q.edit(seq, () => null);
     }
-    if (act === "theirs" && it.current) {
+    const cur = it.current, base = cur && { version: cur.version, data: cur.data };
+    // whose order (or weights) stays; the marks made here go on top of their list either way
+    if (cur && it.steps) { const steps = plPick(cur, it.steps, act === "mine" ? plNorm(it.body.data) : null); await Q.edit(seq, () => steps.length ? { steps, base, body: plRedo(base, steps) } : null); }
+    else if (cur && act === "theirs") {
       const m = /^events\/([^/]+)\/picklists\//.exec(it.path), ev = m && decodeURIComponent(m[1]);
-      if (ev && CS.picklist) CS.picklist.adopt(ev, it.current);
-      await delIt(it); obChanged();
-      toast(`Using the picklist ${who(it.current.updated_by)} saved.`);
+      if (ev && CS.picklist) CS.picklist.adopt(ev, cur);
+      await Q.edit(seq, () => null);
+      toast(`Using the picklist ${who(cur.updated_by)} saved.`);
       if (ev && new RegExp(`^#/${ev}/(selection/)?picklist`).test(location.hash)) route(false);
       return;
     }
-    // save mine over theirs (replaces their list: the card said what that removes) / retry: a new key, so the server
-    // doesn't replay its earlier answer
-    if (act === "mine" && it.current) it.body = Object.assign({}, it.body, { base_version: it.current.version });
-    Object.assign(it, { key: uuid(), state: "pending", tries: 0, next: 0, error: null, current: null, status: null });
-    await saveIt(it); obChanged(); flush(true);
+    // "mine" for a save without steps (from an older page) replaces their list: the card said what that removes
+    else await Q.edit(seq, y => ({ body: cur && act === "mine" ? Object.assign({}, y.body, { base_version: cur.version }) : y.body }));
+    flush(true);
   }
   /** what a queued request is, in words */
   function obLabel(it) {
@@ -826,7 +908,7 @@
   }
   S.ctl = ctl;
   S.clientLogin = async (username, password) => { await ctl("POST", "login", { username, password }, 30000); await refresh(); };
-  S.clientLogout = async () => { await ctl("POST", "logout", {}); S.forget(); await refresh(); };
+  S.clientLogout = async () => { await ctl("POST", "logout", {}); S.forget(); forgetPages(); await refresh(); };
   let pollT = 0, lastErrs = "", GONE = false, KEYFLOW = false;      // GONE: the Client was stopped / uninstalled from this page
   async function refresh() {
     if (S.mode !== "client" || GONE) return S.status;
@@ -889,25 +971,31 @@
     if (navigator.onLine === false) setNet("offline", false);
     addEventListener("online", () => { probeN = 0; probe(); flush(); });
     addEventListener("offline", () => setNet("offline"));
-    addEventListener("pagehide", () => { if (INFLIGHT.size || pendingMine().length) askSync(); });      // closed too soon: the service worker sends the rest
+    addEventListener("pagehide", () => { if (Q.due() || OB.length) askSync(); });      // closed too soon: the service worker sends the rest
+    addEventListener("storage", e => {
+      if (e.key === "cs:ob") lookAgain();
+      // another tab signed out, or somebody else in: this page isn't theirs
+      else if (e.key === "cs:sync:user" && CS.user && !expired()) { let u = null; try { u = JSON.parse(e.newValue || "null"); } catch (x) { } if (uidOf(u) !== uidOf(CS.user)) CS.reauth(); }
+    });
+    addEventListener("beforeunload", e => { if (OB.some(Q.loose)) e.preventDefault(); });       // (only this page has them)
     addEventListener("focus", () => { if (NET.state !== "online") probeSoon(0); else flush(); });
+    if (SW_OK) navigator.serviceWorker.addEventListener("message", e => {
+      const m = e.data || {};
+      if (m.type === "cs-net") m.ok ? markOk() : markFail();
+      else if (m.type === "cs-data") newer();
+      else if (m.type === "cs-release" && /^\w+$/.test(m.v) && m.v !== VER) navigator.serviceWorker.register("sw.js?v=" + m.v, { scope: "./" }).catch(() => { });      // it fetches the new release; the next page opens with it
+      else if (m.type === "cs-outbox") lookAgain().then(() => {           // it sent some while the page was away
+        for (const x of m.done || []) document.dispatchEvent(new CustomEvent("cs:sent", { detail: x }));
+        sentToast((m.done || []).length, m.conflicts || 0, m.failed || 0);
+      });
+    });
     document.addEventListener("visibilitychange", () => { if (document.hidden) return; if (NET.state !== "online") probeSoon(0); else { flush(); refreshSaved(); } });
     setInterval(() => { paint(); refreshSaved(); }, 60000);
-    try { OB = fromDisk(await loadOB()); SAVED = (await kvGet("saved")) || {}; } catch (e) { }
+    await lookAgain(); SAVED = (await kvGet("saved")) || {};
     SAVED_READY = true; paint(); setTimeout(() => { flush(); refreshSaved(); }, 4000);
     const coreSoon = () => { clearTimeout(coreT); coreT = setTimeout(keepCore, 6000); };      // (the page itself loads first)
     addEventListener("cs:route", coreSoon); coreSoon();       // the first page may have come before this listener
     if (SW_OK) {
-      navigator.serviceWorker.addEventListener("message", e => {
-        const m = e.data || {};
-        if (m.type === "cs-net") m.ok ? markOk() : markFail();
-        else if (m.type === "cs-data") newer();
-        else if (m.type === "cs-outbox") loadOB().then(l => {
-          OB = fromDisk(l); obChanged();
-          const n = Array.isArray(m.keys) ? newlySent(m.keys) : 0;          // (an older worker sends only a count: no toast)
-          if (n || m.conflicts || m.failed) sentToast(n, m.conflicts || 0, m.failed || 0);
-        });
-      });
       const warm = () => {
         const c = navigator.serviceWorker.controller; if (!c) return;
         const urls = performance.getEntriesByType("resource").map(e => e.name).filter(u => /\/fonts\/[\w.-]+\.woff2?$|\/field\.jpg$|\/api\/[\w./-]+\.json$/.test(u));      // (its data too: the first page someone opens must open again offline)
@@ -953,7 +1041,7 @@
     if (NET.state === "unreachable") return { k: "down", t: (narrow.matches && dataAt() ? "No server" : "Server unreachable") + age(dataAt()) + w, s: n ? `Unreachable · ${n}` : "Unreachable", d: "The Cyber-Scout server isn't answering. Pages show saved data.", att };
     if (signedOut) return { k: "signedout", t: "Signed out", s: "Signed out", d: "Sign in to see your team's data." };
     if (expired()) return { k: "signedout", t: "Signed out" + w, s: "Signed out", d: `The server signed this ${DEV} out. Pages show the copy kept here.`, att };
-    if (FLUSHING) return { k: "sync", t: `Sending ${plural(n, "change")}…`, s: `Sending ${n}`, d: "Sending what you changed while offline.", att };
+    if (OB.some(Q.sending)) return { k: "sync", t: `Sending ${plural(n, "change")}…`, s: `Sending ${n}`, d: "Sending what you changed while offline.", att };
     if (NET.slow && asof) return { k: "slow", t: "Slow connection" + age(asof) + w, s: "Slow", d: "The server answers slowly, so this page shows the copy kept here. It's replaced when the answer comes.", att };
     if (n) return { k: "online", t: `Online · ${plural(n, "change")} waiting`, s: "Online", d: "Changes made offline are sent in a moment (or use Send now).", att };
     const last = Math.max(NET.lastFresh, NET.lastSync);
@@ -1173,7 +1261,7 @@
           ${st.server ? `<dl class="cx-dl"><div><dt>Server</dt><dd>${esc(S.host(alt || st.server))}${alt ? ` <span class="muted small">(another address of it: ${esc(S.host(st.server))} isn't answering)</span>` : ""}</dd></div><div><dt>Last sync</dt><dd>${st.last_sync ? `${esc(clock(st.last_sync * 1000))} (${agoTxt(st.last_sync * 1000)})` : "not yet"}</dd></div>
             <div><dt>On this computer</dt><dd>${plural(ev.length, "competition")} · ${fmtB(clientBytes(st).total)}</dd></div><div><dt>Changes waiting</dt><dd>${st.outbox || 0}${att ? ` · ${att} need${att === 1 ? "s" : ""} your choice` : ""}</dd></div></dl>` : ""}
           ${progress(p)}
-          ${items.length ? `<section class="cx-sec"><h3>Changes on this computer <span class="cx-n">${items.length}</span></h3><ul class="cx-ob">${items.map(obItem).join("")}</ul></section>` : ""}
+          ${items.length ? `<section class="cx-sec"><h3>Changes on this computer <span class="cx-n">${items.length}</span></h3><ul class="cx-ob">${items.map(obItem).join("")}</ul></section>` : ""}${othersLine()}
           <div class="cx-acts">${st.server && st.signed_in ? `<button type="button" class="primary" data-act="sync"${st.syncing || !st.online ? " disabled" : ""}>Sync now</button>` : ""}
             <a class="cmp-btn" href="#/${st.server ? "settings" : "connect"}">${st.server ? "Connection settings" : "Connect to a server"}</a>
             ${st.signed_in && CS.addDevice ? `<button type="button" data-act="adddev">Add another device</button>` : ""}</div>${updHtml()}`;
@@ -1220,8 +1308,8 @@
   const clientBytes = st => { const g = (st && st.storage) || {}, ev = (st && st.events) || [];
     const data = g.api_bytes != null ? g.api_bytes : ev.reduce((a, e) => a + (e.bytes || 0), 0), media = g.media_bytes != null ? g.media_bytes : ev.reduce((a, e) => a + (e.media_bytes || 0), 0);
     return { data, media, web: g.web_bytes || 0, total: data + media + (g.web_bytes || 0) }; };
-  /** changes on this computer the server hasn't got: waiting, held for another server, conflicts and rejected ones */
-  const unsent = st => (st.outbox || 0) + (st.outbox_held || []).reduce((a, h) => a + (h.n || 0), 0) + clientAtt(st);
+  /** changes on this computer the server hasn't got: waiting, held for another server, conflicts and rejected ones, other people's */
+  const unsent = st => (st.outbox || 0) + (st.outbox_held || []).reduce((a, h) => a + (h.n || 0), 0) + clientAtt(st) + others().reduce((a, o) => a + o.n, 0);
   /** the login item the Client installer made (status.install.autostart), in words */
   const AUTOSTART = {
     launchagent: { item: "the login item (LaunchAgent)", when: "when you next log in to this Mac", line: "Starts when you log in to this Mac (a LaunchAgent)." },
@@ -1273,10 +1361,12 @@
       <button type="button" class="danger" data-act="remove" data-ev="${esc(r.ev)}" data-focus="rm-${esc(r.ev)}">Remove</button></li>`).join("")}</ul>` : "";
     const mine = changeList();
     const ob = mine.length ? `<section class="cx-sec"><h3>Changes on this device <span class="cx-n">${mine.length}</span></h3><ul class="cx-ob">${mine.map(obItem).join("")}</ul>
-      ${pendingMine().length ? `<div class="cx-acts"><button type="button" data-act="send" data-focus="send"${FLUSHING || NET.state === "offline" ? " disabled" : ""}>Send now</button></div>` : ""}</section>` : "";
+      ${pendingMine().length ? `<div class="cx-acts"><button type="button" data-act="send" data-focus="send"${OB.some(Q.sending) || NET.state === "offline" ? " disabled" : ""}>Send now</button></div>` : ""}</section>` : "";
     return `${stLine(p)}${p.k === "sync" && !job ? progress(p) : ""}
-      <section class="cx-sec"><h3>Offline copy</h3>${copy}${oth}<p class="cx-note cx-store" data-part="storage">${STORE.html}</p></section>${ob}`;
+      <section class="cx-sec"><h3>Offline copy</h3>${copy}${oth}<p class="cx-note cx-store" data-part="storage">${STORE.html}</p></section>${ob}${othersLine()}`;
   }
+  /** what other people changed here and still waits: theirs to send, so this page only says so */
+  const othersLine = () => others().map(o => `<p class="cx-note">${plural(o.n, "change")} by ${esc(o.name)} ${o.n === 1 ? "waits" : "wait"} on this ${DEV}, sent when they sign in here again.</p>`).join("");
   const andList = l => l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`;
   /** what differs between my picklist and theirs ({stars, dnp, order, weights, taken, tiers}; a list from before taken / tiers has none) */
   function plDiff(mine, theirs) {
@@ -1302,6 +1392,11 @@
     const out = [me ? `You saved a newer version of the picklist${when} (on another device or tab), after the one this change started from.`
       : `${who(cur.updated_by)} saved the picklist${when}, after the version your change started from.`];
     if (d.same) { out.push("Both lists are the same now: either choice keeps it."); return out; }
+    if (it.steps) {      // (made in this browser: the stars and marks go on top of either)
+      out.push(`Only the ${d.wts ? d.ord ? "order and the weights" : "weights" : "order"} can't be put together: choose yours or ${me ? "that version's" : "theirs"}. Stars, do-not-picks, taken teams and first or second picks from both stay either way.`);
+      out.push(`${me ? "That version" : "Their version"} stays in the picklist's history.`);
+      return out;
+    }
     const both = !!b.base_marks || !(b.data && (b.data.taken || b.data.tiers)), marks = d.myMarks.length || d.theirMarks.length;
     const mine = [...d.theirsOnly, ...(both ? [] : d.theirMarks)], parts = [mine.length ? `removes ${th} ${andList(mine)}` : "", d.ord ? `replaces ${th} dragged order with yours` : "", d.wts ? `replaces ${th} weights with yours` : ""].filter(Boolean);
     const theirs = [...d.mineOnly, ...d.myMarks, d.ord ? "dragged order" : "", d.wts ? "weights" : ""].filter(Boolean);
@@ -1318,6 +1413,7 @@
     const why = it.held ? [`Written while this computer was connected to ${S.host(it.server)}. It's sent only there, when you switch back to that server.`]
       : pick ? conflictText(it)
       : it.state === "failed" || it.state === "conflict" ? [it.error || ""]
+      : S.mode === "browser" && Q.loose(it) ? [`This ${DEV} couldn't store it. Keep this page open until it's sent.`]
       : it.tries ? [S.mode === "client" ? `Tried ${plural(it.tries, "time")}${it.error ? ` (${it.error})` : ""}; it's sent when the server answers.`
         : `Tried ${plural(it.tries, "time")}; trying again ${it.next > Date.now() ? "in " + Math.max(1, Math.round((it.next - Date.now()) / 1000)) + " s" : "soon"}.`] : [];
     const del = `<button type="button" class="danger" data-act="discard" data-ref="${r}">Discard</button>`;
@@ -1547,6 +1643,7 @@
       const items = changeList();
       ob.innerHTML = !st.outbox && !items.length ? `<span class="muted">Nothing waiting. Changes made offline wait here until the server is back.</span>`
         : `<ul class="cx-ob">${items.map(obItem).join("")}</ul>${st.outbox && !items.length ? `<span class="muted">${plural(st.outbox, "change")} waiting.</span>` : ""}`;
+      ob.innerHTML += othersLine();
     }
     // ---- This app: Stop / Uninstall (POST client/v1/quit | uninstall). Redrawn only when what it shows changes, so the
     // buttons don't move under a pointer or lose keyboard focus on every status poll.
@@ -1727,15 +1824,16 @@
 
   // ================================================================ #/connect: Cyber-Scout Client, first run (or "Change server")
   // Two ways in: a connection key (connects and signs in, one step) or the server address (then the sign-in page).
-  // #/connect/key is the sign-in page's "Use a connection key"; #/connect?k=… (the Client installer) fills the key and
-  // runs it once (takeKeyLink).
+  // #/connect/key is the sign-in page's "Use a connection key"; #/connect?k=… (the Client installer) fills the key in. Any web page can
+  // open that address, so nothing happens with it until someone presses the button (SEC-1).
   CS.globalRoute("connect", async () => {
     crumbs([["Connect"]]); $updated.textContent = "";
     const st = S.status || {}, link = KEYLINK; KEYLINK = null;
     if (S.mode !== "client") return connectBrowser(link);
+    const here = st.signed_in ? who(st.user || CS.user) : "";
     const logo = document.querySelector(".sb-brand .logo");
     $app.innerHTML = `<div class="card authcard cx-onb">
-      <div class="cx-hero">${logo ? logo.outerHTML : ""}<div><h1>${st.server ? "Change server" : "Welcome to Cyber-Scout"}</h1>
+      <div class="cx-hero">${logo ? logo.outerHTML : ""}<div><h1>${link && here ? `You're signed in as ${esc(here)}` : st.server ? "Change server" : "Welcome to Cyber-Scout"}</h1>
         <div class="sub">${st.server ? `Connected to <b>${esc(S.host(st.server))}</b> now${st.signed_in && st.user && st.user.display_name ? ` as ${esc(st.user.display_name)}` : ""}.` : "This computer keeps a copy of your team's scouting data, so every page works even when the venue Wi-Fi doesn't."}</div></div></div>
       <form class="cx-key" novalidate>
         <h2 id="cxkh">${CS.icon("key", "ico")}Have a connection key?</h2>
@@ -1744,7 +1842,7 @@
         <input id="cxkin" class="csin cx-kin" name="key" aria-describedby="cxkd" placeholder="cyberscout:https://…#XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off">
         <div class="cx-res cx-kp"></div>
         <div class="cx-res" role="status" aria-live="polite" data-part="kres"></div>
-        <div class="cx-kgo"><button type="submit" class="primary">Connect and sign in</button></div>
+        <div class="cx-kgo actrow"><button type="submit" class="primary">Connect and sign in</button>${link && here ? `<a class="cmp-btn" href="#/">Stay signed in as ${esc(here)}</a>` : ""}</div>
       </form>
       <div class="cx-or"><span>or connect with the server address</span></div>
       <ol class="cx-steps"><li class="on"><span><b>Connect</b> to your team's Cyber-Scout server</span></li><li><span><b>Sign in</b> with your Cyber-Scout account</span></li><li><span><b>Sync</b>: the data downloads in the background</span></li></ol>
@@ -1774,7 +1872,7 @@
       try {
         const s = await test(); if (!s) return;
         const cur = S.status || {};
-        if (cur.server !== s) await ctl("PUT", "config", { server: s });
+        if (cur.server !== s) await ctl("PUT", "config", { server: s, confirm: true });
         await refresh();
         if (CS.reauth) CS.reauth();
       } catch (x) { say("bad", esc(x.message)); }
@@ -1785,23 +1883,23 @@
     const sayK = (cls, html) => { kres.className = "cx-res " + cls; kres.innerHTML = html; if (cls === "bad") kp.innerHTML = ""; };
     /** what the pasted key will do, before it's used (nothing while it doesn't parse: errors come on submit) */
     function preview() {
-      const v = kin.value.trim(), cur = (S.status || {}).server, p = v ? parseConn(v, cur) : null;
+      const v = kin.value.trim(), cur = (S.status || {}).server, p = v ? parseConn(v, cur) : null, move = cur && p && !cAddrs().includes(p.server);
       if (!p || p.error) { kp.innerHTML = ""; return p; }
-      const n = cur && cur !== p.server ? ((S.status || {}).outbox || 0) : 0;
+      const n = move ? ((S.status || {}).outbox || 0) : 0;
       kp.innerHTML = `${CS.icon("key", "ico")}<span>${p.bare ? `Signs in on <b>${esc(S.host(p.server))}</b>, this computer's server.`
-        : `Connects to <b>${esc(S.host(p.server))}</b>${cur && cur !== p.server ? ` instead of ${esc(S.host(cur))}` : ""} and signs in.`}${n ? ` ${plural(n, "change")} waiting for ${esc(S.host(cur))} ${n === 1 ? "stays" : "stay"} on this computer and ${n === 1 ? "goes" : "go"} only there.` : ""}</span>`;
+        : `Connects to <b>${esc(S.host(p.server))}</b>${move ? ` instead of ${esc(S.host(cur))}` : ""} and signs in.`}${here && !move ? ` This computer is then used by the person the key was made for, not by ${esc(here)}.` : ""}${move ? " Do that only if you know who runs it: it gets what you type here, and this computer runs its pages." : ""}${n ? ` ${plural(n, "change")} waiting for ${esc(S.host(cur))} ${n === 1 ? "stays" : "stay"} on this computer and ${n === 1 ? "goes" : "go"} only there.` : ""}</span>`;
       return p;
     }
     kin.addEventListener("input", () => { kin.removeAttribute("aria-invalid"); if (/bad/.test(kres.className)) sayK("", ""); preview(); });
     let busy = false;
-    async function useKey(fromLink) {
+    async function useKey() {
       if (busy) return;
       const p = preview() || parseConn("", null);
       if (p.error) { sayK("bad", `${CS.icon("warn", "ico")}<span>${esc(p.error)}</span>`); kin.setAttribute("aria-invalid", "true"); kin.focus(); return; }
       busy = KEYFLOW = true; kbtn.disabled = true; kin.readOnly = true;
       const was = (S.status || {}).server;
       try {
-        sayK("", `${fromLink ? "Using the key from the installer. " : ""}Checking ${esc(S.host(p.server))}…`);
+        sayK("", `Checking ${esc(S.host(p.server))}…`);
         const r = await ctl("POST", "test", { server: p.server }, 30000) || {};
         if (r.ok === false || r.error) {        // (no "Use http://…" button here: it would fill the key field)
           sayK("bad", `${CS.icon("warn", "ico")}<span>${esc(cap(errText({ error: r.error }, 0)) || "Couldn't connect.")}${r.suggest ? ` It answers at ${esc(r.suggest)}: ask your admin for a key with that address.` : ""} The key wasn't used.</span>`);
@@ -1809,7 +1907,7 @@
         }
         let changed = false;
         // (another address of the server it's connected to already is no change)
-        if (!cAddrs().includes(p.server)) { sayK("", `Connecting to ${esc(S.host(p.server))}…`); await ctl("PUT", "config", { server: p.server }); changed = true; await refresh(); }
+        if (!cAddrs().includes(p.server)) { sayK("", `Connecting to ${esc(S.host(p.server))}…`); await ctl("PUT", "config", { server: p.server, confirm: true }); changed = true; await refresh(); }
         sayK("", "Signing in…");
         let d = null;
         for (let i = 0; ; i++) {
@@ -1825,7 +1923,7 @@
       } catch (x) {
         const cs = S.status || {}, now = cs.server;
         // the install line was run again (an update): its key is used up, but this computer is signed in there already (CS-9)
-        if (fromLink && x.status === 401 && cAddrs().includes(p.server) && cs.signed_in) {
+        if (link && x.status === 401 && cAddrs().includes(p.server) && cs.signed_in) {
           await CS.refreshSession();
           toast(`Cyber-Scout is up to date on this computer. Still signed in as ${who(cs.user || CS.user)}.`, { kind: "good" });
           if (CS.afterAuth) CS.afterAuth(); else location.hash = "#/";
@@ -1835,7 +1933,7 @@
       }
       finally { busy = KEYFLOW = false; if (kbtn.isConnected) { kbtn.disabled = false; kin.readOnly = false; } }
     }
-    kf.onsubmit = e => { e.preventDefault(); useKey(false); };
-    if (link) { kin.value = link; useKey(true); } else kin.focus();
+    kf.onsubmit = e => { e.preventDefault(); useKey(); };
+    if (link) { kin.value = link; const p = preview(); if (p.error) sayK("bad", `${CS.icon("warn", "ico")}<span>${esc(p.error)}</span>`); else if (!here) kbtn.focus(); } else kin.focus();      // (signed in already: one stray Enter must not accept a link)
   });
 })();

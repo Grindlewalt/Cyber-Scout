@@ -168,6 +168,7 @@
   /** an admin closed the account this device was signed in to: its copy of the team's data goes (CS.sync.closed) */
   const closed = s => !!(s && !s.user && s.ended === "disabled" && CS.sync);
   function takeSession(s) {
+    if (CS.user && s.user && CS.user.id !== s.user.id) CS.closeSheets();          // (somebody else now: what the last person had open isn't theirs)
     CS.session = s; CS.user = s.user;
     if (CS.setProcessing) CS.setProcessing(s.user && !s.offline ? s.processing : null);
   }
@@ -223,7 +224,8 @@
       if (closed(s2) && expired()) return CS.reauth();                          // (it ran out first, and the account was closed since)
       if (!s2.user && !expired()) return sessionOver(s2);
       if (s2.user && expired()) return CS.reauth();                             // (signed in again in another tab)
-      if (!s2.user || !CS.user || s2.user.id !== CS.user.id) return;            // switched: the next request handles it
+      if (!s2.user || !CS.user) return;
+      if (s2.user.id !== CS.user.id) return CS.reauth();                        // (somebody else signed in, in another tab)
       const lock = !!(CS.session && CS.session.lockdown) !== !!s2.lockdown;
       CS.session = Object.assign({}, CS.session, { lockdown: s2.lockdown, processing: s2.processing });
       if (lock) renderUserBox();
@@ -310,13 +312,21 @@
     }
   };
 
-  /** Sign out (toolbar, the phone's More sheet, My account). The Client asks first, as its Settings button does. */
+  /** Sign out (toolbar, the phone's More sheet, My account). It asks first when that costs something: the way back in (who came
+   *  by link has no password), changes the server doesn't have yet, or a whole computer's sync (the Client). */
   CS.signOut = async () => {
-    const cl = CS.sync && CS.sync.mode === "client";
-    if (cl && !confirm("Sign this computer out of the server? Saved data stays; syncing stops until you sign in again.")) return;
-    if (cl) { try { await CS.sync.clientLogout(); } catch (x) { } }
-    else { if (!expired()) try { await CS.app("POST", "auth/logout"); } catch (x) { } if (CS.sync) CS.sync.signedOut(); }
-    CS.user = null; CS.session = null; loaded = false; if (CS.setProcessing) CS.setProcessing(null); location.hash = "#/login";
+    const sy = CS.sync, cl = !!sy && sy.mode === "client", noPw = !!CS.user && CS.user.password_set === false, l = sy ? sy.pending() : [], n = l.length;
+    if (cl || noPw || n) {
+      const w = l.every(x => /(^|\/)notes(\/|$)/.test(x.path || "")) ? "note" : "change", dev = (sy && sy.device) || "device";
+      if (!await CS.ask({ title: "Sign out?", ok: "Sign out", cancel: "Stay signed in", danger: true, html:
+        `${noPw ? `<p><b>You'll need a new link from your admin to get back in</b>: this account has no password yet. Or <a href="#/account">set a password</a> first. Then the username <b>${esc(CS.user.username)}</b> and that password sign you in.</p>` : ""}
+        ${n ? `<p><b>${n} ${w}${n === 1 ? " hasn't" : "s haven't"} reached the server yet.</b> ${n === 1 ? "It stays" : "They stay"} on this ${dev} and ${n === 1 ? "goes" : "go"} out when you sign in here again.</p>` : ""}
+        ${cl ? "<p>This signs the whole computer out of the server. Saved data stays; syncing stops until somebody signs in again.</p>" : ""}` })) return;
+    }
+    if (cl) { try { await sy.clientLogout(); } catch (x) { } }
+    else { if (!expired()) try { await CS.app("POST", "auth/logout"); } catch (x) { } if (sy) sy.signedOut(); }
+    // (the session goes with the next page: until then the others see that somebody was here and drop what was that person's, e.g. notes.js)
+    CS.user = null; loaded = false; if (CS.setProcessing) CS.setProcessing(null); location.hash = "#/login";
   };
   function renderUserBox() {
     const el = document.getElementById("userbox"); if (!el) return;
@@ -463,7 +473,7 @@
   CS.globalRoute("account", async () => {
     crumbs([["My account"]]); $updated.textContent = "";
     if (!CS.user || expired()) { goLogin(); return; }
-    const u = CS.user, adm = u.role === "admin";
+    const u = CS.user, adm = u.role === "admin", first = u.password_set === false;      // first: came by link, never had a password of their own
     $app.innerHTML = `<h1>${esc(u.display_name || u.username)}</h1><div class="sub">Signed in as <b>${esc(u.username)}</b> · role <b>${esc(u.role)}</b> (${esc(ROLE_TIP[u.role])})</div>
       <div class="grid2" style="align-items:start;max-width:980px">
       <div class="stack">
@@ -474,15 +484,19 @@
         <button type="submit" class="primary">Save name</button><div class="cserr" aria-live="polite"></div><div class="csok" role="status" aria-live="polite"></div></form></div>` : ""}
       <div class="card acctcard"><h2>Sign out</h2><div class="note" style="margin:0 0 10px">${CS.sync && CS.sync.mode === "client" ? "Signs this computer's Cyber-Scout Client out of the server. Saved data stays." : "Signs this browser out. A competition you saved for offline use stays on this device."}</div>
         <button type="button" id="acout">Sign out</button></div></div>
-      <div class="card acctcard" id="acpw"><h2>${adm ? "Change password" : "Password"}</h2>
-      <form class="csform"><label>Current password<input name="current_password" type="password" autocomplete="current-password" placeholder="Blank if you have none"></label>
-        <label>New password <span class="hint">${adm ? "10+ characters" : "optional: 4+ characters, or leave both blank to sign in with just your username"}</span><input name="new_password" type="password" autocomplete="new-password" ${adm ? 'minlength="10" required' : 'minlength="4"'}></label>
-        <label>Repeat new password<input name="again" type="password" autocomplete="new-password"${adm ? " required" : ""}></label>
-        <button type="submit" class="primary">${adm ? "Change password" : "Save password"}</button><div class="cserr" aria-live="polite"></div><div class="csok" role="status" aria-live="polite"></div></form>
-      <div class="note">Changing your password signs you out everywhere else.${adm ? "" : " Without a password you can sign in only where your admin allows it (Admin → Teammates → Sign-in rules)."}</div></div></div>`;
+      <div class="card acctcard" id="acpw"><h2>${first ? "Set a password" : adm ? "Change password" : "Password"}</h2>
+      ${first ? `<div class="note" style="margin:0 0 10px">You have none yet, so only the devices you signed in on let you in. With one, the username <b>${esc(u.username)}</b> and this password sign you in anywhere.</div>` : ""}
+      <form class="csform"><input name="username" autocomplete="username" value="${esc(u.username)}" hidden>
+        ${first ? "" : `<label>Current password<input name="current_password" type="password" autocomplete="current-password" placeholder="Blank if you have none"></label>`}
+        <label>New password <span class="hint">${adm ? "10+ characters" : first ? "4+ characters" : "optional: 4+ characters, or leave both blank to sign in with just your username"}</span><input name="new_password" type="password" autocomplete="new-password" minlength="${adm ? 10 : 4}"${adm || first ? " required" : ""}></label>
+        <label>Repeat new password<input name="again" type="password" autocomplete="new-password"${adm || first ? " required" : ""}></label>
+        <button type="submit" class="primary">${adm && !first ? "Change password" : "Save password"}</button><div class="cserr" aria-live="polite"></div><div class="csok" role="status" aria-live="polite"></div></form>
+      ${first ? "" : `<div class="note">Changing your password signs you out everywhere else.${adm ? "" : " Without a password you can sign in only where your admin allows it (Admin → Teammates → Sign-in rules)."}</div>`}</div></div>`;
     form($app.querySelector("#acpw"), async (d, f) => {
       if ((d.new_password || d.again) && d.new_password !== d.again) throw fieldErr("again", "the new passwords don't match");
-      await CS.app("POST", "auth/password", { current_password: d.current_password || "", new_password: d.new_password || "" });
+      await CS.app("POST", "auth/password", { ...(first ? {} : { current_password: d.current_password || "" }), new_password: d.new_password || "" });
+      CS.user.password_set = !!d.new_password;
+      if (first) { CS.toast(`Password saved. You sign in as ${u.username} with it.`, { kind: "good" }); return route(false); }
       f.reset(); $app.querySelector("#acpw .csok").textContent = d.new_password ? "Password changed." : "Password removed: you sign in with just your username.";
     });
     if ($app.querySelector("#acname")) form($app.querySelector("#acname"), async (d, f) => {
@@ -530,7 +544,7 @@
           : `<div class="cmp-none">No ${esc(r.year)} event matches “${esc(v)}”. Try the city, or the event key from its TBA link (thebluealliance.com/event/<b>2026wasam</b>).</div>`;
       } catch (e) {
         if (my !== seq) return;
-        res.innerHTML = `<div class="cmp-none cserr" role="alert">${esc(e.status === 409 ? "Set your TBA Read API key first (the TBA key step / Admin → Settings): event lists come from The Blue Alliance." : CS.sentence(e.message))}</div>`;
+        res.innerHTML = `<div class="cmp-none cserr" role="alert">${esc(e.status === 409 ? "Save your Blue Alliance key first (its own setup step, or Admin → Settings): event lists come from The Blue Alliance." : CS.sentence(e.message))}</div>`;
       }
     }
     q.oninput = () => { clearTimeout(t); t = setTimeout(find, 220); };
@@ -552,7 +566,7 @@
   // An account, a key, a team number and one tap on its event; the last page is the live list of what works and what's left
   // (ready.js). What can wait isn't asked here: the season goal (Admin, Settings), a name for teammates (My account), more
   // events (the competition menu). The camera is set up by itself on the first video; the live list has the button when it isn't.
-  const STEPS = [["account", "Admin account"], ["tba", "TBA key"], ["team", "Team and event"], ["done", "Ready?"]];
+  const STEPS = [["account", "Admin account"], ["tba", "Blue Alliance key"], ["team", "Team and event"], ["done", "Ready?"]];
   const KEYS = STEPS.map(x => x[0]);
 
   // Until the admin finishes the wizard once (settings.setup_complete), it walks every step in order, even ones that
@@ -648,9 +662,10 @@
           ${CS.navItems.some(i => i.key === "machines") || CS.globalRoutes.machines ? `<li>${CS.icon("machines")}<div><b>Add a computer that helps</b><span>Optional: a laptop with a good graphics card tracks matches faster.</span></div><a class="cmp-btn" href="#/machines/add">Add</a></li>` : ""}
           ${ev && sy && sy.openSheet && sy.mode === "browser" ? `<li>${CS.icon("device")}<div><b>Save it on this ${esc(dev)}</b><span>${built ? "For a venue without Wi-Fi. The main pages are kept by themselves; this keeps every page."
             : "For a venue without Wi-Fi. The competition's pages are built first, by themselves; then its dashboard has a Save button."}</span></div>${built ? `<button type="button" class="cmp-btn" id="stpsave">Save</button>` : ""}</li>` : ""}
+          <li>${CS.icon("star")}<div><b>Say what you play for</b><span>Optional: a season goal, like District Championship. Rankings then shows how close you are.</span></div><a class="cmp-btn" href="#/admin/settings">Choose</a></li>
         </ul>${ev ? `<div class="controls"><a class="cmp-btn primary" href="#/${esc(ev.key)}">Open ${esc(ev.name || ev.key)}</a></div>` : ""}</section></div>`;
-      if (CS.readyStrip) for (const el of $app.querySelectorAll("[data-ready]")) CS.readyStrip(el, el.dataset.ready, { full: true });
-      if (CS.healthList) CS.healthList($app.querySelector("[data-health]"), { short: true });
+      if (CS.readyStrip) Promise.all([...$app.querySelectorAll("[data-ready]")].map(el => CS.readyStrip(el, el.dataset.ready, { full: true })))      // (first the event's line: the list leaves out what it says)
+        .then(() => { const el = $app.querySelector("[data-health]"); if (el) CS.healthList(el, { short: true }); });
       $app.querySelector("#stpdev").onclick = () => CS.addDevice();
       // (the connection menu saves the competition that is open)
       const sv = $app.querySelector("#stpsave"); if (sv) sv.onclick = () => { addEventListener("hashchange", () => setTimeout(() => sy.openSheet(), 400), { once: true }); location.hash = "#/" + ev.key; };

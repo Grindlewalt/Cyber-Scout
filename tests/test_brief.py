@@ -67,7 +67,7 @@ def test_message_says_the_plan_in_order_and_keeps_the_honesty_words():
     t = x["text"]
     assert len(t) < 1000 and t.startswith("Q9, ") and "We are RED, station 1." in t.split("\n")[0]
     want = ["Win 30% (EPA says 40%). Score 134 (64 to 220) vs 223 (150 to 300)", "WATCH: 4: about 120 of their 210 FUEL (57%), mostly shifts 2+4, from their end, our left bump.",
-            "AUTO: We likely lose it: 20% to win, 22 FUEL to 51. Our hub is then on in shifts 1+3 (2+4 if we win auto).", "DEFEND: 3 defends 4 in shifts 2+4", "[assumption]", "THEIR DEFENSE: Expect defense from 6.", "RP: ENERGIZED: us 80%, them >95%."]
+            "AUTO: We likely lose it: 20% to win, 22 FUEL to 51. Our hub is then on in shifts 1+3 (2+4 if we win auto).", "DEFEND: 3 defends 4 in shifts 2+4", "[assumption]", "THEIR DEFENSE: Expect it from 6.", "RP: ENERGIZED: us 80%, them >95%."]
     assert [t.index(w) for w in want] == sorted(t.index(w) for w in want)
     assert [r["side"] for r in x["b"]["robots"]] == ["them"] * 3 + ["us"] * 3 and "simulation" in x["html"]
 
@@ -91,6 +91,26 @@ def test_new_plan_fields_win_over_the_old_sentence():
     assert "Stopped in 2 of 5" in tags["5"] and not any("Stopped" in t for t in tags["6"])          # parked to shoot is no warning
 
 
+def test_the_first_screen_has_the_six_teams_and_the_text_every_partners_start():
+    p = plan()
+    p["queue"]["defend"]["when_alt"] = ["shift1", "shift3"]
+    p["robots"] = {"frc1": {"start": {"text": "left side", "n": 2, "of": 2}}, "frc2": {"start": {"text": "left side", "n": 1, "of": 1}}, "frc3": {"start": {"text": "either side", "n": 2, "of": 4}}}
+    x = run(TEXT.replace("return {", "const el = CS.matchBriefEl(b, { size: 'card' }).innerHTML; return { el,"), {f"{EV}/dashboard.json": dash(p)})["out"]
+    s = re.search(r'class="br-six.*?</div></div>', x["el"], re.S).group(0)
+    assert re.findall(r'href="#/2026xx/t/frc(\d+)"', s) == ["2", "3", "4", "5", "6"] and "With" in s and "Against" in s and x["el"].index("br-six") < x["el"].index("we win")
+    line = next(l for l in x["text"].split("\n") if l.startswith("STARTS: "))
+    assert "1 left side" in line and "2 left side" in line and "3 either side" in line and "1 and 2 both start left: agree on spots." in line
+    assert "3 defends 4 in shifts 2+4 (1+3 if we win auto)" in x["text"]                                   # the order still fits if auto goes the other way
+
+
+def test_the_likely_defenders_first_label_is_that_it_defends():
+    stops = {"frc6": [{"m": "Q2", "s": 28, "shots": 0}, {"m": "Q3", "s": 20, "shots": 0}]}
+    sc = {"teams": [{"team": t, "video": {"stops_of": 5, "stops": s, "def_matches": 4, "def_of": 5}} for t, s in stops.items()]}
+    b = run(TEXT, {f"{EV}/dashboard.json": dash(plan()), f"{EV}/scout.json": sc})["out"]["b"]
+    tags = [t["t"] for r in b["robots"] if r["number"] == "6" for t in r["tags"]]
+    assert tags[0].startswith("Defends in ") and any(t.startswith("Stopped in 2 of 5") for t in tags)
+
+
 def test_replay_reads_only_its_snapshot_and_hides_what_came_later():
     note = lambda t, at: {"team": "frc4", "text": t, "author": {"display_name": "Sam"}, "created_at": at}
     notes = {"list": [], "byMatch": {}, "byTeam": {"frc4": [note("LATER", T0 + 60), note("before <b>", T0 - 60)]}}
@@ -110,10 +130,12 @@ def test_after_the_match_it_compares_with_the_plan_from_before():
     files = {f"{EV}/dashboard.json": dash(played={"red": 240, "blue": 120, "won": True, "tie": False, "rp": 3, "bonus": {"energized": False}}), f"{EV}/dash/index.json": [{"ts": T0 - 1800}, {"ts": T0}, {"ts": T0 + 3600}], f"{EV}/dash/{T0}.json": dash(p, asof=T0)}
     x = run(TEXT, files)["out"]
     assert x["b"]["phase"] == "after" and "Won 240 to 120." in x["text"] and x["b"]["lessons"][0] == "Our win chance was 30%, and we won."
-    assert "They scored 120; the plan said 223 (150 to 300), below the range." in x["b"]["lessons"] and "ENERGIZED RP: missed it (the plan said 60%)." in x["b"]["lessons"] and "WATCH" not in x["text"]
+    assert "They scored 120; the plan said 223 (150 to 300), below the range." in x["b"]["lessons"] and "We went for the ENERGIZED RP and missed it (the plan said 60%)." in x["b"]["lessons"] and "WATCH" not in x["text"]
     d = copy.deepcopy(files)
     d[f"{EV}/dashboard.json"]["last_match"] = {"key": f"{EV}_qm9", "lines": ["The server's own words."]}
-    assert run(TEXT, d)["out"]["b"]["lessons"] == ["The server's own words."]
+    assert run(TEXT, d)["out"]["b"]["lessons"] == ["The server's own words.", "We went for the ENERGIZED RP and missed it (the plan said 60%)."]
+    d[f"{EV}/dashboard.json"]["last_match"]["lines"] = ["We went for the ENERGIZED RP and missed it: 3 RP from this match."]
+    assert len(run(TEXT, d)["out"]["b"]["lessons"]) == 1                                                  # said once
 
 
 def test_message_keeps_our_marks_and_notes_on_partners_to_ourselves():
@@ -187,6 +209,24 @@ def test_dashboard_swaps_to_a_livestream_result_and_counts_to_the_estimated_star
     assert clock in after["strip"]                                                                        # the strip says when it really starts
     named = board(d, hash=f"#/{EV}/dash/live/q12")
     assert named["h2"] == "Later match" and "Back to Q9" in named["card"]
+
+
+def test_best_robots_left_follow_the_picklist_and_skip_who_is_gone():
+    """one order everywhere: the Picklist page's (CS.pickOrder), without the teams that are taken (CS.gone)"""
+    order = [{"team": "frc6", "group": "1st"}, {"team": "frc4", "group": "1st"}, {"team": "frc99", "group": "2nd"}, {"team": "frc2", "group": "2nd"}]
+    js = "CS.pickOrder = () => IN.order; const r = CS.bestPicks(IN.d, null, 'e'); delete CS.pickOrder; const o = CS.bestPicks(IN.d, null, 'e'); return [r.ordered, r.list.map(x => x.team || x), o.ordered, o.list.length];"
+    ordered, l, plain, n = run(js, {}, d=dash(), order=order)["out"]
+    assert ordered and l[:3] == ["frc6", "frc4", "frc2"] and not plain and n                              # not here (99): left out
+
+
+def test_a_finished_match_is_never_the_next_match():
+    """the plan list can lag behind the schedule: a plan whose match has a result is over"""
+    d = dash(plan(), played=LOST)
+    d.update(phase="playoffs")
+    b = board(d)
+    assert b["h2"] == "Our next playoff match isn't set yet" and "Next match" not in b["card"]
+    named = board(d, hash=f"#/{EV}/dash/live/q9")
+    assert named["h2"] == "Just played"
 
 
 def test_what_to_work_on_shows_the_teams_pages_numbers():

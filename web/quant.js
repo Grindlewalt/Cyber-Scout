@@ -61,6 +61,24 @@ const adviceText = t => { const times = n => +n === 1 ? "once" : `${n} times`; r
   .replace("tracked matches - no evidence either way", "tracked matches, so nothing shows yet how to stop it").replace("All defense it faced came during its inactive shift - no points", "All the defense it faced came while its own hub was off, so no points")
   .replace("No defense style clearly reduced its scoring yet (small samples)", "No way of defending it has clearly cut its scoring yet (too few tries to say)"); };
 
+/** what to be careful about in a team's numbers: scout.json's own warnings, [{k, short, text}], said the same on every page, sheet and paper.
+ *  Sites built before say them in an older way */
+const FLAG_SHORT = { auto_not_tracked: "auto not tracked", video_lower: "video count too low", video_higher: "video count higher", no_reconciled: "video doesn't match the score" };
+const dataFlags = sc => ((sc && sc.flags) || []).filter(f => FLAG_SHORT[f.k] && f.text).map(f => ({ k: f.k, short: FLAG_SHORT[f.k], text: String(f.text)
+  .replace(/^auto not tracked: video credited (\d+) auto FUEL\/match, TBA-based model says ~(\d+)/, "The video credited it only $1 FUEL a match in auto, its official scores say about $2")
+  .replace(/^video lower \((\d+) vs (\d+)\) in (\d+) .*/, "The video credited it $1 FUEL a match, EPA says $2 ($3 matches). Look at the replays: a low count is usually shots the video couldn't credit")
+  .replace(/^video higher: (\d+) FUEL\/match credited in (\d+) .* EPA (\d+)$/, "The video credited it $1 FUEL a match, EPA says $3 ($2 matches where the video agrees with the official count)")
+  .replace(/^none of (\d+) verified matches reconciled.*/, "The FUEL count doesn't match the official one in any of $1 matches on video: no FUEL numbers from video")
+  .replace(/([^.!?])$/, "$1.") }));
+/** the video saw clearly less FUEL than the robot scored: its count is no fact to compare with */
+const countTooLow = sc => dataFlags(sc).some(f => f.k === "video_lower" || f.k === "no_reconciled");
+
+// team numbers may end in a letter (9990B, a team's second robot): they sort after the number itself, and 9990B typed is never 9990
+const teamNoOrder = (a, b) => parseInt(a) - parseInt(b) || String(a).localeCompare(String(b));
+const typedTeams = q => String(q || "").split(/[^a-z\d]+/i).map(w => /^(?:frc)?(\d{1,5}[a-z]?)$/i.exec(w)).filter(Boolean).map(m => "frc" + m[1].toUpperCase());
+/** a moment of the match as the field display and the replay show it, counting down. t = seconds since the start (auto 0 to 20) */
+const matchClock = t => { const s = Math.floor(Math.max(0, t < 20 ? 20 - t : 160 - t)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} left${t < 20 ? " in auto" : ""}`; };
+
 function spark(vals, opts = {}) {
   const w = opts.w || 110, h = opts.h || 26, ok = vals.filter(has);
   if (ok.length < 3) return `<span class="muted small" title="fewer than 3 points: no trend">–</span>`;
@@ -261,7 +279,7 @@ const many = (n, one, more = one + "s") => `${n} ${n === 1 ? one : more}`;
 async function teamCtx(ev, tk) {
   tpCss();
   const [D, T, SP, SC] = await Promise.all([CS.teams.data(ev), getTeam(ev, tk).catch(() => null), api(`${ev}/spec/${tk}.json`).catch(() => null), api(`${ev}/schedule.json`).catch(() => null)]);
-  const R = D.by[tk] || { key: tk, number: +num(tk) || num(tk), nickname: "" }, sc = R.sc || {}, cov = sc.coverage || { n: 0, keys: [] }, keys = new Set(cov.keys || []), sure = new Set([...keys].map(shortKey));
+  const R = D.by[tk] || { key: tk, number: num(tk), nickname: "" }, sc = R.sc || {}, cov = sc.coverage || { n: 0, keys: [] }, keys = new Set(cov.keys || []), sure = new Set([...keys].map(shortKey));
   const t = T || {}, all = t.matches || [], mixed = !t.verified_only && all.some(m => !keys.has(m.match));      // an old file: its sums mix in matches where the robot wasn't certain
   const sched = ((SC && SC.matches) || []).filter(m => [...(m.red || []), ...(m.blue || [])].includes(tk)).sort((a, b) => a.time - b.time);
   const trust = Object.fromEntries((D.e.matches || []).map(m => [m.key, CS.matchTrust ? CS.matchTrust(m) : {}])), missed = k => { const x = trust[k] || {}; return x.none ? "all" : x.few ? "half" : ""; };      // how much of the alliance's FUEL the video missed (schedule.js)
@@ -294,7 +312,6 @@ function replayAt(a, ev, key, clock) {
     if (a.isConnected) location.hash = `#/${ev}/m/${key}${q}`;
   });
 }
-const clockTxt = t => t < 19.5 ? `${Math.max(0, Math.round(t))} s into auto` : `${Math.floor((160 - t) / 60)}:${String(Math.max(0, Math.round((160 - t) % 60))).padStart(2, "0")} left`;
 
 // ---- where it starts in auto: the first spot we saw, if it was still near its own wall (else the video picked it up too late)
 const SPOTS = ["driver's left", "centre", "driver's right"];
@@ -476,7 +493,7 @@ const TB = {
     const st = robotStops(C.sc), low = C.ok.filter(m => (m.analytics.reliability || {}).low_coverage).map(m => m.short);
     if (!st) return tbNone(el, C.cov.n ? "Not known: these numbers are from before stops were listed." : `Not known. ${noVideo(C)}`);
     el.innerHTML = `<p class="tp-say">${st.k ? `Stood still for 15 seconds or more in <b>${st.k} of ${st.n}</b> tracked matches.${st.list.length ? " Tap one to watch it:" : ""}` : `Never stood still for 15 seconds in <b>${st.n}</b> tracked ${st.n === 1 ? "match" : "matches"}.`} ${CS.help(CS.terms.stops.how, "What counts as a stop")}</p>
-      ${st.list.length ? `<ul class="tp-stops">${st.list.map((x, i) => `<li><a data-i="${i}" class="${x.still ? "still" : ""}">${CS.icon("play")}<span><b>${esc(x.m)}</b> ${Math.round(x.s)} s <small>${has(x.t0) ? clockTxt(x.t0) : ""}${x.still ? ", while shooting" : ""}</small></span></a></li>`).join("")}</ul>` : ""}
+      ${st.list.length ? `<ul class="tp-stops">${st.list.map((x, i) => `<li><a data-i="${i}" class="${x.still ? "still" : ""}">${CS.icon("play")}<span><b>${esc(x.m)}</b> ${Math.round(x.s)} s <small>${has(x.t0) ? matchClock(x.t0) : ""}${x.still ? ", while shooting" : ""}</small></span></a></li>`).join("")}</ul>` : ""}
       ${low.length ? `<p class="tp-say muted">Out of view for long stretches in ${low.map(esc).join(", ")}, so a stop there could be missed.</p>` : ""}`;
     el.querySelectorAll("a[data-i]").forEach(a => { const x = st.list[+a.dataset.i], key = CS.matchKeyOf(C.ev, x.m); if (key) replayAt(a, C.ev, key, x.t0 || 0); });
     const N = CS.notesNow && CS.notesNow(C.ev), bad = ((N && N.byTeam && N.byTeam[C.tk]) || []).filter(n => CS.noteTags && CS.noteTags(n.text).tags.some(t => t === "Broke" || t === "Tippy" || t === "Fixed"));
@@ -515,7 +532,7 @@ const TP_SECS = [
   ["scoring", () => "Scoring and cycles", C => { const { made_pm: m, acc: a, cycle_s: c } = C.V; return [m && m.n && `${m.lower_bound ? "≥" : ""}${fmtV(m.v, "0")} FUEL a match`, a && a.n && `${fmtV(a.v, "p")} go in`, c && c.n && `a volley every ${fmtV(c.v)} s`].filter(Boolean).join(", ") || "no video yet"; },
     (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R, ["scoring"]); teamBlocks(el, C, C.cov.n ? ["fuel", "hub", "periods", "shots", "paths"] : []); }],
   ["auto", () => "Auto starts", C => { const s = startsOf(C); return [s && `${s.l[0].spot} ${s.l[0].m.length} of ${s.n}`, C.R.blend && has(C.R.blend.auto) && `about ${fmtV(C.R.blend.auto, "0")} points`].filter(Boolean).join(", "); }, (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R, ["auto"]); teamBlocks(el, C, ["autos"]); }],
-  ["defense", C => C.tk === C.D.team ? "When teams defend us" : "How to defend them", C => { const r = ((C.SP || {}).defense || {}).received || {}; return r.ratio != null && r.tested >= 3 ? `kept ${pct(r.ratio)} of its scoring (assumption)` : r.n ? `defended ${many(r.n, "time")}` : C.cov.n ? "not seen defended yet" : "no video yet"; }, (el, C) => teamBlocks(el, C, C.cov.n ? ["defend", "lanes"] : ["defend"])],
+  ["defense", C => C.tk === C.D.team ? "When teams defend us" : "How to defend them", C => { const r = ((C.SP || {}).defense || {}).received || {}; return r.ratio != null && r.tested >= 3 ? `kept ${pct(r.ratio)} of its scoring in ${many(r.tested, "try", "tries")} (assumption)` : r.n ? `defended ${many(r.n, "time")}` : C.cov.n ? "not seen defended yet" : "no video yet"; }, (el, C) => teamBlocks(el, C, C.cov.n ? ["defend", "lanes"] : ["defend"])],
   ["driving", () => "Driving and pick-ups", C => { const v = C.V.speed_p95, z = val(((C.ag || {}).movement || {}).zone && C.ag.movement.zone.neutral); return [v && v.n && `up to ${fmtV(v.v)} m/s`, has(z) && `${pct(z)} of teleop in midfield`].filter(Boolean).join(", ") || "no video yet"; }, (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R, ["collect", "move"]); teamBlocks(el, C, C.cov.n ? ["heat", "intake"] : []); }],
   ["reliability", () => "Reliability", C => { const s = robotStops(C.sc); return s ? s.text : C.cov.n ? "not known" : "not known: no video yet"; }, (el, C) => teamBlocks(el, C, ["stops"])],
   ["notes", () => "Notes", C => { const l = ((CS.notesNow && CS.notesNow(C.ev) || {}).byTeam || {})[C.tk] || []; return l.length ? `${many(l.length, "note")}, newest: ${l.slice().sort((a, b) => b.created_at - a.created_at)[0].text}` : "none yet: write what the numbers don't show"; },
@@ -527,7 +544,7 @@ async function teamPage(ev, tk, sec) {
   const here = CS.here();
   crumbs([[ev, `#/${ev}`], ["Teams", `#/${ev}/teams`], [num(tk)]]);                // this page's title even if its data fails to load (MATCH-8)
   const [C, b] = await Promise.all([teamCtx(ev, tk), CS.teamBrief(ev, tk)]); if (!here()) return;
-  const { D, R } = C, us = tk === D.team;
+  const { D, R } = C, us = tk === D.team; b.flags = dataFlags(C.sc).map(f => f.text);
   crumbs([[D.e.name || ev, `#/${ev}`], ["Teams", `#/${ev}/teams`], [`${R.number}${R.nickname ? " · " + R.nickname : ""}`]]); $updated.textContent = "";
   if (!tpOpen) tpOpen = new Set(matchMedia("(min-width: 1100px)").matches ? ["matches", "scoring"] : []);
   if (sec) tpOpen.add(sec);

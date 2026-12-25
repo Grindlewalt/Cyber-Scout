@@ -27,6 +27,8 @@
   ];
 
   // ---------------------------------------------------------------- what there is to find
+  /** when a match starts: The Blue Alliance's own estimate while it still has to be played, as the Schedule says it (schedule.js), else the plan's time */
+  const whenOf = (D, a, b) => { const t = (b && b.time) || (a && a.time) || null; return !D.ts && a && a.pred && a.state !== "done" && !a.winner && Math.abs(a.pred - (t || a.pred)) < 4 * 3600 ? a.pred : t; };
   async function load(ev) {
     const D = { ev, ts: ev ? CS.asofGet(ev) : null, teams: [], ms: [], us: null, scout: null, ok: false, comps: (await CS.comps()) || [] };
     if (!ev) return D;
@@ -35,7 +37,7 @@
     const S = Object.fromEntries(((s && s.matches) || []).map(m => [m.key, m]));
     const row = (k, a, b) => {
       const score = c => a && a[c] && a[c].score != null && a[c].score >= 0 ? a[c].score : b && b.result && b.result[c] != null && b.result[c] >= 0 ? b.result[c] : null;
-      const m = { key: k, label: (a || b).label, short: (a || b).short || shortKey(k), time: (b && b.time) || (a && a.time) || null, red: a ? a.red.teams : b.red, blue: a ? a.blue.teams : b.blue,
+      const m = { key: k, label: (a || b).label, short: (a || b).short || shortKey(k), time: whenOf(D, a, b), red: a ? a.red.teams : b.red, blue: a ? a.blue.teams : b.blue,
         rs: score("red"), bs: score("blue"), replay: !!a && a.state === "done", p_red: b && b.pred ? b.pred.p_red : null };
       m.played = m.rs != null && m.bs != null && !(D.ts && m.time && +m.time + 150 > +D.ts);              // a past moment is on: what came after it hasn't happened
       return m;
@@ -52,7 +54,7 @@
   function teamItem(D, t) {
     const s = D.scout && D.scout.by[t.key], r = s && s.rating, rank = D.ts ? s && s.rank : t.rank, last = lastOf(D, t.key), next = nextOf(D, t.key), base = `#/${D.ev}`;
     const bits = [rank != null ? `rank ${rank}` : "", r && r.blend != null ? `our rating ${Math.round(r.blend)}${r.sd != null ? ` ± ${Math.round(r.sd)}` : ""}` : "", next ? `next ${next.short}` : ""].filter(Boolean);
-    return { id: "t:" + t.key, a: CS.icon("teams"), title: `${t.number ?? tn(t.key)} ${t.nickname || ""}`, tag: t.key === D.us ? "us" : "", sub: H(bits.join(" · ")), href: `${base}/t/${t.key}`, acts: [
+    return { id: "t:" + t.key, a: CS.icon("teams"), title: `${tn(t.key)} ${t.nickname || ""}`, tag: t.key === D.us ? "us" : "", sub: H(bits.join(" · ")), href: `${base}/t/${t.key}`, acts: [
       { label: "Team page", href: `${base}/t/${t.key}` }, t.key !== D.us && { label: "How to defend", href: `${base}/selection/defense/${t.key}` },
       last && { label: `Last match: ${last.short}`, href: `${base}/match/${last.key}` }, { label: "Compare", href: cmpHref(D, t.key), cmp: t.key }].filter(Boolean) };
   }
@@ -89,9 +91,9 @@
 
   function find(q, D) {
     q = String(q || "").trim().toLowerCase().replace(/\s+/g, " "); if (!q) return [];
-    const digits = /^(?:frc ?)?(\d{1,5})$/.exec(q), out = [];
+    const digits = /^(?:frc ?)?(\d{1,5}[a-z]?)$/.exec(q), out = [];
     // teams by number (whole number first), else by name
-    const byNum = digits ? best(D.teams, t => { const n = String(t.number ?? tn(t.key)); return n === digits[1] ? 0 : n.startsWith(digits[1]) ? 1 : null; }, 6) : [];
+    const byNum = digits ? best(D.teams, t => { const n = tn(t.key).toLowerCase(); return n === digits[1] ? 0 : n.startsWith(digits[1]) ? 1 : null; }, 6) : [];
     const byName = !digits && q.length > 1 ? best(D.teams, t => fit(t.nickname, q), 6) : [];
     // matches: "q4" lists Q4, then Q40-Q49; "sf" and "f" list theirs; "43" is Qual 43
     const mm = /^(?:(q|qm|qual|quals|match|sf|semi|semis|f|final|finals)[ .-]*(\d{0,3})|(\d{1,3}))$/.exec(q);
@@ -106,10 +108,13 @@
     if (!digits) {
       const say = [["next match", nextOf(D, D.us)], ["last match", lastOf(D, D.us)]].filter(([w, m]) => m && q.length > 2 && w.startsWith(q)).map(([w, m]) => Object.assign(matchItem(D, m), { title: `${w === "next match" ? "Next" : "Last"}: ${m.label || m.short}` }));
       out.unshift(...say);
-      out.push(...best(pages(D), p => pageFit(p, q), 5));
-      out.push(...best(D.comps.filter(c => c.key !== D.ev), c => q.length < 3 ? null : fit(c.name, q) ?? fit(c.key, q), 3).map(c => ({ id: "c:" + c.key, a: CS.icon("schedule"), title: c.name, sub: "Another competition", href: `#/${c.key}` })));
-      if (q.length > 1) out.push(...best(Object.entries(CS.terms || {}), ([k, t]) => { const s = [fit(t.name, q), fit(t.short, q), fit(k, q)].filter(x => x != null && x < 2); return s.length ? Math.min(...s) : null; }, 2)
-        .map(([k, t]) => ({ id: "w:" + k, a: CS.icon("book"), title: t.name, sub: H(t.how), href: "#/words", text: true })));
+      const P = best(pages(D), p => pageFit(p, q), 5), W = q.length < 2 ? [] : best(Object.entries(CS.terms || {}), ([k, t]) => { const s = [fit(t.name, q), fit(t.short, q), fit(k, q)].filter(x => x != null && x < 2); return s.length ? Math.min(...s) : null; }, 2);
+      const term = ([k, t]) => ({ id: "w:" + k, a: CS.icon("book"), title: t.name, sub: H(t.how), href: "#/words", text: true });
+      // the word itself ("bump") comes before a page that only has something like it among its other words ("bumper")
+      const exact = W.length && [W[0][0], W[0][1].name.toLowerCase(), W[0][1].short.toLowerCase()].includes(q) && !(P[0] && pageFit(P[0], q) < 2) ? W.shift() : null;
+      if (exact) out.push(term(exact));
+      out.push(...P, ...best(D.comps.filter(c => c.key !== D.ev), c => q.length < 3 ? null : fit(c.name, q) ?? fit(c.key, q), 3).map(c => ({ id: "c:" + c.key, a: CS.icon("schedule"), title: c.name, sub: "Another competition", href: `#/${c.key}` })));
+      out.push(...W.map(term));
     }
     return out;
   }
@@ -118,7 +123,7 @@
   const recent = ev => { const l = lsGet(REC(ev), []); return Array.isArray(l) ? l.filter(x => typeof x === "string") : []; };
   addEventListener("cs:route", e => {
     const [ev, s, a, b] = e.detail.p, k = (a || "").split("?")[0];
-    const id = (s === "t" || s === "teams") && /^frc\d+$/.test(k) ? "t:" + k : s === "selection" && a === "defense" && /^frc\d+$/.test(b || "") ? "t:" + b : ["match", "m", "a"].includes(s) && k ? "m:" + k : null;
+    const id = (s === "t" || s === "teams") && /^frc\d+[A-Z]?$/.test(k) ? "t:" + k : s === "selection" && a === "defense" && /^frc\d+[A-Z]?$/.test(b || "") ? "t:" + b : ["match", "m", "a"].includes(s) && k ? "m:" + k : null;
     if (id) lsSet(REC(ev), [id, ...recent(ev).filter(x => x !== id)].slice(0, RECENT));
   });
   function recentItems(D) {

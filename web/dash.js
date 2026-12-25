@@ -18,9 +18,9 @@
     return !d.event?.asof && t != null && Date.now() / 1000 - t < 1800 && !(pr && pr.paused) && !(CS.workerDown && CS.workerDown(pr)); };
   const qualsDone = d => !!(d.event?.quals_total && d.event.quals_played >= d.event.quals_total);
   const at = (d, ts) => W.clock(ts, d.event?.asof);
-  /** what the first card is about: match (a plan of ours is open), wait (our quals are over, others still play), selection, playoffs
+  /** what the first card is about: match (a match of ours is still to come, or a plan was asked for), wait (our quals are over, others still play), selection, playoffs
    *  (our next opponent is open), out, done, over (older files: nothing left to play), early (no schedule yet) */
-  const phaseOf = d => plansOf(d).length ? "match" : d.phase && d.phase !== "quals" ? d.phase : qualsDone(d) ? "over" : (d.schedule || []).some(s => s.played) ? "wait" : "early";
+  const phaseOf = d => S.tab >= 0 ? "match" : d.phase && d.phase !== "quals" ? d.phase : qualsDone(d) ? "over" : (d.schedule || []).some(s => s.played) ? "wait" : "early";
 
   // a result dashboard.json doesn't have yet: read off the livestream, or newer than the last build (event.json rows; live view only)
   const newRes = s => {
@@ -30,6 +30,8 @@
   };
   /** the result of one of our matches, whoever said it: {ours, theirs, won, tie, rp, row} or null */
   const resOf = s => { const r = (s.played && s.result) || newRes(s); return r ? { ours: r[s.alliance], theirs: r[other(s.alliance)], won: r.won, tie: r.tie, rp: r.rp, row: r.row } : null; };
+  /** a plan whose match has a result: the file still lists it until it is made again */
+  const donePlan = (d, p) => { const s = (d.schedule || []).find(x => x.key === p.key); return s ? !!resOf(s) : !!(S.live && S.live[p.key]); };
   const verb = r => r.tie ? "tied" : r.won ? "won" : "lost";
   const recT = r => `<span class="nb">${H(r)}</span>`;       // 5-7-0 stays on one line
   const tag = r => `<span class="res ${r.tie ? "" : r.won ? "w" : "l"}">${r.tie ? "T" : r.won ? "W" : "L"}</span>`;
@@ -38,13 +40,14 @@
 
   // ---------------------------------------------------------------- the first card
   function matchCard(d) {
-    const p = plansOf(d)[S.tab], i = S.tab - S.first;
-    return `<section class="q-m" id="plans" aria-labelledby="q-h"><div class="q-top"><h2 id="q-h">${i > 0 ? "Later match" : i < 0 ? "Just played" : "Next match"}</h2>
-      <div class="actrow">${i ? `<button type="button" data-i="${S.first}">Back to ${H(plansOf(d)[S.first].short)}</button>` : ""}<a class="cmp-btn" href="${briefUrl(p.key)}">Brief</a><a class="cmp-btn" href="${matchUrl(p.key)}">Match page</a><button type="button" data-copy>${CS.icon("copy")}Copy</button></div></div>
+    const p = plansOf(d)[S.tab], next = plansOf(d)[S.first];
+    return `<section class="q-m" id="plans" aria-labelledby="q-h"><div class="q-top"><h2 id="q-h">${donePlan(d, p) ? "Just played" : p === next ? "Next match" : "Later match"}</h2>
+      <div class="actrow">${p === next ? "" : next ? `<button type="button" data-i="${S.first}">Back to ${H(next.short)}</button>` : `<a class="cmp-btn" href="#/${S.ev}/dash${S.ts ? "/" + S.ts : ""}">What's next</a>`}<a class="cmp-btn" href="${matchUrl(p.key)}">Match page</a><button type="button" data-print>${CS.icon("print")}Print</button><button type="button" data-copy>${CS.icon("copy")}Copy</button></div></div>
       <div id="q-b" data-key="${H(p.key)}"><div class="q-wait muted" role="status">Loading the plan for ${H(p.short || p.label)}…</div></div></section>`;
   }
-  function fillMatch(d) {
+  function fillMatch(d, was) {
     const p = plansOf(d)[S.tab], my = S; if (!p) return;
+    keep("q-b", was);
     const b = S.brief = CS.matchBrief(S.ev, p.key, { asof: S.ts, d, plan: p });
     S.link = CS.shareUrl ? CS.shareUrl(briefUrl(p.key)).catch(() => "") : null;       // looked up now: phones only allow copying during the tap
     b.then(b => CS.matchBriefEl(b, { size: "card" }), () => null).then(el => {
@@ -52,6 +55,9 @@
       if (el) box.replaceChildren(el); else box.innerHTML = `<div class="q-wait muted">The plan for ${H(p.short)} didn't load. <a href="${matchUrl(p.key)}">Open the match</a></div>`;
     });
   }
+
+  /** the page refreshed itself: what the reader is looking at stays until the new one is ready, so the page doesn't jump */
+  const keep = (id, was) => { const a = was && was[id], b = document.getElementById(id); if (a && b && a.dataset.key && (b.dataset.key || a.dataset.key) === a.dataset.key) { b.replaceChildren(...a.childNodes); return true; } return false; };
 
   const me = d => (d.ratings || []).find(r => r.team === d.team) || {};
   const place = d => { const r = me(d); return r.rank != null ? `${W.ord(r.rank)}${(d.ratings || []).length ? ` of ${d.ratings.length}` : ""}` : ""; };
@@ -64,21 +70,22 @@
   }
   /** the best robots still free: our list's order, else our rating; the top 8 only when we pick before them */
   function free(d) {
-    const P = CS.picksNow && CS.picksNow(S.ev), { list, ordered } = CS.bestPicks(d, P), r = me(d).rank, R = Object.fromEntries((d.ratings || []).map(x => [x.team, x]));
-    const l = list.filter(t => !(P && P.taken && P.taken.has(t)) && !(R[t].rank <= 8 && !(r < R[t].rank))).slice(0, 6); if (!l.length) return "";
-    return `<div><h3>${ordered ? "Next on our list" : "Best robots by our rating"}</h3><div class="lrows">${l.map((t, i) => { const x = R[t], b = x.blend || {};
-      return `<a class="lrow" href="${teamUrl(t)}"><span class="lr-a">${i + 1}</span><span class="lr-m"><b>${tn(t)}${P && P.stars && P.stars.has(t) ? ` <span class="q-star">${CS.icon("starOn")}<span class="vh">starred</span></span>` : ""} ${H(x.nickname || "")}</b><small>${[x.rank != null ? `rank ${x.rank}` : "", b.auto != null ? `auto ${n0(b.auto)}, teleop ${n0(b.teleop)}` : ""].filter(Boolean).join(", ")}</small></span><span class="lr-v">${n0(b.total)}${b.sd != null ? `<small>±${n0(b.sd)}</small>` : ""}</span></a>`; }).join("")}</div></div>`;
+    const P = CS.picksNow && CS.picksNow(S.ev), { list, ordered, group } = CS.bestPicks(d, P, S.ev), gone = (CS.gone && CS.gone(S.ev)) || (P && P.taken), r = me(d).rank, R = Object.fromEntries((d.ratings || []).map(x => [x.team, x]));
+    const top = t => R[t].rank <= 8 && !(r < R[t].rank), l = list.filter(t => !(gone && gone.has(t)) && !top(t)).slice(0, 6); if (!l.length) return "";
+    return `<div><h3>${ordered ? "Next on our list" : "Best robots by our rating"}${list.some(top) ? ", without the top 8" : ""}</h3><div class="lrows">${l.map((t, i) => { const x = R[t], b = x.blend || {};
+      return `<a class="lrow" href="${teamUrl(t)}"><span class="lr-a">${i + 1}</span><span class="lr-m"><b>${tn(t)}${P && P.stars && P.stars.has(t) ? ` <span class="q-star">${CS.icon("starOn")}<span class="vh">starred</span></span>` : ""} ${H(x.nickname || "")}</b><small>${[/\d/.test(group[t]) ? `our ${group[t]} pick` : "", x.rank != null ? `rank ${x.rank}` : "", b.auto != null ? `auto ${n0(b.auto)}, teleop ${n0(b.teleop)}` : ""].filter(Boolean).join(", ")}</small></span><span class="lr-v">${n0(b.total)}${b.sd != null ? `<small>±${n0(b.sd)}</small>` : ""}</span></a>`; }).join("")}</div></div>`;
   }
   const listUrl = () => `#/${S.ev}/selection/picklist${S.ts ? "/" + S.ts : ""}`, eventUrl = () => `#/${S.ev}/brief${S.ts ? "/" + S.ts : ""}`;
   function pickCard(d, wait) {
     const r = me(d), pj = r.projection || {};
     const say = wait ? `Our quals are played: ${place(d)}${r.record ? `, ${recT(r.record)}` : ""}. ${pj.rank_p10 != null ? `We will likely finish ${W.ord(pj.rank_p10)} to ${W.ord(pj.rank_p90)}; top 8 in ${W.wp5(pj.p_top8)} of simulations.` : ""}`
-      : `We finished ${place(d)}${r.record ? `, ${recT(r.record)}` : ""}. ${r.rank == null ? "" : r.rank <= 8 ? "We are in the top 8, so we pick: have the list open." : r.rank <= 16 ? "The top 8 pick. When a captain joins another alliance everyone below moves up, so we may still get to pick." : "The top 8 pick. The robot that picks us may ask who to take next, so keep the list open."}`;
+      : `We finished ${place(d)}${r.record ? `, ${recT(r.record)}` : ""}. ${r.rank == null ? "" : r.rank <= 8 ? "We are in the top 8, so we pick: have the list open." : r.rank <= 16 ? "The top 8 pick. When a captain joins another alliance everyone below moves up, so we may still get to pick." : "The top 8 pick. The captain that picks us may ask who to take next, so keep the list open."}`;
     return card(wait ? "Get the picklist ready" : "Alliance selection is next", say, [[listUrl(), "Open the picklist"], [eventUrl(), "Event brief"], [teamUrl(d.team), "Our numbers"]], `<div class="q-cols">${free(d)}${captains(d)}</div>`);
   }
   function openCard(d) {
     const x = d.next_playoff, R = Object.fromEntries((d.ratings || []).map(r => [r.team, r])), c = (x && x.candidates) || [];
-    if (!x) return card("Our next playoff match isn't set yet", "It shows up here as soon as The Blue Alliance has it.", [[`#/${S.ev}/schedule`, "Schedule"], [eventUrl(), "Event brief"]]);
+    const s = (d.schedule || []).filter(resOf).pop(), r = s && s.comp_level !== "qm" && resOf(s), just = r ? `Just played: <a href="${matchUrl(s.key)}">${H(s.short)}</a>, ${verb(r)} ${r.ours} to ${r.theirs}. ` : "";
+    if (!x) return card("Our next playoff match isn't set yet", `${just}We are waiting for our next opponent: it shows up here as soon as The Blue Alliance has it.`, [[`#/${S.ev}/schedule`, "Schedule"], [eventUrl(), "Event brief"]]);
     const say = `We play ${x.feeders && x.feeders.length ? `the ${H(W.listed(x.feeders))}` : "a team that isn't known yet"}${c.length ? `: ${c.map(a => a.alliance ? `alliance ${a.alliance}` : H((a.teams || []).map(tn).join(", "))).join(" or ")}` : ""}.`;
     return card(`${H(x.label || `Playoff ${x.set}`)} is next${x.time ? `, ${H(at(d, x.time))}` : ""}`, say, [[eventUrl(), "Event brief"], [`#/${S.ev}/schedule`, "Schedule"]],
       c.length ? `<div class="q-cols">${c.map(a => { const l = (a.teams || []).map(t => [t, R[t] || {}]).sort((p, q) => (q[1].blend?.total ?? -1) - (p[1].blend?.total ?? -1));
@@ -101,8 +108,8 @@
     let L = d.last_match || null;
     const s = (d.schedule || []).filter(resOf).pop(), r = s && resOf(s);
     if (s && (!L || (L.key !== s.key && s.time > L.time))) L = { key: s.key, short: s.short, won: r.won, tie: r.tie, ours: r.ours, theirs: r.theirs, lines: [], row: r.row };
-    if (!L || L.ours == null) return "";
-    return `<section class="card lm" aria-labelledby="lm-h"><h2 id="lm-h">Last match: ${H(L.short)}, ${verb(L)} ${L.ours} to ${L.theirs}${L.row ? CS.liveTag(L.row) : ""}</h2>
+    if (!L || L.ours == null || (!(L.lines || []).length && phaseOf(d) === "playoffs" && !d.next_playoff)) return "";          // (the first card says it)
+    return `<section class="card lm" aria-labelledby="lm-h"><h2 id="lm-h">Last match: ${H(L.short)}, ${verb(L)} ${L.ours} to ${L.theirs}${s && s.key === L.key && s.comp_level === "qm" && r.rp != null ? `, ${r.rp} RP` : ""}${L.row ? CS.liveTag(L.row) : ""}</h2>
       ${(L.lines || []).length ? `<ul>${L.lines.map(x => `<li>${H(x)}</li>`).join("")}</ul>` : ""}<a class="lm-a" href="${matchUrl(L.key)}">Open ${H(L.short)}${CS.icon("chevR")}</a></section>`;
   }
 
@@ -122,7 +129,7 @@
         <span class="rl-k">${H(p.short)}<small>${H(when)}</small></span><span class="rl-r"><b>${W.wp5(p.prediction?.win_prob)}</b>${g ? `<span class="rpg" title="Play for the ${H(W.bonus(p.queue.lever?.bonus))} RP">RP</span>` : ""}</span></button></li>`;
     }).join("") + (nowDone ? "" : mark);
     // the ranking's record: a match that doesn't count for it (or isn't in it yet) is said, so the strip and the record agree
-    const rec = me(d).record, po = playoffs(d), n = (d.schedule || []).filter(s => s.comp_level === "qm" && s.played && s.result).length, k = String(rec || "").split("-").reduce((a, x) => a + (+x || 0), 0), odd = rec && n > k ? ` (${k} of ${n} count for the rank)` : "";
+    const rec = me(d).record, po = playoffs(d), n = (d.schedule || []).filter(s => s.comp_level === "qm" && s.played && s.result).length, k = String(rec || "").split("-").reduce((a, x) => a + (+x || 0), 0), odd = rec && n > k ? ` (${n - k} more not in the ranking)` : "";
     return `<nav class="ourm" aria-label="Our matches"><div class="rl-h"><h2>Our matches</h2><span class="muted">${[rec ? `${H(rec)} in quals${odd}` : "", po ? `${po} in playoffs` : ""].filter(Boolean).join(", ")}</span></div><ol class="rl">${cells}</ol></nav>`;
   }
 
@@ -134,9 +141,9 @@
     return fold("field", "Field and score by period", sc ? `we expect ${n0(sc[p.alliance]?.mean)} to ${n0(sc[other(p.alliance)]?.mean)}` : "", `<div id="pf"></div>`) + (more ? fold("more", "Defense, autos and climbs", "every option for this match", more) : "");
   }
   /** drawn when the fold is opened. The field file knows every match up to this one: in replay that is more than was known then, so only the bars show */
-  async function fillField(d) {
+  async function fillField(d, was) {
     const box = document.getElementById("pf"), p = plansOf(d)[S.tab], my = S; if (!box || box.dataset.key === p.key) return;
-    box.dataset.key = p.key; box.innerHTML = `<div class="muted small" role="status">Loading…</div>`;
+    box.dataset.key = p.key; if (!keep("pf", was)) box.innerHTML = `<div class="muted small" role="status">Loading…</div>`;
     const [mp, calib] = await Promise.all([api(`${S.ev}/mp/${p.key}.json`).catch(() => null), CS.mpCalib(S.ev)]);
     if (S !== my || !box.isConnected || box.dataset.key !== p.key) return;
     box.innerHTML = `<div class="pf-p">${CS.matchPeriods(null, { sim: p }) || `<p class="muted small">No points per period for this match yet.</p>`}</div>`;
@@ -146,15 +153,14 @@
     else CS.matchField(el, mp, { sim: p, us: d.team, asof, calib });
   }
   function planDetails(d, p) {
-    const pd = p.plan || {}, us = p.teams?.[p.alliance] || [], all = pd.defend || [], defs = all.filter(x => (x.expected_gain_fuel ?? 0) >= 2), small = all.filter(x => !defs.includes(x));
+    const pd = p.plan || {}, us = p.teams?.[p.alliance] || [], all = pd.defend || [], defs = all.filter(x => (x.expected_gain_fuel ?? 0) >= 2), small = all.filter(x => !defs.includes(x)), kept = all.find(x => x.rate_retained)?.rate_retained;
     const D = defs.map(x => `<a class="lrow" href="#/${S.ev}/selection/defense/${x.target}"><span class="lr-m"><b>Defend ${tn(x.target)} in ${H(W.shifts(x.when))}</b><small>${[x.where?.zone_ours ? `${H(x.where.zone_ours)}${x.where.share ? `, ${pct(x.where.share)} of the FUEL we saw it make` : ""}` : "no trusted shot locations yet"].join("")}</small></span><span class="lr-v">${n0(x.expected_gain_fuel)}<small>${x.basis === "measured" ? "measured" : "assumption"}</small></span></a>`).join("");
     const hist = p.queue?.auto?.history || {}, mu = pd.auto?.matchups || [];
-    const A = mu.map(x => { const m = / in (\d+) of (\d+) /.exec(x.note || "");
-      return `<tr><td><a href="${teamUrl(x.team)}"><b>${tn(x.team)}</b></a> <span class="muted small">${us.includes(x.team) ? "us" : "them"}</span></td><td class="num">${n0(x.expected_fuel)}</td><td>${x.likely_routine ? `${H(x.likely_routine)}${m ? ` <span class="muted small">${m[1]} of ${m[2]}</span>` : ""}` : "–"}</td><td class="num">${(hist[x.team] || []).map(h => `<span title="${H(h.match)}">${n0(h.alliance_auto)}</span>`).join(", ") || "–"}</td></tr>`; }).join("");
+    const A = mu.map(x => `<tr><td><a href="${teamUrl(x.team)}"><b>${tn(x.team)}</b></a> <span class="muted small">${us.includes(x.team) ? "us" : "them"}</span></td><td class="num">${n0(x.expected_fuel)}</td><td>${H(CS.say.start(p.robots?.[x.team]?.start)) || "–"}</td><td class="num">${(hist[x.team] || []).map(h => `<span title="${H(h.match)}">${n0(h.alliance_auto)}</span>`).join(", ") || "–"}</td></tr>`).join("");
     const cl = (pd.endgame || []).filter(x => (x.p_any || 0) >= .05).map(x => `${tn(x.team)} (${us.includes(x.team) ? "us" : "them"}) ${pct(x.p_any)}`);
     if (!D && !A && !cl.length) return "";
-    return `<div><h3 class="first">Whom to defend, by FUEL denied ${CS.help("What the target scores while its hub is on, times what a defender takes away. Until defense is measured at this event that part is an assumption: a defended robot keeps about 90% of its shot rate, and the defender is on it 70% of the time.", "How FUEL denied is worked out")}</h3>${D ? `<div class="lrows q-wrap">${D}</div>` : `<p class="muted small">No opponent is worth a defender: each would lose under 2 FUEL.</p>`}${D && small.length ? `<p class="muted small">Not worth it, under 2 FUEL: ${small.map(x => tn(x.target)).join(", ")}</p>` : ""}</div>
-      <div>${A ? `<h3>Autos</h3><div class="tablewrap"><table class="mini"><thead><tr><th>Team</th><th class="num">FUEL we expect</th><th>Usual auto</th><th class="num">Its alliance's last 4</th></tr></thead><tbody>${A}</tbody></table></div>` : ""}<h3>Climbs</h3><p class="small">${cl.length ? H(cl.join(", ")) : "Nobody in this match usually climbs."}</p></div>`;
+    return `<div><h3 class="first">Whom to defend, by FUEL denied ${CS.help(`What the target scores while its hub is on, times what a defender takes away. Until defense is measured at this event that part is an assumption: ${kept ? `a defended robot keeps about ${pct(kept)} of its shot rate, and ` : ""}the defender is on it 70% of the time.`, "How FUEL denied is worked out")}</h3>${D ? `<div class="lrows q-wrap">${D}</div>` : `<p class="muted small">No opponent is worth a defender: each would lose under 2 FUEL.</p>`}${D && small.length ? `<p class="muted small">Not worth it, under 2 FUEL: ${small.map(x => tn(x.target)).join(", ")}</p>` : ""}</div>
+      <div>${A ? `<h3>Autos</h3><div class="tablewrap"><table class="mini"><thead><tr><th>Team</th><th class="num">FUEL we expect</th><th>Starts, seen from our driver station</th><th class="num">Its alliance's last 4</th></tr></thead><tbody>${A}</tbody></table></div>` : ""}<h3>Climbs</h3><p class="small">${cl.length ? H(cl.join(", ")) : "Nobody in this match usually climbs."}</p></div>`;
   }
 
   // ---------------------------------------------------------------- how our event is going
@@ -174,7 +180,7 @@
   /** our rating with its trend, and the biggest thing to work on */
   function ourNumbers(d) {
     const r = me(d), b = r.blend || {}, tr = (d.our_team?.trend || []).filter(x => x.blend_total != null), lv = leversOf(d)[0], pl = b.total == null ? null : 1 + d.ratings.filter(x => (x.blend?.total ?? -1) > b.total).length;
-    return `${b.total != null ? `<div class="oe-row">${CS.term("rating")} <b>${n0(b.total)}</b> <small class="muted">± ${n0(b.sd)}, ${pl > 1 ? W.ord(pl) + " " : ""}best here</small> ${covPill(r.coverage || null)}</div>` : ""}
+    return `${b.total != null ? `<div class="oe-row">${CS.term("rating")} for ${tn(d.team)} <b>${n0(b.total)}</b> <small class="muted">± ${n0(b.sd)}, ${pl > 1 ? W.ord(pl) + " " : ""}best here</small> ${covPill(r.coverage || null)}</div>` : ""}
       ${tr.length >= 2 ? `<div class="oe-spark">${spark(tr, "blend_total")}<div class="small muted">${n0(tr[0].blend_total)} after ${H(tr[0].short)}, ${n0(tr[tr.length - 1].blend_total)} after ${H(tr[tr.length - 1].short)}</div></div>` : ""}
       ${lv ? `<div class="oe-lever"><span class="muted small">Most to gain</span><div><b>${H(LAB[lv.name] || lv.name)}</b> ${levText(lv, lv.ours)}, best here ${levText(lv, lv.event_best)} (${tn(lv.event_best_team)})</div><button type="button" class="linkbtn" data-open="levers">What to work on</button></div>` : ""}`;
   }
@@ -184,7 +190,7 @@
     const F = [[done ? "Quals rank" : "Rank now", r.rank ?? "–", N ? ` of ${N}` : ""], ["Quals", H(r.record || "–"), r.rp != null ? ` ${W.plural(Math.round(r.rp), "RP", "RP")}` : ""],
       ...(done ? (po ? [["Playoffs", po, ""]] : []) : pj.rank_p10 != null ? [["Likely finish", pj.rank_p10 === pj.rank_p90 ? W.ord(pj.rank_p10) : `${pj.rank_p10} to ${pj.rank_p90}`, ""], ["Top 8", W.wp5(pj.p_top8), " odds"]] : [])];
     return `<section class="side card" aria-labelledby="oe-h"><h2 id="oe-h">Our event</h2><dl class="oe">${F.map(([k, v, s]) => `<div><dt>${k}</dt><dd>${v}<small>${s}</small></dd></div>`).join("")}</dl>
-      ${done ? "" : `<div class="oe-row muted">${ev.quals_played ?? "–"} of ${ev.quals_total ?? "–"} quals posted${pj.rp_mean != null ? `. At the end we expect ${n0(pj.rp_mean)} RP, ${n0(pj.rs_mean, 2)} a match.` : "."}</div>`}${ourNumbers(d)}</section>`;
+      ${done ? "" : `<div class="oe-row muted">${ev.quals_played ?? "–"} of ${ev.quals_total ?? "–"} quals posted${pj.rp_mean != null ? `. At the end we expect ${n0(pj.rp_mean)} RP, ${n0(pj.rs_mean, 2)} a match.` : "."}</div>`}${ourNumbers(d)}<a class="lm-a" href="${eventUrl()}">Our event on one page${CS.icon("chevR")}</a></section>`;
   }
   function spark(pts, key, w = 260, h = 48) {
     const v = pts.map(p => p[key]), lo = Math.min(...v), sp = Math.max(...v) - lo || 1, X = i => 4 + i / (pts.length - 1) * (w - 8), Y = y => h - 4 - (y - lo) / sp * (h - 8);
@@ -241,11 +247,11 @@
       ${dx ? `<span class="hl">Ours is ${f3(-dx.mean)} better than EPA${ci(dx)}: ${sure(dx) ? `measurably ${sure(dx)}` : "too close to call"}.</span>` : ""}${vi ? `<span class="hl">Video adds ${f3(-vi.mean)}${ci(vi)}: ${sure(vi) === "better" ? "a real gain" : "too little to be sure"}.</span>` : ""}
       ${b.auto_bias_recent ? `<span class="hl">Auto FUEL per alliance from ${H(b.auto_bias_recent.from)} to ${H(b.auto_bias_recent.to)} came out ${n0(Math.abs(b.auto_bias_recent.mean), 1)} ${b.auto_bias_recent.mean > 0 ? "above" : "below"} what we expected.</span>` : ""}
       <span class="hl">Not in it: defense, robots getting in each other's way, fouls per team.</span>`;
-    return `<section class="dmodel"><b>Can you trust the win %?</b> Over ${b.n} quals it picked the winner ${pct(b.accuracy?.blend)} of the time, EPA ${pct(b.accuracy?.epa)}. Its odds were ${sure(dx) ? `measurably ${sure(dx)} than EPA's` : "too close to EPA's to call a winner"}. ${CS.help(help, "How the win % is checked")}</section>`;
+    return `<section class="dmodel"><b>Can you trust the win %?</b> Over ${b.n} quals it picked the winner ${pct(b.accuracy?.blend)} of the time, EPA ${pct(b.accuracy?.epa)}. Its odds were ${sure(dx) ? `measurably ${sure(dx)} than EPA's` : "too close to EPA's to call a winner"}. ${CS.help(help, "How the win % is checked")} ${b.rp?.text ? H(b.rp.text) : "The RP odds haven't been checked this way yet."}</section>`;
   }
 
   // ---------------------------------------------------------------- page
-  function render(d) {
+  function render(d, was) {
     const ph = phaseOf(d), sc = d.schedule || [], lv = leversOf(d), left = sc.filter(s => !resOf(s)).length;
     $app.innerHTML = `<div class="dash db${d.event?.asof ? " isreplay" : ""}"><h1 class="vh">Dashboard, ${H(d.event?.name || S.ev)}</h1>
       ${!d.event?.asof && S.lsrec && CS.liveRecorder ? CS.liveRecorder.line(S.lsrec, S.ev) : ""}
@@ -254,19 +260,20 @@
         ${(d.ratings || []).length ? fold("ratings", "All teams by our rating", W.plural(d.ratings.length, "team"), `<div class="ds-hl">${ratingsHelp(d)}</div><div id="rt">${ratings(d)}</div>`) : ""}</div>
       ${trust(d)}</div>`;
     const root = $app.querySelector(".db");
-    if (ph === "match") fillMatch(d);
+    if (ph === "match") fillMatch(d, was);
     else if (ph === "selection" || ph === "wait") {      // the list may still be loading, and other people edit it
       const again = () => { const x = document.getElementById("plans"); if (x && x.isConnected) x.outerHTML = firstCard(d); }, on = e => { if (!e.detail || !e.detail.ev || e.detail.ev === S.ev) again(); };
       if (CS.picks && !CS.picksNow(S.ev)) CS.picks(S.ev).then(again, () => { });
       document.addEventListener("cs:picklist", on); cleanup.push(() => document.removeEventListener("cs:picklist", on));
     }
-    wireFolds(d); seeLast();
+    wireFolds(d, was); seeLast();
     const sort = th => { const k = th.dataset.k; S.sort = S.sort.k === k ? { k, dir: -S.sort.dir } : { k, dir: ["rank", "team", "pr"].includes(k) ? 1 : -1 }; document.getElementById("rt").innerHTML = ratings(d); document.querySelector(`#rt th[data-k="${k}"]`)?.focus(); };
     root.onclick = e => {
-      const x = e.target.closest("[data-i], [data-copy], [data-open], th[data-k]"); if (!x) return;
+      const x = e.target.closest("[data-i], [data-copy], [data-print], [data-open], th[data-k]"); if (!x) return;
       if (x.dataset.i) show(d, +x.dataset.i);
       else if (x.dataset.open) { const s = document.getElementById("sec-" + x.dataset.open); if (s) { s.open = true; s.scrollIntoView({ block: "start" }); } }
       else if (x.dataset.k) sort(x);
+      else if (x.dataset.print != null) S.brief.then(b => CS.print(CS.matchBriefEl(b, { size: "print" }), `${b.short} brief, ${d.event?.name || S.ev}`), () => { });
       else CS.copy(Promise.all([S.brief, S.link]).then(([b, u]) => CS.matchBriefText(b) + (u ? "\n" + u : "")), x);
     };
     root.onkeydown = e => {
@@ -280,8 +287,8 @@
     const rl = document.querySelector(".rl"), l = rl && [...rl.querySelectorAll(".rl-p")].pop(), on = rl && rl.querySelector(".on"); if (!rl || rl.scrollWidth <= rl.clientWidth) return;
     const x = el => el.closest("li").offsetLeft - rl.offsetLeft, a = l ? x(l) : 0; rl.scrollLeft = on && x(on) + on.offsetWidth > a + rl.clientWidth ? x(on) - 40 : a;
   }
-  function wireFolds(d) {
-    document.querySelectorAll("details.dsec").forEach(x => { x.ontoggle = () => { setOpen(x.dataset.sec, x.open); if (x.open && x.dataset.sec === "field") fillField(d); }; if (x.open && x.dataset.sec === "field") fillField(d); });
+  function wireFolds(d, was) {
+    document.querySelectorAll("details.dsec").forEach(x => { x.ontoggle = () => { setOpen(x.dataset.sec, x.open); if (x.open && x.dataset.sec === "field") fillField(d); }; if (x.open && x.dataset.sec === "field") fillField(d, was); });
   }
   /** put another match of ours in the first card (and in the address), and make sure the reader sees it */
   function show(d, i) {
@@ -409,16 +416,17 @@
     }
     // the plan to open: the one in the address (q51, or its index), else the first one nobody has a score for yet
     const want = (location.hash.split("/")[4] || "").toLowerCase(), ps = plansOf(d), named = ps.findIndex(p => (p.short || "").toLowerCase() === want);
-    S.first = Math.max(0, ps.findIndex(p => !(S.live && S.live[p.key])));
+    S.first = ps.findIndex(p => !donePlan(d, p));            // -1: every plan here has been played
     S.tab = named >= 0 ? named : /^\d+$/.test(want) && +want < ps.length ? +want : S.first;
     CS.markActive && CS.markActive("dash");
     crumbs([[d.event?.name || ev, `#/${ev}`], ["Dashboard"]]);
-    render(d);
+    render(d, Object.fromEntries(["q-b", "pf"].map(id => [id, document.getElementById(id)])));
     // processing paused or resumed, the worker went quiet: the strip's "now" follows without a reload
     const onPr = () => { const n = document.querySelector(".rl-now"), t = document.createElement("div"); if (!n) return; t.innerHTML = strip(d); const m = t.querySelector(".rl-now"); if (m) n.replaceWith(m); };
     addEventListener("cs:processing", onPr); cleanup.push(() => removeEventListener("cs:processing", onPr));
     if (!ts) {   // live: refresh every 60s without losing scroll
-      const iv = setInterval(async () => { try { const n = await load(); if (JSON.stringify(n.event) !== JSON.stringify(d.event) || n.next_match?.key !== d.next_match?.key) return route(false);
+      const iv = setInterval(async () => { if (document.querySelector("dialog[open]")) return;            // (a redraw would close what is being filled in)
+        try { const n = await load(); if (JSON.stringify(n.event) !== JSON.stringify(d.event) || n.next_match?.key !== d.next_match?.key) return route(false);
         const e2 = evj && await api(`${ev}/event.json`); if (e2 && e2.updated !== evj.updated) return route(false);
         } catch (e) { } }, 60000);
       cleanup.push(() => clearInterval(iv));

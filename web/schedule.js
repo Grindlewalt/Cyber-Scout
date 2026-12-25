@@ -6,7 +6,9 @@
  * Both follow the replay time of the Dashboard: a result that wasn't known then isn't shown.
  *   CS.matchRobots(m/<match>.json) -> the six robots of a tracked match: label, colour, ID, shots, stops (also used by player.js)
  *   CS.matchTrust(row)             -> how far to trust its video numbers (event.json id_low, fuel_seen_share)
- *   CS.whyUntracked(row, event)    -> {text, href, label}: why a match has no robot tracking, and who can change that
+ *   CS.whyUntracked(row, event)    -> {text, mark, href, label, next}: why a match has no robot tracking, who can change that; mark = the same in
+ *                                     two or three words, next = an admin can have it tracked next
+ *   CS.fixButton(button, box, note, ev, key, tracks, teams, closed)   "Wrong team?" with its form (notes.js), also in player.js
  * Data: schedule.json, event.json, dash/<ts>.json (replay), m/<match>.json, mp/<match>.json (matchfield.js), brief.js. */
 (function () {
   const H = s => esc(s), tn = num;
@@ -51,22 +53,25 @@
   const sideOf = (m, t) => t && m.red.includes(t) ? "red" : t && m.blue.includes(t) ? "blue" : null;
   const wl = (m, t) => { const s = m.res && sideOf(m, t); return !s ? null : m.res.winner === "tie" ? "T" : m.res.winner === s ? "W" : m.res.winner ? "L" : null; };
 
+  /** the matches being tracked right now (older files: only how many) */
+  const tracking = evj => { const l = evj && evj.queue && evj.queue.tracking; return Array.isArray(l) ? l : []; };
   /** why a played match has no robot tracking: said once here, for the Schedule, the match page and the viewer */
   CS.whyUntracked = (row, evj) => {
     const pr = CS.processing, w = (row && row.wait) || "", L = (row && row.live) || {}, m = CS.globalRoutes.machines ? { href: "#/machines", label: "See the machines" } : {};
     const failed = w === "failed" || (row && (row.state === "failed" || row.state === "error"));
     if (!row) return { text: offline() ? "Whether it was tracked isn't saved on this device." : "The server has no video information about it." };
     if (offline()) return { text: "It wasn't tracked yet when this copy was saved." };
-    if (failed && row.state !== "error") return { text: "Tracking it failed, so there are no robot numbers.", ...m };
-    if (pr && pr.paused) return { text: "It waits: tracking is paused on the server until an admin turns it back on.", ...m };
-    if (CS.workerDown && CS.workerDown(pr)) return { text: "It waits: this server's tracker isn't running.", ...m };
-    if (((evj && evj.queue && evj.queue.tracking) || []).includes(row.key)) return { text: "It's being tracked right now. The robots show up here when it's done.", ...m };
-    if (w === "setup" || (evj && evj.queue && evj.queue.setup)) return { text: "It waits for the camera set-up of this competition.", ...(CS.can("admin") ? { href: `#/${row.key.split("_")[0]}/sources`, label: "Set up the video" } : {}) };
-    if (row.state === "error") return { text: "Tracking it failed once; it is tried again.", ...m };
-    if (L.tracking === "uploads" || w === "video" || row.state === "no_video") return { text: L.clip ? "The livestream doesn't show the whole field, so it waits for the match's own video." : "There is no video of it yet." };
-    if (w === "stream" || row.state === "waiting_live") return { text: "It waits for its clip of the livestream." };
-    if (w === "model") return { text: "It waits for the robot detector to be ready.", ...m };
-    return { text: "It waits its turn: matches are tracked in order.", ...m };
+    if (failed && row.state !== "error") return { text: "Tracking it failed, so there are no robot numbers.", mark: "tracking failed", ...m };
+    if (pr && pr.paused) return { text: "It waits: tracking is paused on the server until an admin turns it back on.", mark: "waits", ...m };
+    if (CS.workerDown && CS.workerDown(pr)) return { text: "It waits: this server's tracker isn't running.", mark: "waits", ...m };
+    if (tracking(evj).includes(row.key)) return { text: "It's being tracked right now. The robots show up here when it's done.", mark: "tracking now", ...m };
+    if (w === "queued") return { text: "It waits its turn: matches are tracked in order.", mark: "waits its turn", next: true, ...m };
+    if (w === "setup" || (!w && evj && evj.queue && evj.queue.setup)) return { text: "It waits for the camera set-up of this competition.", mark: "waits for set-up", ...(CS.can("admin") ? { href: `#/${row.key.split("_")[0]}/sources`, label: "Set up the video" } : {}) };
+    if (w === "retry" || row.state === "error") return { text: "Tracking it failed once; it is tried again.", mark: "tried again soon", next: true, ...m };
+    if (w === "stream" || (!w && row.state === "waiting_live")) return { text: "It waits for its clip of the livestream.", mark: "waits for video" };
+    if (w === "model") return { text: "It waits for the robot detector to be ready.", mark: "waits", ...m };
+    if (w === "video" || L.tracking === "uploads" || row.state === "no_video") return { text: L.clip ? "The livestream doesn't show the whole field, so it waits for the match's own video." : "There is no video of it yet.", mark: "no video yet" };
+    return { text: "It waits its turn: matches are tracked in order.", mark: "waits its turn", next: true, ...m };
   };
 
   // ================================================================ the Schedule
@@ -86,7 +91,7 @@
 .sc-r.next { background: var(--sel); box-shadow: inset 3px 0 0 var(--accent); padding-left: 10px; } .sc-r.hit { background: var(--accent-tint); }
 .sc-n { font-family: var(--font-num); font-stretch: var(--num-stretch); font-weight: 700; font-size: 18px; min-width: 38px; } .sc-t { color: var(--ink-2); font-size: var(--fs-foot); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .sc-g { display: flex; gap: 6px; min-width: 0; overflow: hidden; } .sc-g span { font-size: var(--fs-cap); line-height: 18px; padding: 0 7px; border-radius: var(--r-tag); background: var(--surface-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sc-g .now { background: var(--accent-fill); color: var(--on-accent); font-weight: 600; } .sc-g .warn { background: var(--caution-tint); color: var(--caution); }
+.sc-g .mute { background: none; color: var(--ink-2); padding: 0; } .sc-g .now { background: var(--accent-fill); color: var(--on-accent); font-weight: 600; } .sc-g .warn { background: var(--caution-tint); color: var(--caution); }
 .sc-val { display: flex; align-items: center; justify-content: flex-end; gap: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; } .sc-val .score { font-size: 17px; } .sc-val .r { color: var(--red); } .sc-val .b { color: var(--blue); } .sc-val small { color: var(--ink-2); font-size: var(--fs-foot); } .sc-val .pc { font-size: var(--fs-body); font-weight: 650; }
 .sc-al { grid-column: 1 / -1; display: flex; gap: 8px; } .sc-al > span { flex: 1 1 0; display: flex; justify-content: space-around; gap: 2px; padding: 2px 3px; border-radius: var(--r-s); font-size: 14px; font-variant-numeric: tabular-nums; } .sc-al .r { background: var(--red-soft); color: var(--red); } .sc-al .b { background: var(--blue-soft); color: var(--blue); }
 .sc-al i { font-style: normal; padding: 0 3px; border-radius: 4px; } .sc-al i.us { font-weight: 700; box-shadow: 0 0 0 2px var(--accent); }
@@ -101,17 +106,18 @@
 
   function rowHtml(m, o) {
     const t = o.focus, s = sideOf(m, t), r = m.res, w = wl(m, t), al = (c, l) => `<span class="${c}">${l.map(k => `<i${k === t ? ' class="us"' : ""}>${tn(k)}</i>`).join("")}</span>`;
-    const p = m.p == null ? null : s === "blue" ? 1 - m.p : m.p, tags = [], T = m.trust;
-    if (o.next === m.key) tags.push(["now", `Next${until(m.start, o.ref) ? ", " + until(m.start, o.ref) : ""}`]);
+    const p = m.p == null ? null : s === "blue" ? 1 - m.p : m.p, tags = [], T = m.trust, on = !r && m.start && o.ref - m.start > -30 && o.ref - m.start < 360;      // (about: the start is an estimate)
+    if (on) tags.push(["now", "on the field about now"]);
+    else if (o.next === m.key) tags.push(["now", `Next${until(m.start, o.ref) ? ", " + until(m.start, o.ref) : ""}`]);
     if (o.next === m.key && Math.abs(m.late) >= 3) tags.push(["warn", `running ${Math.abs(m.late)} min ${m.late > 0 ? "late" : "early"}`]);
     if (r && r.stream) tags.push(["", "not official yet"]);
     if (m.tracked && T.none) tags.push(["warn", "shots not tracked"]); else if (m.tracked && T.few && !o.mostFew) tags.push(["warn", "few shots seen"]);
     if (m.tracked && T.id != null) tags.push(["warn", "check a robot"]);
-    if (r && !m.tracked && m.row && (m.row.wait === "failed" || m.row.state === "failed")) tags.push(["warn", "tracking failed"]);
+    const why = r && !m.tracked && m.row && !o.asof ? CS.whyUntracked(m.row, o.evj) : null; if (why && why.mark) tags.push([/failed/.test(why.mark) ? "warn" : "mute", why.mark]);
     const val = r ? `${w ? chip(w) : ""}<span><b class="score r${r.winner === "red" ? " win" : ""}">${r.red ?? "–"}</b> <small>–</small> <b class="score b${r.winner === "blue" ? " win" : ""}">${r.blue ?? "–"}</b></span>`
       : p == null ? "" : `<span><b class="pc">${H(wp5(p))}</b> <small>${s ? (t === o.us ? "we win" : `${tn(t)} wins`) : "red wins"}</small></span>`;
     const say = `${m.label}, ${m.start ? CS.fmtWhen(m.start) : "no time yet"}. Red ${m.red.map(tn).join(", ")}${r ? `: ${r.red ?? "no score"}` : ""}. Blue ${m.blue.map(tn).join(", ")}${r ? `: ${r.blue ?? "no score"}` : ""}.${w ? ` ${t === o.us ? "We" : tn(t)} ${RES[w]}.` : p != null ? ` ${wp5(p)} that ${s ? (t === o.us ? "we win" : `${tn(t)} wins`) : "red wins"}.` : ""}${tags.length ? ` ${cap(tags.map(x => x[1]).join(", "))}.` : ""}`;
-    return `<a class="sc-r${tags.length > 1 ? " two" : ""}${o.next === m.key ? " next" : ""}${o.hit === m.key ? " hit" : ""}" id="r-${H(m.key)}" href="#/${o.ev}/match/${H(m.key)}" aria-label="${H(say)}"><b class="sc-n">${H(m.short)}</b><span class="sc-t">${H(clock(m.start))}</span>
+    return `<a class="sc-r${tags.length > 1 || on ? " two" : ""}${o.next === m.key ? " next" : ""}${o.hit === m.key ? " hit" : ""}" id="r-${H(m.key)}" href="#/${o.ev}/match/${H(m.key)}" aria-label="${H(say)}"><b class="sc-n">${H(m.short)}</b><span class="sc-t">${H(clock(m.start))}</span>
       <span class="sc-g">${tags.map(([c, x]) => `<span${c ? ` class="${c}"` : ""}>${H(x)}</span>`).join("")}</span><span class="sc-val">${val}</span><span class="sc-al">${al("r", m.red)}${al("b", m.blue)}</span></a>`;
   }
 
@@ -135,7 +141,7 @@
     out.push(`Robots tracked on video in <b>${n} of ${done.length}</b> played matches.`);
     if (n && few > n / 2) out.push("In most of them the video saw under half of the FUEL that scored, so shot counts here are too low.");
     if (un.length && !offline()) {
-      const pr = CS.processing, q = evj.queue || {}, now = (Array.isArray(q.tracking) ? q.tracking : []).map(shortKey), stop = pr && pr.paused ? "tracking is paused on the server" : CS.workerDown && CS.workerDown(pr) ? "this server's tracker isn't running" : "";
+      const pr = CS.processing, q = evj.queue || {}, now = tracking(evj).map(shortKey), stop = pr && pr.paused ? "tracking is paused on the server" : CS.workerDown && CS.workerDown(pr) ? "this server's tracker isn't running" : "";
       if (stop) out.push(`${un.length === 1 ? "The other one waits" : `The other ${un.length} wait`}: ${stop}.`);
       else {
         if (now.length) out.push(`Tracking ${H(now.join(" and "))} now.`);
@@ -178,7 +184,7 @@
       // where the event is: after the last match with a result. Only the last two results stay above it, the rest is one tap away
       const at = l.reduce((a, m, i) => m.res ? i + 1 : a, 0), hide = !f && !S.all && l.length > at && at > 3 && !(key && l.findIndex(m => m.key === key) < at - 2) ? at - 2 : 0;
       const next = l.slice(at).find(m => sideOf(m, focus || us)) || l[at], sure = l.filter(m => m.tracked), few = sure.filter(m => m.trust.few || m.trust.none).length;
-      const o = { ev, us, focus: focus || us, next: next && next.key, ref: now, hit: key, mostFew: few > sure.length / 2 };
+      const o = { ev, evj, asof, us, focus: focus || us, next: next && next.key, ref: now, hit: key, mostFew: few > sure.length / 2 };
       const old = l.slice(0, hide), rec = x => { const c = { W: 0, L: 0, T: 0 }; x.forEach(m => { const r = wl(m, focus); if (r) c[r]++; }); return c.W + c.L + c.T ? `${c.W} won, ${c.L} lost${c.T ? `, ${c.T} tied` : ""}` : ""; };
       let d = null;
       list.innerHTML = (f && f.team ? `<div class="sc-team"><b>${tn(f.team)} ${H(f.name || "")}</b><span>${plural(l.length, "match", "matches")}${rec(l) ? `: ${rec(l)}` : ""}</span><a href="#/${ev}/t/${H(f.team)}">All about ${tn(f.team)}</a></div>` : "")
@@ -193,7 +199,7 @@
     q.oninput = () => { S.q = q.value; key = null; draw(); };
     q.onkeydown = e => { if (e.key === "Enter" && S.q.trim() && shown.length === 1) location.hash = `#/${ev}/match/${shown[0].key}`; };
     if (key && fresh) setTimeout(() => { const r = here() && document.getElementById("r-" + key); if (r) r.scrollIntoView({ block: "center" }); }, 60);
-    const again = async () => { const n = await file(`${ev}/event.json`); if (n && here() && n.updated !== (evj && evj.updated) && document.activeElement !== q) route(false); };
+    const again = async () => { if (document.querySelector("dialog[open]")) return; const n = await file(`${ev}/event.json`); if (n && here() && n.updated !== (evj && evj.updated) && document.activeElement !== q) route(false); };
     const iv = setInterval(again, 60000), tick = setInterval(() => { if (document.activeElement !== q && !document.activeElement?.closest(".sc-list")) draw(); }, 30000), pr = () => { document.getElementById("scF").innerHTML = S.q.trim() ? "" : statusLine(ms, evj, asof); };
     addEventListener("cs:processing", pr); cleanup.push(() => { clearInterval(iv); clearInterval(tick); removeEventListener("cs:processing", pr); });
   });
@@ -223,7 +229,7 @@
       if (r.shots) add(r.shots < 10 ? `${r.made} of ${plural(r.shots, "shot")} went in` : `${pct(r.acc)} of ${r.shots} shots went in`); else if (!hardly(r)) add("no shots seen");
       if (r.auto) add(`${r.auto.made} of ${r.auto.shots} in auto`); if (r.passes >= 5) add(`passed ${r.passes}`);
     }
-    if (r.role === "defender" && r.def_s) add(`mostly defended (${n0(r.def_s)}\u00a0s seen)`); else if (r.def_s >= 3) add(`defended ${n0(r.def_s)}\u00a0s`);
+    if (r.role === "defender" && r.def_s) add(`mostly played defense (${n0(r.def_s)}\u00a0s seen)`); else if (r.def_s >= 3) add(`played defense for ${n0(r.def_s)}\u00a0s`);
     if (r.climb) add(r.climb);
     r.stops.forEach(s => add(`stopped ${n0(s.s)}\u00a0s in ${s.at}${s.parked ? " while shooting" : ""}`, Math.max(0, s.t - 2)));
     if (r.seen != null && r.seen < .5 && r.seen >= .3) add(`on camera ${pct(r.seen)} of the match`);
@@ -236,6 +242,25 @@
     return T.none ? `The video saw only ${n}${cam && ` (${cam})`}, so shots are left out for this match.` : T.few ? `The video saw ${n}${cam && ` (${cam})`}, so these counts are too low.` : T.over ? `The video counted more FUEL than officially scored (${got} against ${tba}), so these counts are too high.` : "";
   };
   CS.matchSeenText = seenText;
+
+  CS.fixButton = (btn, box, note, ev, key, tracks, teams, closed) => {
+    const fx = btn && CS.idFix && CS.idFix.mount(box, ev, key, tracks, teams); if (!fx) { if (btn) btn.remove(); return; }
+    let open = false;
+    // a fix that waits for review is said here too, so nobody sends the same one again
+    const sent = () => CS.app("GET", `events/${encodeURIComponent(ev)}/overrides`, undefined, { quiet: true }).then(r => {
+      const l = ((r && r.pending) || []).filter(p => p.match === key), my = l.find(p => p.by && CS.user && p.by.id === CS.user.id), p = my || l[0]; note.hidden = open || !p; if (!p) return;
+      note.innerHTML = `<b>${my ? "You" : H((p.by && p.by.display_name) || "Someone")} sent a fix for this match.</b> It waits for a strategist.${CS.can("strategist") ? ` <a href="#/${H(ev)}/fixes">Look at it</a>` : ""}`;
+    }, () => { });
+    btn.onclick = () => fx.toggle(btn);
+    // the form reads what was fixed before, so it is there a moment after the tap: then it is brought into view
+    new MutationObserver(() => {
+      const now = !box.hidden && !!box.firstChild; if (now === open) return;
+      open = now; btn.setAttribute("aria-expanded", String(now));
+      if (!now) { sent(); if (closed) closed(); return; }
+      note.hidden = true; const r = box.getBoundingClientRect(); if (r.top < 60 || r.bottom > innerHeight - 70) box.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    }).observe(box, { attributes: true, attributeFilter: ["hidden"], childList: true });
+    sent();
+  };
 
   // ================================================================ the match page
   function mcss() {
@@ -263,7 +288,7 @@
 .gm-w { padding: 7px 10px; border-radius: var(--r-p); background: var(--caution-tint); border: 1px solid var(--caution-line); font-size: var(--fs-foot); line-height: 1.45; } .gm-w.plain { background: var(--surface-2); border-color: var(--line); color: var(--ink-2); }
 .gm-vid video, .gm-vid iframe { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: var(--r-p); background: #000; display: block; } .gm-vid .play { width: 100%; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; gap: 8px; background: var(--surface-3); font-weight: 600; }
 .gm-ft { font-size: var(--fs-foot); color: var(--ink-2); display: flex; flex-wrap: wrap; gap: 4px 16px; } .gm-fold { padding-block: 4px !important; } .gm-fold .br-in { border: 0; }
-.gm-fx { display: grid; gap: 14px; } .gm-fx > * { min-width: 0; } .gm-p { order: -1; }
+#gmV:empty { display: none; } .gm-w button { min-height: 36px; margin: 6px 0 0; display: block; } .gm-fx { display: grid; gap: 14px; } .gm-fx > * { min-width: 0; } .gm-p { order: -1; }
 @container (min-width: 860px) { .gm-g.two { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; } .gm-fx.two { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; } .gm-fx.two .gm-p { order: 0; } }
 @media (pointer: coarse) { .gm-top :is(a, button) { min-height: 44px; } .gm-r .go { width: 44px; height: 44px; } .gm-r .who a { padding: 9px 8px 9px 0; margin: -7px 0; } .gm-r p a { position: relative; display: inline-block; padding: 6px 0; margin: 0; } .gm-r p a::after { content: ""; position: absolute; inset: -7px -4px; } .gm-ft a { display: inline-block; padding: 12px 0; margin: -12px 0; } }
 @media (max-width: 760px) { .gm-top button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); } .gm-top button { width: 44px; padding: 0; } }`;
@@ -298,7 +323,7 @@
     // made shots nobody gets: the robot couldn't be told apart when it shot
     const lost = a => { const l = (d.shots || []).filter(x => x.outcome === "made" && x.shooter && x.shooter.kind !== "human" && ((x.shooter.alliance || (R[x.shooter.track_idx] || {}).alliance) === a)), n = l.filter(x => x.unattributed || x.shooter.track_idx == null).length; return n >= 10 && n >= .1 * l.length && !T.none ? `<p class="small muted" style="padding:6px 0 0">${n} more were made by a ${a} robot we couldn't tell from the others.</p>` : ""; };
     return `<section class="card" aria-labelledby="gmRob"><div class="gm-hd"><h2 id="gmRob">What each robot did</h2>${help}${canFix ? `<button type="button" class="gm-fix" id="gmFix" aria-expanded="false" aria-controls="gmFixBox">Wrong team?</button>` : ""}</div>
-      <div id="gmFixBox" hidden></div>${[note, un.length ? `We aren't sure about ${un.map(r => r.label).join(" and ")}: ${canFix ? `watch ${un.length === 1 ? "it" : "them"}, and tap “Wrong team?” if the number is wrong.` : "check the bumper number in the replay."}` : "", foot].filter(Boolean).map(t => `<p class="gm-w" style="margin:8px 0 0">${H(t)}</p>`).join("")}
+      <div id="gmFixBox" hidden></div><p class="gm-w plain" id="gmFixSay" style="margin:8px 0 0" hidden></p>${[note, un.length ? `We aren't sure about ${un.map(r => r.label).join(" and ")}: ${canFix ? `watch ${un.length === 1 ? "it" : "them"}, and tap “Wrong team?” if the number is wrong.` : "check the bumper number in the replay."}` : "", foot].filter(Boolean).map(t => `<p class="gm-w" style="margin:8px 0 0">${H(t)}</p>`).join("")}
       ${sides(b).map(([a, t]) => `<div class="gm-sd ${a}">${t}</div>${R.filter(r => r.alliance === a).sort((x, y) => T.none ? 0 : (y.made ?? -1) - (x.made ?? -1)).map(row).join("")}${lost(a)}`).join("")}</section>`;
   }
   const shareOf = d => { const t = ["red", "blue"].map(a => (d.reconcile && d.reconcile[a] && d.reconcile[a].total) || {}), tba = t.reduce((a, x) => a + (x.tba || 0), 0); return tba && t.some(x => x.traced_made != null) ? t.reduce((a, x) => a + (x.traced_made || 0), 0) / tba : null; };
@@ -306,7 +331,7 @@
   function teamsHtml(b, why) {
     const row = r => `<div class="gm-r${r.us ? " us" : ""}"><span class="who"><a href="#/${b.ev}/t/${H(r.team)}">${H(r.number)}</a> ${r.us ? "us" : H(r.nickname)}</span><span class="v">${r.rating == null ? "" : `<b>${n0(r.rating)}</b> <small>±${n0(r.sd)}</small>`}</span>${r.tags.length ? `<p>${r.tags.map(t => H(t.t)).join(", ")}</p>` : ""}</div>`;
     return `<section class="card" aria-labelledby="gmRob"><div class="gm-hd"><h2 id="gmRob">The six robots</h2>${CS.terms && CS.terms.rating ? CS.help(`<span class="hl"><b>${H(CS.terms.rating.name)}</b>: ${H(CS.terms.rating.how)}</span>`, "What the number is") : ""}</div>
-      <p class="gm-w plain" style="margin:8px 0 0"><b>No robot tracking for this match${why.gone ? " here" : " yet"}.</b> ${H(why.text)}${why.href ? ` <a href="${H(why.href)}">${H(why.label)}</a>` : ""} The number is each robot's usual rating, not what it did here.</p>
+      <p class="gm-w plain" style="margin:8px 0 0"><b>No robot tracking for this match${why.gone ? " here" : " yet"}.</b> ${H(why.text)}${why.href ? ` <a href="${H(why.href)}">${H(why.label)}</a>.` : ""} The number is each robot's usual rating, not what it did here.${why.next && CS.can("admin") ? `<button type="button" data-next>Track this one next</button>` : ""}</p>
       ${sides(b).map(([a, t]) => `<div class="gm-sd ${a}">${t}</div>${b.robots.filter(r => r.alliance === a).map(row).join("")}`).join("")}</section>`;
   }
   /** "More than its usual 168.": between numbers counted the same way (scout.json's per-match counts), and only when it stands out */
@@ -357,23 +382,26 @@
     if (b.missing || !m) { grid.innerHTML = `<div class="empty"><b>${H(b.short)}</b>${H(b.missing || "This match isn't on the schedule.")}<div class="acts"><a class="cmp-btn" href="#/${ev}/schedule">Open the schedule</a></div></div>`; return; }
 
     // ---- the answer first: the brief before the match, the result after it
+    let shownV = null, shownR = null, stale = false;          // the video and the robots on the page; stale: new robots came while the form was open
     function paintTop() {
       const A = $("gmA"); grid.classList.toggle("two", !!m.res);
       if (!m.res) { A.replaceChildren(CS.matchBriefEl(b, { size: "full" })); return; }
-      const canWatch = !!d || (m.tracked && !gone);
-      A.innerHTML = resultHtml(b, m, canWatch) + `<div id="gmR"></div>` + (canWatch ? "" : `<div id="gmV">${videoHtml(m)}</div>`);
-      const V = $("gmV"); if (V) wireVideo(V, m);
+      const canWatch = !!d || (m.tracked && !gone), top = A.querySelector(".gm-res"), html = resultHtml(b, m, canWatch), v = canWatch ? "" : videoHtml(m);
+      if (top) top.outerHTML = html; else { A.innerHTML = `${html}<div id="gmR"></div><div id="gmV"></div>`; shownV = null; }
+      if (v !== shownV) { shownV = v; $("gmV").innerHTML = v; wireVideo($("gmV"), m); }            // (a video that plays goes on)
       paintRobots();
     }
     function paintRobots() {
       const R = $("gmR"); if (!R) return;
       if (d) {
-        R.innerHTML = robotsHtml(b, m, d, usual);
-        const fb = $("gmFix"), al = a => (d[a] && d[a].teams) || (a === "red" ? m.red : m.blue);
-        const fx = fb && CS.idFix.mount($("gmFixBox"), ev, key, CS.matchRobots(d), { red: al("red"), blue: al("blue") });
-        if (fx) fb.onclick = () => { fx.toggle(fb); fb.setAttribute("aria-expanded", String(!$("gmFixBox").hidden)); }; else if (fb) fb.remove();
+        const box = $("gmFixBox"), l = CS.matchRobots(d), who = JSON.stringify(l.map(r => [r.idx, r.alliance, r.team])), al = a => (d[a] && d[a].teams) || (a === "red" ? m.red : m.blue);
+        if (box && !box.hidden && who === shownR) { stale = true; return; }                          // somebody is fixing a robot: the rest waits until the form is closed
+        shownR = who; stale = false; R.innerHTML = robotsHtml(b, m, d, usual);
+        CS.fixButton($("gmFix"), $("gmFixBox"), $("gmFixSay"), ev, key, l, { red: al("red"), blue: al("blue") }, () => { if (stale) paintRobots(); });
       } else if (m.tracked && !gone) R.innerHTML = `<section class="card"><h2>What each robot did</h2><div class="loading">Reading the tracking…</div></section>`;
       else R.innerHTML = teamsHtml(b, gone === "offline" ? { gone: true, text: "It was tracked, but its robots aren't saved on this device: they show when you're connected to the server." } : gone ? { text: "The server says it was tracked, but its file isn't there yet." } : CS.whyUntracked(m.row, D.evj));
+      const nx = R.querySelector("[data-next]");
+      if (nx) nx.onclick = () => { nx.disabled = true; CS.app("PUT", "machines/next", { event: ev, match: key }).then(r => { nx.textContent = "Goes next"; CS.toast(r && r.note ? CS.sentence(r.note) : `${m.short} is tracked next.`, { kind: r && r.note ? "warn" : "good" }); }, () => { nx.disabled = false; }); };
     }
     async function robots() {
       if (!m.res || !m.tracked) return;
@@ -424,9 +452,10 @@
       else CS.copy(Promise.resolve(link).then(u => words() + (u ? "\n" + u : "")), x).then(ok => { if (ok && CS.toast && matchMedia("(max-width: 760px)").matches) CS.toast("Copied."); }); };
 
     // ---- new data: the page follows (result in, robots tracked); what is being typed in the notes stays
-    const sig = () => JSON.stringify([D.sc.generated, m.res, m.row && [m.row.state, m.row.wait, m.row.id_low, m.row.fuel_seen_share, m.row.score_source], D.evj && D.evj.queue && D.evj.queue.tracking]);
+    // only what this page shows: other matches being tracked, or the files being made again, change nothing here
+    const sig = () => JSON.stringify([m.res, m.row && [m.row.state, m.row.wait, m.row.id_low, m.row.fuel_seen_share, m.row.score_source], tracking(D.evj).includes(key), m.res ? null : [b.as_of, b.start, b.odds]]);
     let was = sig();
-    const iv = D.asof ? 0 : setInterval(async () => { const [o, ob, om] = [D, b, m]; try { await load(); } catch (e) { [D, b, m] = [o, ob, om]; return; } if (!here()) return; if (!m || b.missing) { [D, b, m] = [o, ob, om]; return; } if (sig() === was) return; was = sig(); gone = null; paintTop(); rest(); robots(); }, 60000);
+    const iv = D.asof ? 0 : setInterval(async () => { const [o, ob, om] = [D, b, m]; try { await load(); } catch (e) { [D, b, m] = [o, ob, om]; return; } if (!here()) return; if (!m || b.missing) { [D, b, m] = [o, ob, om]; return; } if (sig() === was) return; const played = !!m.res; was = sig(); gone = null; paintTop(); if (played) rest(); robots(); }, 60000);
     const pr = () => { if (!d) paintRobots(); };
     addEventListener("cs:processing", pr);
     cleanup.push(() => { clearInterval(iv); if (stop) stop(); removeEventListener("cs:processing", pr); });

@@ -7,6 +7,7 @@
 //   CS.pickButtons(ev, team, {compact, only}) -> element: star / do not pick / compare (only: ["star", …]), kept up to date by itself
 //   CS.compare.get / add / remove / clear (ev, team): the teams to put side by side, with a bar at the bottom of the page
 //   CS.picksText(o) -> the list as text for a chat;  the pl* functions: the Picklist page (event.js)
+//   CS.pickOrder(ev) -> [{team, group: "1st" | "2nd" | "rest"}], best first;  CS.gone(ev) -> Set of teams nobody can pick any more
 //   CS.draftBoard(taken, ranked, {us, alliances}) -> alliance selection so far: who is captain, who picked whom, whose turn it is
 // "cs:picklist" {ev} is fired when the list or its save state changes, "cs:compare" {ev} when the compared teams change.
 //
@@ -14,23 +15,34 @@
 // everyone signed in reads), with the last copy in localStorage. No server (legacy static site): localStorage only.
 // Every change is a small step ("star 2910 on"), done on this device at once and sent half a second later. When someone else
 // saved in between, the steps are done again on their list, so nobody's stars get lost. Only when both replaced the order or
-// the weights does a strategist have to choose. Until the server has a change it is kept on this device as a draft
-// (cyberscout:picks:unsaved:<ev>:<user>) and the page says why it isn't saved. Every saved version stays restorable (History).
-window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // may load before app.js
+// the weights does a strategist have to choose. The outbox (sync.js, sw.js) keeps the steps with a save that waits and does the same
+// there; until it has them they are kept on this device as a draft (cyberscout:picks:unsaved:<ev>:<user>), and the page says why the
+// change isn't saved. Every saved version stays restorable (History).
+globalThis.CS = globalThis.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // may load before app.js; sw.js uses the steps too
 const PL_NAME = "main";
-// per event: what the server last said, the list as shown here, the steps it doesn't have yet, the save state
-const plMeta = {}, plData = {}, plOps = {}, plSt = {}, plTimers = {}, plChain = {}, plGet = {}, plSeen = {}, plHold = {}, plTouched = {};
+// per event, for the person signed in: what the server last said, the list as shown here, the steps nobody has yet, the save state
+const plMeta = {}, plData = {}, plOps = {}, plSt = {}, plTimers = {}, plChain = {}, plGet = {}, plSeen = {}, plHold = {}, plTouched = {}, plWhy = {};
+let plWhose = null;
+/** somebody else signed in on this page: what it showed and still had to send was the last person's (kept under their name) */
+function plMine() {
+  const u = plShared() ? String(CS.user.id ?? CS.user.username) : "";
+  if (u === plWhose) return u;
+  plLeave();
+  if (plWhose != null) for (const o of [plMeta, plData, plOps, plSt, plTimers, plChain, plGet, plSeen, plTouched]) for (const ev in o) { if (o === plTimers) clearTimeout(o[ev]); delete o[ev]; }
+  return plWhose = u;
+}
 const plKey = ev => "cyberscout:picks:" + ev;
+/** the list this browser kept: from before there was a server (nobody's), or of the person signed in. Never somebody else's unsent marks */
+const plOld = ev => { const x = lsGet(plKey(ev), null); return x && (!x.u || x.u === plWhose) ? x : null; };
 const plPath = ev => `events/${ev}/picklists/${PL_NAME}`;
 const plShared = () => !!(CS.platform && CS.user);
-const plDraftKey = ev => `cyberscout:picks:unsaved:${ev}:${CS.user ? CS.user.id ?? CS.user.username : ""}`;
-const plDraft = ev => { const x = plShared() ? lsGet(plDraftKey(ev), null) : null; return x && x.data && typeof x.data === "object" ? x : null; };
-const plDropDraft = ev => { try { localStorage.removeItem(plDraftKey(ev)); } catch (e) { } };
+const plDraftKey = (ev, who) => `cyberscout:picks:unsaved:${ev}:${who}`;
+const plDraft = (ev, who = plWhose) => { const x = who ? lsGet(plDraftKey(ev, who), null) : null; return x && x.data && typeof x.data === "object" ? x : null; };
 // who may change the shared list: strategists and admins; during lockdown only admins (the server checks both)
 const plLocked = () => !!(CS.session && CS.session.lockdown) && !CS.can("admin");
 const plCanEdit = () => !plShared() || (CS.can("strategist") && !plLocked());
 const PL_RO = () => plLocked() ? "Lockdown is on: an admin made everything read-only, so the picklist can't be changed right now." : "Only strategists and admins change the team's picklist.";
-// saves waiting in the offline outbox (sync.js: this browser's, or the Client's), oldest first
+// saves waiting in the outbox (sync.js: this browser's, with their steps, or the Client's), oldest first
 const plQueued = ev => CS.sync && CS.sync.pending ? CS.sync.pending(x => x.method === "PUT" && x.path === plPath(ev) && !!(x.body && x.body.data)) : [];
 const plBusy = ev => !!(plTimers[ev] || plChain[ev]);
 const plCur = r => ({ version: r.version, by: r.updated_by, at: r.updated_at, data: r.data });
@@ -71,7 +83,7 @@ function plApply(d, o) {
     if (i < 0) return false;
     l.splice(i + (o.after ? 1 : 0), 0, o.t); d.order = l; return true;
   }
-  if (o.k !== "order" && o.k !== "weights") return false;         // "all": a whole list kept by an older version of this page
+  if (o.k !== "order" && o.k !== "weights") return false;
   const cur = o.k === "order" ? d.order : plWeights(d.weights), was = o.k === "order" ? o.was || [] : plWeights(o.was);
   if (!plEq(cur, was) && !plEq(cur, o.k === "order" ? o.v : plWeights(o.v))) return false;
   d[o.k] = o.k === "order" ? [...o.v] : { ...o.v }; return true;
@@ -90,6 +102,26 @@ function plSteps(a, b) {
 }
 /** a mark set twice counts once: the last word */
 const plTidy = ops => ops.filter((o, i) => !o.t || o.k === "move" || !ops.slice(i + 1).some(x => x.k === o.k && x.t === o.t));
+/** the request that saves list d, which was made from `cur` {version, data} */
+function plBody(cur, d) {
+  const was = cur.data || {}, data = { stars: d.stars, dnp: d.dnp, order: d.order };
+  if (d.weights) data.weights = d.weights;
+  if (d.taken.length || was.taken) data.taken = d.taken;                 // sent once somebody uses them
+  if (Object.keys(d.tiers).length || was.tiers) data.tiers = d.tiers;
+  const b = { data, base_version: cur.version ?? 0 };                    // 0 = there was no list: never replaces one made meanwhile
+  // the per-team marks this one started from, so the server can tell what changed here
+  if (cur.version != null && (data.taken || data.tiers)) b.base_marks = { taken: was.taken || [], tiers: was.tiers || {} };
+  return b;
+}
+/** ... with these steps done on that list; null = they don't fit on it any more */
+const plRedo = (cur, steps) => { const d = plNorm(cur.data); return steps.every(o => plApply(d, o)) ? plBody(cur, d) : null; };
+/** the steps for list `cur` when some don't fit, because somebody else changed the order or the weights too: without those, or with
+ *  the order and weights of `own` instead of theirs */
+function plPick(cur, steps, own) {
+  const was = plNorm(cur.data), d = plNorm(cur.data);
+  for (const o of steps) if (!plApply(d, o) && own) { if (o.k === "weights") d.weights = { ...own.weights }; else d.order = [...own.order]; }
+  return plSteps(was, d);
+}
 
 // a vs b: the teams only a has starred / marked do-not-pick / taken; whether tiers, the order or the weights differ
 function plDiff(a, b) {
@@ -129,49 +161,78 @@ function plTell(ev, s, on) {
   if (on && on.status) on.status(s);
   document.dispatchEvent(new CustomEvent("cs:picklist", { detail: { ev } }));
 }
-const plKeep = ev => { const d = plData[ev]; if ((plMeta[ev] || {}).version != null || !plSame(d, {})) lsSet(plKey(ev), d); };      // (an empty list nobody saved leaves no trace)
+const plKeep = ev => { const d = plData[ev]; if ((plMeta[ev] || {}).version != null || !plSame(d, {})) lsSet(plKey(ev), plWhose ? { ...d, u: plWhose } : d); };      // (an empty list nobody saved leaves no trace)
 /** the team's list from the server, null = there is none yet. A device that never saw one asks the list of lists: the answer to
  *  "none" is then an empty list, not an error in the console on every page */
 async function plAsk(ev) {
-  if ((plMeta[ev] || {}).version == null && lsGet(plKey(ev), null) == null) return ((await CS.app("GET", `events/${ev}/picklists`)) || []).find(x => x.name === PL_NAME) || null;
+  if ((plMeta[ev] || {}).version == null && plOld(ev) == null) return ((await CS.app("GET", `events/${ev}/picklists`)) || []).find(x => x.name === PL_NAME) || null;
   try { return await CS.app("GET", plPath(ev)); } catch (e) { if (e.status === 404) return null; throw e; }
 }
-/** the server's copy is the list now, with the steps it doesn't have yet done again on top. false = they don't fit any more */
+/** list `cur` of the server with what waits in the outbox on top */
+function plWith(ev, cur) {
+  const q = plQueued(ev), whole = q.filter(x => !x.steps).pop(), d = plNorm(whole ? whole.body.data : cur.data);
+  for (const x of q) for (const o of x.steps || []) plApply(d, o);
+  return d;
+}
+/** the server's copy is the list now, with the outbox and the steps nobody has yet on top. false = those don't fit any more */
 function plRebase(ev, cur) {
-  const d = plNorm(cur.data);
-  if (plData[ev] && (plOps[ev] || []).length && plSame(cur.data, plData[ev])) plOps[ev] = [];         // it already has them
+  const d = plWith(ev, cur);
   if (!(plOps[ev] || []).every(o => plApply(d, o))) return false;
   plMeta[ev] = cur; plData[ev] = d; plKeep(ev); return true;
 }
-function plStore(ev, why) {      // the draft: what this device still has to get to the server
-  const dr = plDraft(ev), m = plMeta[ev] || {};
-  if (!(plOps[ev] || []).length) return plDropDraft(ev);
-  lsSet(plDraftKey(ev), { data: plData[ev], ops: plOps[ev], base: m.version ?? null, at: Date.now(), why: why || (dr && dr.why) });
+const plKept = new WeakSet(), plIds = new Set();    // steps the outbox has on disk; the ids of the steps made or taken over here
+const plTab = () => (CS.sync && CS.sync.tab) || "";
+const plOwn = o => { const x = { ...o, i: o.i || Math.random().toString(36).slice(2), tab: plTab(), at: Date.now() }; plIds.add(x.i); return x; };
+/** the draft of one person: the steps that would be lost if every page closed now */
+function plWrite(ev, who, ops, why) {
+  const dr = plDraft(ev, who), m = who === plWhose ? { data: plData[ev], base: (plMeta[ev] || {}).version ?? null } : dr;
+  if (ops.length) lsSet(plDraftKey(ev, who), { data: m.data, ops, base: m.base, at: Date.now(), why: why || (dr && dr.why) });
+  else try { localStorage.removeItem(plDraftKey(ev, who)); } catch (e) { }
+}
+/** ... every tab writes it, so one takes out only its own steps */
+function plStore(ev, why) {
+  if (!plWhose) return;
+  const dr = plDraft(ev), theirs = dr && Array.isArray(dr.ops) ? dr.ops.filter(o => o.i && !plIds.has(o.i)) : [];
+  plWrite(ev, plWhose, [...theirs, ...(plOps[ev] || []).filter(o => !plKept.has(o))], why);
+}
+const plUnsent = f => { for (const ev in plOps) { const l = plOps[ev].filter(o => !plKept.has(o)); if (l.length) f(ev, l); } };
+/** this tab closes, or somebody else signed in on it: what it didn't send is for the next page of that person */
+const plLeave = () => plUnsent((ev, l) => { l.forEach(o => { o.tab = ""; }); plStore(ev); l.forEach(o => plIds.delete(o.i)); });
+/** a step in the draft that nobody is going to send: from a tab that closed, from this one before a reload, or its tab is silent for two minutes */
+const plLeft = (dr, o) => !o.tab || o.tab === plTab() || Date.now() - (o.at || dr.at || 0) > 120000;
+/** a draft -> its steps on list `cur`. One from before the steps were kept (a whole list): what it adds; what it lacks may be newer than it */
+function plFromDraft(dr, cur) {
+  if (Array.isArray(dr.ops) && dr.ops.every(o => o.k !== "all")) return dr.ops.filter(o => plLeft(dr, o));
+  const l = plSteps(plNorm(cur.version == null ? {} : cur.data), plNorm(dr.data));
+  return (dr.base ?? null) === cur.version ? l : l.filter(o => o.on || (o.v && (o.v.length || o.k === "weights"))).map(o => o.v ? { ...o, was: null } : o);
 }
 /** -> the list as {stars, dnp, order, taken, tiers, weights} (a copy), fresh from the server; plSt[ev] says how that went */
 async function plLoad(ev) {
-  const mine = () => plNorm(plData[ev] = plNorm(plData[ev] || lsGet(plKey(ev), {})));
+  const me = plMine(), mine = () => plNorm(plData[ev] = plNorm(plData[ev] || plOld(ev) || {}));
   if (!plShared()) { plData[ev] = null; plSt[ev] = { k: "saved" }; return mine(); }
   let cur;
-  try { const r = await plAsk(ev); cur = r ? plCur(r) : { version: null, data: lsGet(plKey(ev), {}) }; }       // none yet: the first change creates it from this browser's list
+  try { const r = await plAsk(ev); cur = r ? plCur(r) : { version: null, data: plOld(ev) || {} }; }       // none yet: the first change creates it from this browser's list
   catch (e) {      // can't tell what the team's list is: show this device's copy, and send nothing until it loads
     if (!plMeta[ev]) plMeta[ev] = { version: null, data: null };
     if (plMeta[ev].version == null && !plBusy(ev)) plTell(ev, { k: "loaderr", why: CS.writeErr ? CS.writeErr(e) : e.message });
     return mine();
   }
+  if (plMine() !== me) return plLoad(ev);
   plSeen[ev] = Date.now();
-  const m = plMeta[ev], q = plQueued(ev), dr = plDraft(ev);
+  const m = plMeta[ev], dr = plDraft(ev);
   if (m && m.version != null && (cur.version == null || cur.version < m.version)) cur = m;        // a saved copy older than what this page already had
   if (!plCanEdit()) { plOps[ev] = []; plRebase(ev, cur); plSt[ev] = { k: "saved" }; }           // read-only: the team's list as it is
   else if (plBusy(ev)) { if (!plRebase(ev, cur)) plSt[ev] = { k: "conflict", cur }; }                // a save from this page is on its way
-  else if (q.length) { plOps[ev] = []; plMeta[ev] = cur; plData[ev] = plNorm(q[q.length - 1].body.data); plKeep(ev); plSt[ev] = { k: "queued" }; }    // made offline, not sent yet
-  else if (dr) {        // a change that never reached the server: an error, or the page closed mid-save
-    // (a draft from before the steps were kept: work them out, when nobody saved since)
-    plOps[ev] = Array.isArray(dr.ops) ? dr.ops : (dr.base ?? null) === cur.version ? plSteps(plNorm(cur.version == null ? {} : cur.data), plNorm(dr.data)) : [{ k: "all" }];
-    if (!plRebase(ev, cur)) { plMeta[ev] = m || cur; plData[ev] = plNorm(dr.data); plSt[ev] = plSame(dr.data, cur.data) ? { k: "saved" } : { k: "conflict", cur }; }
-    else plSt[ev] = plOps[ev].length ? { k: "error", why: dr.why || "It wasn't sent before the page was closed." } : { k: "saved" };
-    if (plSt[ev].k === "saved") { plOps[ev] = []; plMeta[ev] = cur; plDropDraft(ev); }
-  } else { plOps[ev] = []; plRebase(ev, cur); plSt[ev] = { k: "saved" }; }
+  else {
+    // a change that never got as far as the outbox: an error, or the page was closed right after it
+    const own = plOps[ev] || [];
+    plOps[ev] = [...own, ...(dr ? plFromDraft(dr, cur) : []).filter(o => !own.some(x => x.i === o.i)).map(plOwn)];
+    if (!plRebase(ev, cur)) { plMeta[ev] = m || cur; plData[ev] = plNorm(dr ? dr.data : plData[ev]); plSt[ev] = { k: "conflict", cur }; }
+    else {
+      if (plSame(plWith(ev, cur), plData[ev])) { plOps[ev] = []; plStore(ev); }
+      plSt[ev] = plOps[ev].length ? { k: "error", why: (dr && dr.why) || "It wasn't sent before the page was closed." } : { k: plQueued(ev).length ? "queued" : "saved" };
+    }
+  }
   return plNorm(plData[ev]);
 }
 /** plLoad, one at a time: ten buttons on a page ask once */
@@ -180,13 +241,14 @@ const plNeed = ev => !plMeta[ev] || (plShared() && (plSt[ev] || {}).k === "loade
 /** do these steps on the list and send them. on = {status(s)}: called whenever the save state changes */
 function plEdit(ev, ops, on) {
   if (!plCanEdit()) return false;
-  const d = plData[ev] = plNorm(plData[ev] || lsGet(plKey(ev), {}));
+  plMine();
+  const d = plData[ev] = plNorm(plData[ev] || plOld(ev) || {});
   const has = o => PL_LIST[o.k] ? d[PL_LIST[o.k]].includes(o.t) === !!o.on : o.k === "tier" && (d.tiers[o.t] || 0) === (o.on || 0);
   ops = ops.filter(o => !has(o) && plApply(d, o));
   if (!ops.length) return true;                                   // it was like that already
   plKeep(ev);
   if (!plShared()) { plTell(ev, { k: "saved" }, on); return true; }
-  plOps[ev] = plTidy([...(plOps[ev] || []), ...ops]); plStore(ev);
+  plOps[ev] = plTidy([...(plOps[ev] || []), ...ops.map(plOwn)]); plStore(ev);
   const s = plSt[ev] || {};
   if (s.k === "conflict" || s.k === "loaderr") { plTell(ev, s, on); return s.k !== "loaderr"; }      // held until the strategist picks a version / the list loads
   plTell(ev, { k: "saving" }, on);
@@ -196,36 +258,35 @@ function plEdit(ev, ops, on) {
 }
 /** a whole list at once: what changed in it becomes steps */
 const plSave = (ev, st, on) => plEdit(ev, plSteps(plNorm(plData[ev] || {}), plNorm(st)), on);
-function plBody(ev) {
-  const d = plData[ev], m = plMeta[ev] || {}, was = m.data || {}, data = { stars: d.stars, dnp: d.dnp, order: d.order };
-  if (d.weights) data.weights = d.weights;
-  if (d.taken.length || was.taken) data.taken = d.taken;                 // sent once somebody uses them
-  if (Object.keys(d.tiers).length || was.tiers) data.tiers = d.tiers;
-  const b = { data, base_version: m.version ?? 0 };                    // 0 = there was no list: never replaces one made meanwhile
-  // what this device last saw of the per-team marks, so the server can tell what changed here even if the save waits in an outbox
-  if (m.version != null && (data.taken || data.tiers)) b.base_marks = { taken: was.taken || [], tiers: was.tiers || {} };
-  return b;
-}
 // one PUT at a time per event: the next one is based on the version the previous one created
 function plSend(ev, on) {
+  const me = plMine();
   const run = async () => {
+    if (plMine() !== me) return;
     if (!(plOps[ev] || []).length) { if ((plSt[ev] || {}).k === "saving") plTell(ev, { k: "saved" }, on); return; }
     for (let i = 0; ; i++) {
-      const sent = new Set(plOps[ev]);
+      const ops = [...plOps[ev]], m = plMeta[ev] || { version: null, data: {} };
+      const got = () => {      // someone has these steps now: also when somebody else signed in here meanwhile
+        if (plMine() === me) { plOps[ev] = (plOps[ev] || []).filter(o => !ops.includes(o)); return plStore(ev); }
+        const dr = plDraft(ev, me); if (dr && dr.ops) plWrite(ev, me, dr.ops.filter(o => !ops.some(x => x.i === o.i)));
+      };
       try {
-        const r = await CS.app("PUT", plPath(ev), plBody(ev));
-        plOps[ev] = (plOps[ev] || []).filter(o => !sent.has(o)); plStore(ev);
-        if (r && r.queued) return plTell(ev, { k: "queued" }, on);           // offline: kept in the outbox (sync.js), sent when the server is back
+        // (steps, base, kept: for the outbox of this browser; the Client keeps the whole list)
+        const r = await CS.app("PUT", plPath(ev), plBody(m, plData[ev]), { steps: ops, base: m, kept() { ops.forEach(o => plKept.add(o)); if (plMine() === me) plStore(ev); else got(); } });
+        got(); if (plMine() !== me) return;
+        if (r && r.queued) return plTell(ev, { k: "queued" }, on);           // offline or slow: it's in the outbox (sync.js) and goes out by itself
         plSeen[ev] = Date.now();
         if (!plRebase(ev, plCur(r))) return plTell(ev, { k: "conflict", cur: plCur(r) }, on);
         plStore(ev);
-        if (!plTimers[ev]) plTell(ev, { k: "saved" }, on);
+        if (!plTimers[ev]) plTell(ev, { k: plQueued(ev).length ? "queued" : "saved" }, on);
         return;
       } catch (e) {
+        if (plMine() !== me) return;
+        ops.forEach(o => plKept.delete(o));                                      // the server said no, and the outbox gave it back
         const cur = e.status === 409 && e.data && e.data.detail && e.data.detail.current;
         if (cur && i < 4 && plRebase(ev, plCur(cur))) { plStore(ev); continue; }     // someone saved first: our steps go on top of theirs
         clearTimeout(plTimers[ev]); plTimers[ev] = 0;
-        if (cur) return plTell(ev, { k: "conflict", cur: plCur(cur) }, on);
+        if (cur) { plStore(ev); return plTell(ev, { k: "conflict", cur: plCur(cur) }, on); }
         const why = CS.writeErr ? CS.writeErr(e) : e.message; plStore(ev, why);
         return plTell(ev, { k: "error", why, status: e.status }, on);
       }
@@ -238,70 +299,69 @@ function plSend(ev, on) {
 // adopt a server copy as the list (take theirs, restore, a newer save seen by polling): drops this device's draft
 function plAdopt(ev, cur, more) {
   clearTimeout(plTimers[ev]); plTimers[ev] = 0;
-  plOps[ev] = []; plDropDraft(ev); plRebase(ev, plCur(cur));
+  plOps[ev] = []; plStore(ev); plRebase(ev, plCur(cur));
   plTell(ev, { k: "saved", ...more });
 }
 /** a conflict decided: whose order (and weights) stays. The other steps made here (stars, marks) go on top either way */
 function plChoose(ev, mine) {
   const cur = (plSt[ev] || {}).cur; if (!cur) return;
-  const own = plData[ev]; let d = plNorm(cur.data);
-  for (const o of plOps[ev] || []) {
-    if (plApply(d, o) || !mine) continue;
-    if (o.k === "all") d = plNorm(own); else if (o.k === "weights") d.weights = { ...own.weights }; else d.order = [...own.order];
-  }
-  plMeta[ev] = cur; plOps[ev] = plSteps(plNorm(cur.data), d); plData[ev] = d; plKeep(ev); plStore(ev);
+  plOps[ev] = plPick(cur, plOps[ev] || [], mine ? plData[ev] : null).map(plOwn); plRebase(ev, cur); plStore(ev);
   plTell(ev, { k: "saving" }); return plSend(ev);
 }
 /** drop what this device didn't get to the server: back to the team's list */
-function plDiscard(ev) { const m = plMeta[ev] || {}; plOps[ev] = []; plDropDraft(ev); plRebase(ev, { ...m, data: m.version == null ? {} : m.data }); plTell(ev, { k: "saved" }); }
+function plDiscard(ev) { const m = plMeta[ev] || {}; plOps[ev] = []; plStore(ev); plRebase(ev, { ...m, data: m.version == null ? {} : m.data }); plTell(ev, { k: "saved" }); }
 /** send again after an error */
 function plRetry(ev) { plTell(ev, { k: "saving" }); return plSend(ev); }
 // another strategist's change shows up without a reload: every 20 s, and when the tab comes back. plHold[ev] = the Picklist
 // page's "not now" (a row is being dragged, someone is typing)
 async function plPoll(ev) {
+  plMine();
   const quiet = () => (plSt[ev] || {}).k === "saved" && !plBusy(ev) && !(plHold[ev] && plHold[ev]());
   if (!plShared() || document.hidden || !plMeta[ev]) return;
   if ((plSt[ev] || {}).k === "loaderr") {
-    await plFirst(ev); const k = plSt[ev].k;
-    if (k === "error" && plTouched[ev]) plRetry(ev); else if (k !== "loaderr") plTell(ev, plSt[ev]);       // changed here while it was out of reach: send it now
+    await plFirst(ev); const k = (plSt[ev] || {}).k;
+    if (k === "error" && plTouched[ev]) plRetry(ev); else if (k && k !== "loaderr") plTell(ev, plSt[ev]);       // changed here while it was out of reach: send it now
     return;
   }
   if (!quiet()) return;
   const m = plMeta[ev];
   let r; try { r = await plAsk(ev); } catch (e) { return; }
   plSeen[ev] = Date.now();
-  if (r && r.version != null && r.version > (m.version ?? -1) && plMeta[ev] === m && quiet()) plAdopt(ev, r, { fresh: !plMe(r.updated_by) });
+  if (r && r.version != null && r.version > (m.version ?? -1) && plMeta[ev] === m && quiet()) {
+    const had = plData[ev].dnp; plAdopt(ev, r, { fresh: !plMe(r.updated_by) });
+    if (plData[ev].dnp.some(t => !had.includes(t))) plWhy[ev] = Date.now() + 120000;
+  }
+  // a new do-not-pick: its reason is a note, typed right after the mark. Ask for it now, not with the next look at the notes
+  if (plWhy[ev] > Date.now() && CS.notesAll) { const p = CS.picksNow(ev); if ([...p.dnp].some(t => !p.reasons[t])) CS.notesAll(ev, { fresh: true }).catch(() => { }); }
 }
 CS.picklist = {
   /** sync.js: the user chose a side of a conflict */
   adopt(ev, cur) { plAdopt(ev, cur); },
 };
 (function () {
+  if (typeof document === "undefined") return;      // (the service worker needs only what is above)
   const evNow = () => (location.hash.replace(/^#\/?/, "").split("/")[0]) || "";
-  const tick = () => { if (!document.hidden) plPoll(evNow()); };
+  const tick = () => { plMine(); plUnsent((ev, l) => { l.forEach(o => { o.at = Date.now(); }); plStore(ev); }); if (!document.hidden) plPoll(evNow()); };
+  addEventListener("pagehide", e => { plMine(); if (!e.persisted) plLeave(); });
   setInterval(tick, 20000); addEventListener("focus", tick);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) return tick();
     for (const ev in plTimers) if (plTimers[ev]) { clearTimeout(plTimers[ev]); plTimers[ev] = 0; plSend(ev); }        // a phone may close the page now: don't wait for the half second
   });
-  // a queued save was sent (sync.js)
+  // the outbox (this browser's or the Client's) changed, or one of its saves went through: the server's list with what still waits on top
+  function news(ev, cur) {
+    plMine();
+    const m = plMeta[ev], s = (plSt[ev] || {}).k, was = plData[ev];
+    if (!m || !["saved", "saving", "queued"].includes(s) || (cur && cur.version < (m.version ?? 0)) || !plRebase(ev, cur || m)) return;
+    const k = plBusy(ev) ? "saving" : plQueued(ev).length ? "queued" : "saved";
+    if (k !== s || !was || !plSame(was, plData[ev])) plTell(ev, { k });
+    if (s === "queued" && k === "saved" && !cur) plPoll(ev);
+  }
   document.addEventListener("cs:sent", e => {
     const d = e.detail || {}, m = /^events\/([^/]+)\/picklists\/main$/.exec(d.path || "");
-    if (!m || !d.data || d.data.version == null) return;
-    const ev = decodeURIComponent(m[1]);
-    if (!plData[ev] || plQueued(ev).length) { plMeta[ev] = plCur(d.data); return; }
-    if (plRebase(ev, plCur(d.data)) && (plSt[ev] || {}).k === "queued") plTell(ev, { k: "saved" });
+    if (m && d.data && d.data.version != null) news(decodeURIComponent(m[1]), plCur(d.data));
   });
-  // offline changes (CLIENT-4): the Client's outbox arrives a moment after the page; show what's waiting on top of the server copy
-  document.addEventListener("cs:outbox", () => {
-    for (const ev in plMeta) {
-      const q = plQueued(ev), s = (plSt[ev] || {}).k;
-      if (q.length && (s === "saved" || s === "queued") && !plBusy(ev)) {
-        const d = plNorm(q[q.length - 1].body.data), same = plData[ev] && plSame(d, plData[ev]);
-        plData[ev] = d; plKeep(ev); if (!same || s !== "queued") plTell(ev, { k: "queued" });
-      } else if (!q.length && s === "queued") { plTell(ev, { k: "saved" }); plPoll(ev); }
-    }
-  });
+  document.addEventListener("cs:outbox", () => { for (const ev in plMeta) news(ev); });
   // a change made on another page that couldn't be saved says so there (the Picklist page shows it itself)
   const told = {};
   document.addEventListener("cs:picklist", e => {
@@ -322,22 +382,26 @@ CS.picklist = {
     return out;
   };
   CS.picksNow = ev => {
-    if (!plData[ev]) { const x = lsGet(plKey(ev), null); if (!x) return null; plData[ev] = plNorm(x); }
+    plMine();
+    if (!plData[ev]) { const x = plOld(ev); if (!x) return null; plData[ev] = plNorm(x); }
     const d = plData[ev], m = plMeta[ev] || {};
     return { stars: new Set(d.stars), dnp: new Set(d.dnp), taken: new Set(d.taken), order: [...d.order], tiers: { ...d.tiers }, reasons: reasons(ev),
       updated_by: m.by || null, updated_at: m.at || null, version: m.version ?? null };
   };
   CS.picks = async ev => {
     if (plNeed(ev)) await plFirst(ev); else if (Date.now() - (plSeen[ev] || 0) > 20000) plPoll(ev);
-    // the reasons are notes: worth a short wait, not worth holding the page (cs:notes says when they arrive)
-    if (plData[ev].dnp.length && CS.notesAll) await Promise.race([CS.notesAll(ev).catch(() => null), new Promise(r => setTimeout(r, 1500))]);
+    // the order's ratings, and the reasons (they are notes): worth a short wait, not worth holding the page (cs:picklist / cs:notes say when they arrive)
+    const more = [facts(ev).p, plData[ev].dnp.length && CS.notesAll && CS.notesAll(ev).catch(() => null)].filter(Boolean);
+    if (more.length) await Promise.race([Promise.all(more), new Promise(r => setTimeout(r, 1500))]);
     return CS.picksNow(ev);
   };
   const addNote = (ev, body) => CS.notesAdd ? CS.notesAdd(ev, body) : CS.app("POST", `events/${ev}/notes`, body);
   CS.setPick = async (ev, team, kind, on, o = {}) => {
     if (!PL_TEAM.test(team)) return false;
     if (!plCanEdit()) { if (CS.toast) CS.toast(PL_RO()); return false; }
+    const me = plMine();
     if (plNeed(ev)) await plFirst(ev);            // on top of the team's newest list, not of an old copy in this browser
+    if (plMine() !== me) return false;
     plTouched[ev] = 1;
     const ok = plEdit(ev, [{ k: kind, t: team, on: kind === "tier" ? on || 0 : !!on }]);
     const why = String(o.reason || "").replace(/\s+/g, " ").trim();
@@ -493,6 +557,51 @@ CS.picklist = {
     const mine = o.us ? al.find(a => a.captain === o.us || a.likely === o.us || a.picks.includes(o.us)) : null, next = [];
     if (mine) for (let i = k; i < 2 * n; i++) if (seat(i) === mine.n - 1) next.push(i + 1);
     return { alliances: al, turn: open ? { pick: k + 1, round: Math.floor(k / n) + 1, n: seat(k) + 1 } : null, of: 2 * n, last, ours: mine ? mine.n : null, next, gone, extra };
+  };
+
+  /** the alliances once the playoffs are on the schedule, or null. matches: event.json's; rank: {team: rank}. A captain is the best-ranked
+   *  team of its alliance -> [{n, captain, picks}] */
+  CS.playoffAlliances = (matches, rank) => {
+    const at = k => rank[k] || 999, sets = new Map(), seen = new Set(), out = [];
+    for (const m of (matches || []).filter(m => m.level && m.level !== "qm")) for (const s of [m.red, m.blue]) { const t = [...new Set((s && s.teams) || [])].filter(k => k in rank); if (t.length >= 2) sets.set([...t].sort().join(), t); }
+    for (const t of [...sets.values()].map(t => t.sort((a, b) => at(a) - at(b))).sort((a, b) => at(a[0]) - at(b[0]))) {
+      if (t.some(k => seen.has(k))) continue;                                 // (a backup robot makes a second set of the same alliance)
+      t.forEach(k => seen.add(k)); out.push({ n: out.length + 1, captain: t[0], picks: t.slice(1) });
+    }
+    return out.length > 1 ? out : null;
+  };
+
+  // ---------------------------------------------------------------- one pick order, and who is gone: the same on every page and print
+  // Our rating and the ranks come from the files the pages load anyway. Until they are here the order holds only the teams
+  // somebody placed; "cs:picklist" says when the rest arrived.
+  const FX = {};
+  function facts(ev) {
+    const f = FX[ev] = FX[ev] || { rate: {}, rank: {}, us: null, real: null, at: 0, p: null, sig: "", early: false };
+    if (!f.p && Date.now() - f.at > 60000 && typeof api === "function") {
+      f.p = Promise.all(["event", "dashboard"].map(n => api(`${ev}/${n}.json`).catch(() => null))).then(([e, d]) => {
+        f.p = null; f.at = Date.now() - (e && d ? 0 : 50000);
+        if (e) { f.rank = Object.fromEntries((e.teams || []).map(t => [t.key, t.rank || 0])); f.real = CS.playoffAlliances(e.matches, f.rank); }
+        if (d) { f.rate = Object.fromEntries((d.ratings || []).map(r => [r.team, (r.blend || {}).total])); f.us = d.team || null; }
+        const sig = JSON.stringify([f.rank, f.rate, f.real]), news = sig !== f.sig && f.early; f.sig = sig; f.early = false;
+        if (news) document.dispatchEvent(new CustomEvent("cs:picklist", { detail: { ev } }));
+      });
+    }
+    return f;
+  }
+  const factsNow = ev => { const f = facts(ev); if (f.p) f.early = true; return f; };      // (drawn without them: say when they are here)
+  /** the teams worth picking, best first -> [{team, group}]: our first picks, our second picks, the rest of our order, then whoever nobody
+   *  placed, by our rating. Without us and do-not-pick; taken teams stay in it (CS.gone) */
+  CS.pickOrder = ev => {
+    const f = factsNow(ev), p = CS.picksNow(ev) || { dnp: new Set(), order: [], tiers: {} }, ix = new Map(p.order.map((t, i) => [t, i])), tier = t => p.tiers[t] || 3, rate = t => f.rate[t] ?? -1e9;
+    return [...new Set([...p.order, ...Object.keys(p.tiers), ...Object.keys(f.rank), ...Object.keys(f.rate)])].filter(t => t !== f.us && !p.dnp.has(t))
+      .sort((a, b) => tier(a) - tier(b) || (ix.get(a) ?? 1e6) - (ix.get(b) ?? 1e6) || rate(b) - rate(a)).map(team => ({ team, group: ["1st", "2nd", "rest"][tier(team) - 1] }));
+  };
+  /** who can't be picked any more: the real alliances once they play, before that the captains and picks so far. Nobody before the first pick */
+  CS.gone = ev => {
+    const f = factsNow(ev), taken = [...((CS.picksNow(ev) || {}).taken || [])];
+    if (f.real) return new Set(f.real.flatMap(a => [a.captain, ...a.picks]));
+    const ranked = Object.keys(f.rank).filter(t => f.rank[t]).sort((a, b) => f.rank[a] - f.rank[b]);
+    return !taken.length ? new Set() : ranked.length ? CS.draftBoard(taken, ranked, { us: f.us }).gone : new Set(taken);
   };
 
   // ---------------------------------------------------------------- the list as text, for a chat or a message

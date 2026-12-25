@@ -121,7 +121,7 @@
   const PHC = { auto: "#ff922b", transition: "#fcc419", shift1: "#51cf66", shift2: "#22b8cf", shift3: "#5c7cfa", shift4: "#cc5de8", endgame: "#ff6b6b" };
   const PH0 = [["auto", 0, 20], ["transition", 20, 30], ["shift1", 30, 55], ["shift2", 55, 80], ["shift3", 80, 105], ["shift4", 105, 130], ["endgame", 130, 160]];
   const CYS = ["transition", "shift1", "shift2", "shift3", "shift4", "endgame"], CYL = { transition: "Trans", shift1: "S1", shift2: "S2", shift3: "S3", shift4: "S4", endgame: "End" };
-  const clock = t => { t = Math.max(0, Math.floor(t)); return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"); };
+  const clock = t => { t = Math.max(0, Math.floor((t < 20 ? 20 : 160) - t)); return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"); };
   const EVT = { first_score: "first score", first_defense: "defends", first_pickup: "first pickup", cross_neutral: "crosses neutral", climb: "climbs" };
 
   function css2() {

@@ -84,24 +84,18 @@
   const CMDS = [["cyber-scout status", "is it well: address, tracking, disks, the last backup"], ["cyber-scout doctor", "more checks, each with how to fix it"], ["cyber-scout backup", "accounts, notes, picklists, settings and results in one file (no video)"],
     ["cyber-scout update", "get the newest version"], ["cyber-scout restart", "restart everything"], ["cyber-scout logs worker", "follow the log"], ["cyber-scout clients", "the program laptops download from this server"]];
   const noUpdater = what => `<p class="adm-note"><b>The updater isn't installed on this server</b> (or isn't running), so ${what}.</p>
-    <p class="adm-note">To do it from here instead, install it once: in the Cyber-Scout folder on the server, run <span class="code">sudo ./app/deploy/updater/install-updater.sh</span>. The account it runs as has to be in the <span class="code">docker</span> group, which is as good as full control of that server, so only do this on a server you trust the app with.</p>`;
+    <p class="adm-note">To do it from here instead, install it once: in the Cyber-Scout folder on the server, run ${CS.cmd("sudo ./app/deploy/updater/install-updater.sh")}. The account it runs as has to be in the <span class="code">docker</span> group, which is as good as full control of that server, so only do this on a server you trust the app with.</p>`;
   async function status(el) {
-    el.innerHTML = `<div data-p="work"></div><div data-p="health"></div>
+    el.innerHTML = `<div data-p="health"></div>
+      <p class="adm-note"><a href="#/machines/log/worker">See the server's log</a>: what its tracker and recorder are doing, line by line.</p>
       <div data-p="upd"></div>
       <details class="fold card"><summary><b>On the server itself</b><span class="fold-s">commands for backup, update and repair</span></summary><p class="adm-note">Type these in a terminal on the server (over ssh is fine).</p>
-        <dl class="adm-cmd">${CMDS.map(([c, t]) => `<dt><span class="code">${c}</span></dt><dd>${t}</dd>`).join("")}</dl></details>
-      <p class="adm-note"><a href="#/setup">Setup steps</a>: the first-day pages again (TBA key, team, competition, what is left). Nothing is lost by opening them.</p>`;
+        <dl class="adm-cmd">${CMDS.map(([c, t]) => `<dt>${CS.cmd(c)}</dt><dd>${t}</dd>`).join("")}</dl><p class="adm-note" style="margin-top:var(--sp-3)">${CS.noCmd}</p></details>
+      <p class="adm-note"><a href="#/setup">Setup steps</a>: the first-day pages again (Blue Alliance key, team, competition, what is left). Nothing is lost by opening them.</p>`;
     const q = n => el.querySelector(`[data-p=${n}]`);
-    // the list below has the tracker's state too; it gets its own line only while it is switched off, with the button
-    const work = () => { const on = (CS.processing || {}).paused; q("work").hidden = !on;
-      q("work").innerHTML = on ? `<section class="mc-ban" role="status">${CS.icon("warn", "ico")}<span>Processing is paused: no machine takes a new match. Livestreams are still recorded.</span><button type="button" class="primary" data-resume>Resume processing</button></section>` : ""; };
-    onProcessing(work); work();
-    q("work").onclick = e => { const b = e.target.closest("button"); if (b) CS.pauseAll(false, b); };
-    CS.healthList(q("health"));
+    CS.healthList(q("health"));                            // (paused: its first line has the button)
     await updates(q("upd"));
   }
-  /** fn() whenever the tracker's state changes, until the page changes */
-  const onProcessing = fn => { addEventListener("cs:processing", fn); cleanup.push(() => removeEventListener("cs:processing", fn)); };
 
   // ---------------------------------------------------------------- teammates
   const MIN_ADMIN = 10, MIN_MEMBER = 4;   // server: PASSWORD_MIN / MEMBER_PASSWORD_MIN
@@ -232,7 +226,7 @@
       b.innerHTML = `<div data-in></div>${note}${adm ? `<p class="ad-warn">${CS.icon("warn")}<span><b>This link signs in as an admin.</b> Hand it over in person.</span></p>` : ""}
         <div class="ad-qr"><div class="ad-code"></div><div><h3>Phone or tablet</h3><p>Point its camera at this code. It opens Cyber-Scout signed in as ${name}, no password.</p>
           <div class="ad-b"><button type="button"${adm ? "" : ' class="primary"'} data-share>${matchMedia("(pointer: coarse)").matches ? "Send the link" : "Copy link"}</button></div></div></div>
-        <details class="fold"><summary><b>Laptop</b><span class="fold-s">installs the program, works without Wi-Fi too</span></summary>${lines ? `<div data-lines></div>` : `<p>Open the link in its browser. To offer the laptop program too, run <span class="code">cyber-scout clients</span> on the server.</p>`}</details>
+        <details class="fold"><summary><b>Laptop</b><span class="fold-s">installs the program, works without Wi-Fi too</span></summary>${lines ? `<div data-lines></div>` : `<p>Open the link in its browser. To offer the laptop program too, run ${CS.cmd("cyber-scout clients")} on the server.</p>`}</details>
         ${password ? `<details class="fold"><summary><b>Username and password</b><span class="fold-s">for signing in again later</span></summary>${upHtml(u.username, password)}<p class="small muted" style="margin-top:var(--sp-2)">Shown only now. You can set a new one any time.</p></details>` : ""}
         <p class="ad-foot">Works once, for one device, until ${esc(until(k.expires_at))}. Whoever opens it is ${name}, so send it to ${name} only, not to a group chat.</p>
         <div class="sh-acts">${password ? `<button type="button" data-more>Invite someone else</button>` : `<button type="button" data-new>Another link</button>`}<button type="button" class="primary" data-x>Done</button></div>`;
@@ -442,11 +436,11 @@
     function render() {
       if (!st) { body.innerHTML = `<div class="muted">The server isn't answering${offline ? " (restarting?)" : ""}. Retrying…</div>`; return; }
       if (!st.installed) {
-        body.innerHTML = noUpdater("these settings can only be changed by hand: edit <span class=\"code\">.env</span> in the Cyber-Scout folder on the server, then run <span class=\"code\">cyber-scout restart</span>");
+        body.innerHTML = noUpdater("these settings can only be changed by hand: edit <span class=\"code\">.env</span> in the Cyber-Scout folder on the server, then run " + CS.cmd("cyber-scout restart"));
         return;
       }
       if (!st.supported) {
-        body.innerHTML = `<p class="adm-note"><b>The updater on the server is an older version</b> that can't change settings. Run <span class="code">cyber-scout update</span> on the server, then <span class="code">sudo ./app/deploy/updater/install-updater.sh</span> in its folder.</p>`;
+        body.innerHTML = `<p class="adm-note"><b>The updater on the server is an older version</b> that can't change settings. Run ${CS.cmd("cyber-scout update")} on the server, then ${CS.cmd("sudo ./app/deploy/updater/install-updater.sh")} in its folder.</p>`;
         return;
       }
       const r = st.result, dirty = changed(), busy = st.busy;
@@ -543,7 +537,7 @@
       if (!st) { body.innerHTML = `<div class="muted">The server isn't answering${offline ? " (restarting?)" : ""}. Retrying…</div>`; return; }
       const busy = st.state === "checking" || st.state === "applying" || !!st.pending;
       if (!st.installed) {
-        body.innerHTML = `${st.current ? `<p style="margin:0 0 var(--sp-2)">Version ${ver(st.current)}</p>` : ""}${noUpdater(`updates are made on the server: run <span class="code">cyber-scout update</span> there`)}`;
+        body.innerHTML = `${st.current ? `<p style="margin:0 0 var(--sp-2)">Version ${ver(st.current)}</p>` : ""}${noUpdater(`updates are made on the server: run ${CS.cmd("cyber-scout update")} there`)}`;
         return;
       }
       const cur = st.current, n = st.changelog.length + (st.changelog_more || 0), r = st.result;
@@ -631,7 +625,7 @@
   CS.machineLog = async (el, want) => {
     const st = {}; let cur = want, heard = false, paused = false, filter = "", chips = "";
     el.innerHTML = `<h1 class="vh">Log</h1><nav class="qchips" aria-label="Which log" hidden></nav><div class="cserr" role="alert" data-p="err"></div><div class="card"><div class="wl-top"><span class="wdot" data-p="dot"></span><h2 data-p="name"></h2><span class="wstate" data-p="state"></span>${CS.help(`<span class="hl"><b>Green</b>: running. <b>Amber</b>: it still reports in, but wrote no line for over 2 minutes: usually one long step, like tracking a match. <b>Red</b>: it hasn't reported for 90 seconds, so it is down: run <span class="code">cyber-scout doctor</span> on the server.</span><span class="hl">Keys and passwords are taken out of the lines. The same log is in <span class="code">cyber-scout logs</span> on the server.</span>`, "What the dot means")}</div>
-      <div class="wdo" data-p="doing"></div><div class="wmeta" data-p="meta"></div>
+      <div class="wdo" data-p="doing"></div><div class="wmeta" data-p="meta"></div><p class="adm-note" data-p="fix" hidden></p>
       <div class="wtools"><input class="csin" type="search" placeholder="Find in the log" aria-label="Find in the log" autocomplete="off" spellcheck="false" data-p="filter"><button type="button" data-p="pause" aria-pressed="false">Pause</button><button type="button" data-p="copy">Copy</button></div>
       <div class="wpane" data-p="pane" tabindex="0" role="log" aria-label="Log lines"><div class="wempty">Loading…</div></div></div>`;
     const q = {}; el.querySelectorAll("[data-p]").forEach(n => { q[n.dataset.p] = n; });
@@ -652,9 +646,14 @@
       q.name.textContent = names[cur] || roleNames([cur])[cur];
     }
 
+    /** it isn't running: what to do about it (an empty log says nothing) */
+    function fix(on) {
+      const h = !on ? "" : `${cur === "worker" || cur === "recorder" ? `To start it, on the server, in a terminal: ${CS.cmd(`cyber-scout restart ${cur}`)}<br>` : ""}To find out what is wrong with it: ${CS.cmd("cyber-scout doctor")}`;
+      q.fix.hidden = !on; if (q.fix._h !== h) { q.fix._h = h; q.fix.innerHTML = h; }
+    }
     /** the parts that change every second: state, "for 2 min 10 s", "last line 3 s ago" */
     function tick() {
-      const s = S(), i = s && s.info; if (!heard) { q.dot.className = "wdot"; q.state.textContent = ""; return; } if (!i) { q.dot.className = "wdot stopped"; q.state.textContent = "not running"; q.doing.textContent = q.meta.textContent = ""; return; }
+      const s = S(), i = s && s.info; fix(heard && !(i && i.age_s + (Date.now() / 1000 - s.got) < 90)); if (!heard) { q.dot.className = "wdot"; q.state.textContent = ""; return; } if (!i) { q.dot.className = "wdot stopped"; q.state.textContent = "not running"; q.doing.textContent = q.meta.textContent = ""; return; }
       const now = Date.now() / 1000, sn = now - s.skew;                  // the server's clock (lines and "doing" carry its times)
       const lastT = s.lines.length ? s.lines[s.lines.length - 1].t : null, age = i.age_s + (now - s.got), alive = age < 90, since = lastT == null ? null : sn - lastT;
       const kind = !alive ? "stopped" : since != null && since > QUIET_S ? "quiet" : "live";

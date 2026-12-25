@@ -13,7 +13,7 @@ const NAV_ITEMS = {
   teams: { label: "Teams", order: 30, group: "day", icon: "teams", tab: true },
   rankings: { label: "Rankings", order: 40, group: "day", icon: "rankings", tab: false },
   defense: { label: "Defense", order: 50, group: "day", icon: "defense" },
-  notes: { label: "Notes", order: 60, group: "day", icon: "notes" },
+  notes: { label: "Notes", order: 60, group: "day", icon: "notes" },                        // (a scout's tab instead of Picklist: isTab)
   picklist: { label: "Picklist", order: 70, group: "picks", icon: "picklist", tab: true },
   compare: { label: "Compare", order: 80, group: "picks", icon: "compare" },
   odds: { label: "Odds", order: 90, group: "picks", icon: "odds" },
@@ -296,7 +296,14 @@ CS.terms = {
   defense_kept: { name: "Scoring kept when defended", short: "Kept", how: "How much of its usual scoring a team still managed while defended: 60% means it lost 40%. Marked “measured” only when there are enough episodes to be sure; otherwise it is an assumption." },
   rp: { name: "Ranking points (RP)", short: "RP", how: "What the official ranking is sorted by: the average ranking points per match. A win gives the most, and there are bonus points on top." },
   odds: { name: "Odds", short: "Odds", how: "How often something happened when we played the rest of the event thousands of times in a simulation. 70% means 7 times out of 10, not a promise." },
+  teleop: { name: "Teleop", short: "Teleop", how: "The 2 minutes 20 seconds of a match in which people drive the robots. Before it come 20 seconds of auto, when robots drive themselves." },
+  shift: { name: "Shift", short: "Shift", how: "The middle of teleop has four shifts of 25 seconds. In each one only one alliance's hub is on, in turns; the alliance that won auto starts with its hub off." },
   hub_active: { name: "Hub active", short: "Active", how: "In teleop each alliance's hub takes turns being switched on. FUEL scored while the hub is off gives no points." },
+  bump: { name: "Bump", short: "Bump", how: "The low ramps on both sides of each hub. Robots drive over them to get from their own end to the middle of the field." },
+  trench: { name: "Trench", short: "Trench", how: "The low passages along the edge of the field, beside the bumps. Only a robot lower than about 22 inches fits through." },
+  station: { name: "Driver station", short: "Station", how: "Where a team's drivers stand behind their alliance's wall: 1, 2 or 3. The match list says which team has which." },
+  tracked: { name: "Tracked match", short: "Tracked", how: "The computer went through the match's video and followed every robot and ball. Only tracked matches have a replay and add to the video numbers." },
+  tba: { name: "The Blue Alliance (TBA)", short: "TBA", how: "The public website with every FRC event's match list, results and rankings. Ours come from there." },
   assumption: { name: "Assumption or measured", short: "Assumption", how: "“Measured” means the data from this event is strong enough to say it. “Assumption” is our best guess until it is." },
 };
 CS.term = (key, o = {}) => {
@@ -566,7 +573,7 @@ CS.asofSet = (ev, ts) => lsSet2(sessionStorage, "cs:asof:" + ev, ts || null);
 // video setup (all under #/<ev>/... and app/v1/events/<ev>/...). Accounts, roles, team number and theme are shared.
 // List: app/v1/events when signed in (dates, place, progress, needs_setup), else the site's api/events.json.
 // The last one picked is remembered per device (localStorage cs:lastev); with none: live now > next upcoming > most recent.
-const EVK = /^\d{4}[a-z0-9]{1,16}$/;
+const EVK = /^\d{4}[a-z][a-z0-9]{1,15}$/;      // (an event's code starts with a letter and has at least two characters: 9990b is a team)
 let comps = null, compsAt = 0, compsFor = null, compsP = null;
 const pad2 = n => String(n).padStart(2, "0");
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; };
@@ -648,8 +655,8 @@ const SEL_TABS = new Set(["odds", "picklist", "compare", "defense"]);
 const selTs = p => /^\d{9,}$/.test(p[2] || "") ? p[2] : (p[2] === "odds" || p[2] === "picklist") && /^\d{9,}$/.test(p[3] || "") ? p[3] : null;
 // ---- short and old addresses. People type and send "2910", "q43", "t/2910", "match/q43": each becomes the page's full address
 // (with the competition they were last in, when the address names none).
-/** "2910" or "frc2910" -> "frc2910", else null */
-const teamKeyOf = x => { const m = /^(?:frc)?(\d{1,5})$/i.exec(x || ""); return m && +m[1] ? "frc" + +m[1] : null; };
+/** "2910" or "frc2910" -> "frc2910", "9990b" (a team's second robot) -> "frc9990B", else null */
+const teamKeyOf = x => { const m = /^(?:frc)?(\d{1,5})([a-z]?)$/i.exec(x || ""); return m && +m[1] ? "frc" + +m[1] + m[2].toUpperCase() : null; };
 /** "q43", "Qual 43", "43", "sf3", "f2", a full key -> <ev>_qm43, <ev>_sf3m1, <ev>_f1m2, else null */
 function matchKeyOf(ev, x) {
   x = String(x || "").toLowerCase().replace(/[\s.]+/g, "").replace(/(\d)-(\d)/g, "$1m$2").replace(/-/g, ""); if (x.startsWith(ev + "_")) x = x.slice(ev.length + 1);
@@ -661,11 +668,11 @@ CS.teamKeyOf = teamKeyOf; CS.matchKeyOf = matchKeyOf;
 /** the competition a page without one means: the last one opened, else the one that is on (null: none known yet) */
 const curEv = () => { const l = lsGet2(localStorage, "cs:lastev"), known = comps && comps.length ? comps : null;
   return EVK.test(l || "") && (!known || known.some(c => c.key === l)) ? l : known ? defaultComp(known).key : null; };
-CS.curEv = () => { const h = location.hash.replace(/^#\/?/, "").split("/")[0]; return EVK.test(h) && !CS.globalRoutes[h] && !/^\d+$/.test(h) ? h : curEv(); };
+CS.curEv = () => { const h = location.hash.replace(/^#\/?/, "").split("/")[0]; return EVK.test(h) && !CS.globalRoutes[h] ? h : curEv(); };
 const EV_PAGES = new Set(["dash", "m", "a", "t", "team", "matches", "specs", "picklist", "compare", "defense", "odds"]);
 /** an address without a competition that one can be put in front of */
 const needsEv = p => p.length > 0 && !CS.globalRoutes[p[0]] && !(NAV_ITEMS[p[0]] || {}).global
-  && (/^(frc)?\d{1,5}$/i.test(p[0]) || !!matchKeyOf("x", p[0]) || EV_PAGES.has(p[0]) || !!CS.routes[p[0]] || !!NAV_ITEMS[p[0]]);
+  && (!!teamKeyOf(p[0]) || !!matchKeyOf("x", p[0]) || EV_PAGES.has(p[0]) || !!CS.routes[p[0]] || !!NAV_ITEMS[p[0]]);
 /** the address a short or old one stands for, else null (null for every full address, so a redirect never repeats) */
 function oldLink(p) {
   if (!p.length || CS.globalRoutes[p[0]]) return null;
@@ -688,6 +695,7 @@ function oldLink(p) {
     if (!a) return `#/${ev}/selection/picklist`;
     if (TS_OK.test(a)) return `#/${ev}/selection/odds/${a}`;
     if (a === "defense" && b && teamKeyOf(b) && teamKeyOf(b) !== b) return `#/${ev}/selection/defense/${teamKeyOf(b)}`;
+    if (a === "compare" && b) { const l = b.split(",").map(x => num(teamKeyOf(x)) || x).join(","); if (l !== b) return `#/${ev}/selection/compare/${l}`; }
   }
   return null;
 }
@@ -732,6 +740,9 @@ function markNav() {
   @media (min-width: 761px) { #gnotice .gn.lk { display: none; } #gnotice:not(:has(.gn:not(.lk))) { display: none; } }
   #app:focus { outline: none; }
   #gnotice .gn-x { min-height: 32px; padding: 4px 10px; font-size: var(--fs-foot); background: transparent; border-color: var(--caution-line); }
+  .cs-cmd { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; vertical-align: middle; } .cs-cmd .code { white-space: normal; overflow-wrap: anywhere; user-select: all; }
+  .cs-cmd button { position: relative; flex: none; min-height: 28px; min-width: 28px; padding: 0 5px; border: 0; background: none; color: var(--ink-2); font-size: var(--fs-cap); font-weight: 600; } .cs-cmd button:hover { color: var(--ink); } .cs-cmd svg { display: block; width: 16px; height: 16px; }
+  .cs-cmd button::after { content: ""; position: absolute; inset: -8px -6px; }
   [data-tip] { cursor: help; }
   [data-tip][role=button]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   a.team.us { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
@@ -758,14 +769,19 @@ const downSig = x => { const d = workerDown(x); return d ? (d.never ? "never" : 
 const downWhen = d => d.never ? `hasn't reported since the server started ${esc(sinceTxt(Date.now() / 1000 - (d.quiet_s || 0)))}`
   : `last reported ${esc(sinceTxt(d.since))}`;
 /** what to check when the worker isn't running and the updater can't tell us why (no updater, or it runs normally) */
-const CMD = x => `<span class="code">${x}</span>`;
+/** a command to type on the server, with a button that copies it */
+const CMD = CS.cmd = x => `<span class="cs-cmd"><span class="code">${esc(x)}</span><button type="button" data-cmd="${esc(x)}" aria-label="Copy ${esc(x)}" title="Copy">${CS.icon("copy")}</button></span>`;
+document.addEventListener("click", e => { const b = e.target.closest && e.target.closest("[data-cmd]"); if (b) CS.copy(b.dataset.cmd, b); });
+/** for a server that was set up before there was a cyber-scout command and only ever updated from the web: the file is there, the
+ *  short name isn't (the installer makes that one) */
+CS.noCmd = `<b>No such command?</b> In the Cyber-Scout folder on the server, type <span class="code">bash app/deploy/cyber-scout</span> instead of <span class="code">cyber-scout</span>. Running the installer once more adds the short name.`;
 const DOWN_FIX = `On the server, in a terminal: ${CMD("cyber-scout doctor")} checks everything and says how to fix it.`;
 const DOWN_HOW = `<span class="hl"><b>On the server, in a terminal:</b></span>
   <span class="hl">${CMD("cyber-scout doctor")} checks everything and says how to fix what is wrong.</span>
   <span class="hl">${CMD("cyber-scout logs worker")} shows why it stopped.</span>
   <span class="hl">${CMD("cyber-scout restart worker")} starts it again.</span>
   <span class="hl"><b>Common cause:</b> Docker can't use the graphics card any more, often after an update and a reboot. Running the installer again tests every card and picks the ones that work.</span>
-  <span class="hl"><b>No such command?</b> An older install: go to the Cyber-Scout folder (where ${CMD("docker-compose.yml")} is) and use ${CMD("docker compose ps -a")}, ${CMD("docker compose logs --tail 80 worker")} and ${CMD("docker compose up -d worker")}.</span>`;
+  <span class="hl">${CS.noCmd}</span>`;
 CS.setProcessing = p => {
   const v = p && typeof p === "object" ? { paused: p.paused ?? null, paused_by: p.paused_by ?? null, worker_seen: p.worker_seen ?? null, reason: p.reason ?? null, why: p.why ?? null, worker_down: p.worker_down, worker: p.worker ?? null } : null;
   const sig = x => x ? [x.paused, x.reason, downSig(x), x.worker && x.worker.state].join("|") : "";
@@ -846,7 +862,8 @@ function renderTopNav(p) {
   // phone: four tabs + More (the sheet lists what the tabs don't)
   const tb = document.getElementById("tabbar");
   if (tb) {
-    const tabs = items.filter(i => i.tab), rest = items.filter(i => !i.tab);
+    const scout = !!CS.user && CS.user.role === "scout", isTab = i => i.key === "notes" ? scout : i.tab && !(scout && i.key === "picklist");
+    const tabs = items.filter(isTab), rest = items.filter(i => !isTab(i));
     paint(tb, tabs.map(i => link(i, "")).join("") + `<button id="moretab" type="button" aria-haspopup="dialog">${CS.icon("more")}<span>More</span></button>`);
     const ms = document.getElementById("moresheet"), body = document.getElementById("msbody");
     body.innerHTML = (ev && !bare ? `<div class="sb-group" role="group" aria-label="Competition"><div class="sb-h">Competition</div><button type="button" class="sb-item ms-comp ms-wide" aria-haspopup="dialog">${CS.icon("updown")}<span>${esc(compName(ev))}</span></button></div>` : "")
@@ -882,7 +899,7 @@ addEventListener("resize", () => { if (CS.closeManage) CS.closeManage(); });
 const compDot = c => `<i class="cmp-dot ${compStatus(c)}" aria-hidden="true"></i>`;
 function compMeta(c) {
   if (!c) return "Switch competition";
-  return `${compDot(c)}<span>${esc(compStatusText(c))}${c.n_total && c.n_done ? " · " + esc(compProgress(c)) : compLeft(c) ? " · not ready yet" : ""}</span>`;
+  return `${compDot(c)}<span>${esc(compStatusText(c))}${c.n_total && c.n_done ? " · " + esc(compProgress(c)) : compLeft(c) ? " · not ready" : ""}</span>`;
 }
 function tbChip() {
   let b = document.getElementById("tbcomp"); if (b) return b;
@@ -1058,7 +1075,7 @@ async function firstLook(p, ev) {
   const e = await api(`${ev}/event.json`).catch(() => null), here = location.hash; if (!e || document.getElementById("csnew") || activeKey(here.replace(/^#\/?/, "").split("/").filter(Boolean)) !== "dash") return;
   const m = (e.matches || []).filter(x => x.state === "done").pop(), el = document.createElement("section");
   el.id = "csnew"; el.setAttribute("aria-label", "New here?");
-  el.innerHTML = `<b>New here?</b><div class="qchips"><button type="button" class="chip" data-jump>Find a team</button>${role === "scout" ? `<a class="chip" href="#/${esc(ev)}/notes">Write a note</a>` : ""}${m ? `<a class="chip" href="#/${esc(ev)}/m/${esc(m.key)}">Watch a match</a>` : ""}${
+  el.innerHTML = `<b>New here?</b><p>Your team's scouting app: it watches the match videos and turns them into match plans, team reports and picklists.</p><div class="qchips"><button type="button" class="chip" data-jump>Find a team</button>${role === "scout" ? `<a class="chip" href="#/${esc(ev)}/notes">Write a note</a>` : ""}${m ? `<a class="chip" href="#/${esc(ev)}/m/${esc(m.key)}">Watch a match</a>` : ""}${
     role === "scout" ? "" : `<a class="chip" href="#/words">What the words mean</a>`}</div><button type="button" class="tb-btn" data-x aria-label="Close" title="Close">${CS.icon("close")}</button>`;
   el.onclick = x => { const b = x.target.closest("button, a"); if (!b) return; lsSet2(localStorage, "cs:new", "9"); if (b.matches("[data-jump]")) CS.jump.open(); if (b.tagName === "BUTTON") { el.remove(); if (b.matches("[data-x]")) $app.focus({ preventScroll: true }); } };
   lsSet2(localStorage, "cs:new", String(n + 1)); $app.before(el);
@@ -1201,25 +1218,28 @@ addEventListener("cs:processing", () => { const p = location.hash.replace(/^#\/?
 // ------------------------------------------------------------------ sheets
 // CS.sheet({title, html, wide, cls, onClose}): a modal in the competition list's look (.compsheet): centred on a desktop, a
 // bottom sheet on phones. Closes on Esc, [data-x] and a click on the backdrop (not a text selection that ends there);
-// removed when closed, focus goes back to what opened it, and a page change closes it. -> {dlg, body, close}
+// removed when closed, focus goes back to what opened it, and opening another page closes it (a page that only draws itself again
+// with newer numbers doesn't: somebody may be typing in it). -> {dlg, body, close}
 // CS.ask({title, html, ok, cancel, danger, mount(body), value(body)}): the same with Cancel / OK; resolves to false
 // (cancelled) or value(body) (default true). The app's quick yes/no questions still use confirm(); this is for the ones
 // that need choices or a list in them.
+const sheets = new Set();
+CS.closeSheets = () => [...sheets].forEach(f => f());
 CS.sheet = (o = {}) => {
   const opener = document.activeElement, d = document.createElement("dialog"), id = "sh" + Math.random().toString(36).slice(2, 8);
   d.className = `compsheet cs-sheet${o.wide ? " wide" : ""}${o.cls ? " " + o.cls : ""}`; d.setAttribute("aria-labelledby", id);
   d.innerHTML = `<div class="cmp-in"><div class="cmp-h"><h2 id="${id}">${o.title || ""}</h2><button type="button" class="tb-btn" data-x aria-label="Close" title="Close">${CS.icon("close")}</button></div>
     <div class="cmp-body sh-body">${o.html || ""}</div></div>`;
   document.body.appendChild(d);
-  const close = () => { if (d.open) d.close(); else if (d.isConnected) { d.remove(); if (o.onClose) o.onClose(); } };
+  const close = () => { sheets.delete(close); if (d.open) d.close(); else if (d.isConnected) { d.remove(); if (o.onClose) o.onClose(); } };
   let downOnBackdrop = false;
   d.addEventListener("pointerdown", e => { downOnBackdrop = e.target === d; });
   d.addEventListener("click", e => { if ((e.target === d && downOnBackdrop) || e.target.closest("[data-x]")) close(); });
   d.addEventListener("close", () => {
-    d.remove(); if (o.onClose) o.onClose();
+    sheets.delete(close); d.remove(); if (o.onClose) o.onClose();
     if (opener && opener.isConnected && opener.focus && !document.querySelector("dialog[open]")) opener.focus();
   });
-  cleanup.push(close);
+  sheets.add(close);
   try { d.showModal(); } catch (e) { d.setAttribute("open", ""); }
   const f = d.querySelector("[autofocus]"); if (f) f.focus();
   return { dlg: d, body: d.querySelector(".sh-body"), close };
@@ -1237,7 +1257,7 @@ CS.ask = o => new Promise(res => {
 // Every hash segment is checked once here before any page sees it (security audit: fragment XSS into hrefs / innerHTML):
 // a plain character set everywhere, a well-formed event key, and the exact shape of match / team keys and snapshot
 // times. Pages may still check their own arguments; anything that fails shows "Page not found".
-const SEG_OK = /^[A-Za-z0-9_.,=?&%:-]{1,160}$/, MKEY_OK = /^[A-Za-z0-9_]{1,40}$/, TEAM_OK = /^frc\d{1,5}$/, TS_OK = /^\d{9,12}$/;
+const SEG_OK = /^[A-Za-z0-9_.,=?&%:-]{1,160}$/, MKEY_OK = /^[A-Za-z0-9_]{1,40}$/, TEAM_OK = /^frc\d{1,5}[A-Z]?$/, TS_OK = /^\d{9,12}$/;
 function routeOk(p) {
   if (!p.every(x => SEG_OK.test(x))) return false;
   if (!p.length || CS.globalRoutes[p[0]]) return true;
@@ -1251,7 +1271,7 @@ function routeOk(p) {
     case "t": return TEAM_OK.test(a || "") && (!b || /^[a-z0-9_]{1,24}$/.test(b));
     case "teams": return !a || (TEAM_OK.test(a) && (!b || /^[a-z0-9_]{1,24}$/.test(b)));
     case "dash": return !a || ((a === "live" || TS_OK.test(a)) && (!b || MKEY_OK.test(b)));
-    case "selection": return !a || TS_OK.test(a) || (SEL_TABS.has(a) && (!b || (a === "compare" ? /^(frc)?\d{1,5}(,(frc)?\d{1,5}){0,3}$/.test(b)
+    case "selection": return !a || TS_OK.test(a) || (SEL_TABS.has(a) && (!b || (a === "compare" ? /^\d{1,5}[A-Z]?(,\d{1,5}[A-Z]?){0,3}$/.test(b)
       : a === "defense" ? b === "defenders" || b === "team" || TEAM_OK.test(b) : TS_OK.test(b))));
     case "schedule": return !a || MKEY_OK.test(a);
     default: return !!CS.routes[s] || !!NAV_ITEMS[s];                 // (listed but not loaded: "didn't finish loading" below, not "no such page")
@@ -1310,7 +1330,7 @@ document.addEventListener("click", e => { const a = e.target.closest && e.target
 
 async function route(scroll = true) {
   cleanup.forEach(f => f()); cleanup = [];
-  if (scroll) saveScroll();
+  if (scroll) { saveScroll(); CS.closeSheets(); }
   const stay = stayAt, back = scroll ? enterEntry() : null;
   const p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   // me: this visit. from: what was on screen before it; root: what it painted; late: what an older, slower page painted meanwhile

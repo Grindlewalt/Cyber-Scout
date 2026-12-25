@@ -3,13 +3,12 @@
 // well (default), and how do we defend a team (its address, linked from the team's page and the match plan). Answers in words with
 // the evidence next to them; every one opens onto its episodes as short top-down clips, and those lead to the video.
 // CS.defensePane(ev, team, host) draws it (rankings.js). Data: api/<ev>/defense.json from live/scouting.py, clips from
-// defense_clips.json. Uses globals from app.js: api, esc, FIELD, LEN, WID, cleanup.
+// defense_clips.json. Uses globals from app.js: api, esc, FIELD, LEN, WID, cleanup, and from quant.js: teamNoOrder, matchClock, adviceText.
 (function () {
   const H = s => esc(s), tn = k => String(k || "").replace("frc", "");
   const f1 = (v, d = 1) => v == null ? "–" : Number(v).toFixed(d), n0 = v => f1(v, 0);
   const pc = v => v == null ? "–" : Math.round(v * 100) + "%";
   const many = (n, one, more = one + "s") => `${n} ${n === 1 ? one : more}`;
-  const clock = s => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, "0")}`;
   const PERIOD = { auto: "auto", transition: "transition", shift1: "shift 1", shift2: "shift 2", shift3: "shift 3", shift4: "shift 4", endgame: "endgame" };
   const VERD = { success: ["clearly less", "good"], weak: ["less, may be chance", ""], "no effect": ["no effect", ""], untestable: ["nothing at stake", ""], tracking: ["tracking unsure", "warn"] };
   const HOW = { pin: "pinning", contact: "contact", shadow: "shadowing", "zone-denial": "blocking its spot" };          // in a sentence
@@ -157,7 +156,7 @@
     const here = CS.here(), base = `#/${ev}/selection/defense`;
     const [d, e, scd, sched] = await Promise.all([api(`${ev}/defense.json`), api(`${ev}/event.json`).catch(() => null), scoutData(ev), api(`${ev}/schedule.json`).catch(() => null)]);
     if (!here()) return;
-    const team = /^frc\d/.test(target) ? target : "", us = (sched && sched.team) || "", T = Object.fromEntries(((e && e.teams) || []).map(t => [t.key, t])), nick = k => (T[k] || {}).nickname || "";
+    const team = /^frc\d{1,5}[A-Z]?$/.test(target) ? target : "", us = (sched && sched.team) || "", T = Object.fromEntries(((e && e.teams) || []).map(t => [t.key, t])), nick = k => (T[k] || {}).nickname || "";
     const eps = d.episodes || [], G = d.global || {}, TM = d.teams_meta || {}, EVR = TM.event || null, P = d.params || {}, RET = Object.fromEntries((d.teams || []).filter(t => t.retention).map(t => [t.team, t.retention]));
     const sc = k => (scd && scd.by[k]) || {}, tracked = k => (sc(k).coverage || {}).n || 0, rate = k => { const r = sc(k).rating || {}; return r.blend == null ? "" : `<b>${n0(r.blend)}</b> ±${n0(r.sd)}`; };
     const cap = t => t.charAt(0).toUpperCase() + t.slice(1), and = l => l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`;
@@ -172,7 +171,7 @@
 
     // our next match's opponents first: that is who the drive team asks about
     const nxt = us && ((sched && sched.matches) || []).filter(m => !m.played && (m.red.includes(us) || m.blue.includes(us)))[0], opp = nxt ? (nxt.red.includes(us) ? nxt.blue : nxt.red) : [];
-    const targets = Object.keys(d.targets || {}).filter(k => k !== us).sort((a, b) => +tn(a) - +tn(b)), one = team || target === "team";
+    const targets = Object.keys(d.targets || {}).filter(k => k !== us).sort((a, b) => teamNoOrder(tn(a), tn(b))), one = team || target === "team";
     root.innerHTML = `<div class="dx">${dataBanner(scd)}
       <div class="dx-q"><div class="mv-seg dx-seg" role="radiogroup" aria-label="Question"><button type="button" role="radio" aria-checked="${!one}" data-do="mode" data-v="">Best defenders</button><button type="button" role="radio" aria-checked="${!!one}" data-do="mode" data-v="team">How to defend a team</button></div>
         ${one ? `<label class="vh" for="dxTeam">Team to defend</label><select id="dxTeam"><option value="">Choose a team</option>${targets.map(k => `<option value="${H(k)}"${team === k ? " selected" : ""}>${tn(k)} ${H(nick(k))}</option>`).join("")}</select>` : ""}</div>
@@ -187,7 +186,7 @@
     const place = x => `${x.zone}${x.side ? `, ${x.side} side` : ""}`;
     const result = x => { const ef = x.effect, m = ef.metric === "attempts" ? "att" : ef.metric === "points" ? "pts" : ""; return !m ? "Too little at stake to judge." : `${m === "pts" ? `Scored ${n0(ef.pts_obs)}` : `Took ${n0(ef.att_obs)} shots (its hub was off)`}, we expected ${n0(ef[m + "_exp"])}${ef[m + "_ci"] ? ` (${n0(ef[m + "_ci"][0])} to ${n0(ef[m + "_ci"][1])})` : ""}.`; };
     const verd = x => { const [t, c] = VERD[x.verdict] || [x.verdict, ""]; return `<span class="dx-v ${c}">${H(cap(t))}${x.sig ? ", clear of chance" : ""}</span>`; };
-    const card = x => `<figure class="dx-clip"><canvas data-id="${H(x.id)}" title="Tap to pause" role="img" aria-label="Replay from above: ${tn(x.defender)} defends ${tn(x.target)}"></canvas><figcaption><span><span><i class="dx-dot" style="background:${C_D}"></i><b>${tn(x.defender)}</b> on <i class="dx-dot" style="background:${C_T}"></i><b>${tn(x.target)}</b></span><small>${H(x.m)} at ${clock(x.t_match)}</small></span>
+    const card = x => `<figure class="dx-clip"><canvas data-id="${H(x.id)}" title="Tap to pause" role="img" aria-label="Replay from above: ${tn(x.defender)} defends ${tn(x.target)}"></canvas><figcaption><span><span><i class="dx-dot" style="background:${C_D}"></i><b>${tn(x.defender)}</b> on <i class="dx-dot" style="background:${C_T}"></i><b>${tn(x.target)}</b></span><small>${H(x.m)}, ${matchClock(x.t_match)}</small></span>
       <span>${result(x)} ${verd(x)}</span><small>${H(cap(HOW[x.method] || x.method))} for ${n0(x.dur)} s, ${H(place(x))}, ${H(PERIOD[x.shift] || x.shift)}${x.double ? ", two defenders" : ""}${x.maybe_collecting ? ". Maybe only collecting FUEL there" : ""}</small><a href="#/${ev}/m/${H(x.key)}?t=${f1(x.clip.v0)}&r=${+x.d_k}">Watch it on the video</a></figcaption></figure>`;
     const mount = el => el && el.querySelectorAll("canvas[data-id]").forEach(async cv => {
       const x = !cv.__player && eps.find(y => y.id === cv.dataset.id); if (!x) return; cv.__player = { play() { }, stop() { }, once() { } };
@@ -200,7 +199,8 @@
     const TAG = `<span class="dx-tag"${tipA("An assumption, not a measurement: no robot's defense is clear of chance yet. Read it as a pointer to its clips.")}>assumption</span>`;
     const DEF = Object.entries(d.defenders || {}).map(([k, p]) => { const n = tracked(k) || (p.matches || []).length; return { k, p, n, v: n && p.denied != null ? p.denied / n : null, mine: byDenied(eps.filter(x => x.defender === k)) }; })
       .filter(r => r.p.n).sort((a, b) => (b.v ?? -99) - (a.v ?? -99));
-    const good = DEF.filter(r => (r.p.tested || 0) >= 3 && r.v > 0), rest = DEF.filter(r => !good.includes(r)), most = Math.max(1, ...good.map(r => r.v)), shown = {}, open = new Set();
+    const able = DEF.filter(r => (r.p.tested || 0) >= 3 && r.v > 0), rest = DEF.filter(r => !able.includes(r)), most = Math.max(1, ...able.map(r => r.v)), shown = {}, open = new Set();
+    let good = able, gone = new Set();          // good: the ones still free. Once alliance selection runs, captains and picked robots leave the list
     const ways = p => and(Object.entries(p.methods || {}).filter(([, c]) => c).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([m]) => HOW[m] || m));
     const evidence = r => { const p = r.p, m = (p.matches || []).length; return `Defended in ${m} of ${many(r.n, "tracked match", "tracked matches")}${ways(p) ? `, mostly ${H(ways(p))}` : ""}. ${(p.tested || 0) >= 3 ? `Robots it guarded scored ${pc(p.ratio)} of what we expected${p.ci ? ` (${pc(p.ci[0])} to ${pc(p.ci[1])})` : ""}.` : p.tested ? `Only ${many(p.tested, "episode")} with points at stake: too few to judge.` : "No episode with points at stake, so nothing to judge."}`; };
     const picks = k => k === us ? `<span class="dx-tag">us</span>` : `<span class="dxd-pick" data-pb="${H(k)}"></span>`;
@@ -210,11 +210,12 @@
     const panel = r => { const n = shown[r.k] || 3, tg = Object.entries(r.p.targets || {}).sort((a, b) => b[1] - a[1]); return `<div class="dxd-p"><p>Our rating ${rate(r.k) || "–"}, rank ${(T[r.k] || {}).rank ?? "–"}. ${many(r.p.tested || 0, "episode")} with points at stake, ${n0(r.p.secs)} s in all${r.p.succ ? `; its target scored clearly less in ${r.p.succ}` : ""}. Guarded ${tg.map(([t, c]) => `<a href="${base}/${H(t)}">${tn(t)}</a>${c > 1 ? ` (${c} times)` : ""}`).join(", ") || "nobody"}.</p>${k2(r.k)}<div class="dx-grid">${r.mine.slice(0, n).map(card).join("")}</div>${r.mine.length > n ? `<div class="actrow"><button type="button" data-do="more" data-k="${H(r.k)}">Show ${Math.min(6, r.mine.length - n)} more of ${r.mine.length}</button></div>` : ""}</div>`; };
     const k2 = k => k === us ? "" : `<div>${picks(k)}</div>`;
     function defenders() {
-      stop(box);
-      box.innerHTML = DEF.length ? `<section class="card"><h2>Best defenders</h2>${good.length ? `<ol class="dx-list">${good.map(row).join("")}</ol>` : `<p class="muted">Nobody has 3 defended episodes with points at stake yet.</p>`}</section>
-        ${rest.length ? `<details class="fold card" style="margin-top:12px"><summary><b>Also seen defending (${rest.length})</b><span class="fold-s">too few episodes, or no sign that it helped</span></summary><ul class="dx-thin">${rest.map(r => `<li><a href="#/${ev}/t/${H(r.k)}"><b>${tn(r.k)}</b></a> ${H(nick(r.k))}${r.k === us ? " (us)" : ""}: ${evidence(r)}</li>`).join("")}</ul></details>` : ""}` : `<div class="empty"><b>No defense seen yet</b>Defense is found in tracked matches, so it shows up as more of them are tracked.</div>`;
+      stop(box); gone = goneNow(); good = able.filter(r => !gone.has(r.k)); const off = able.filter(r => gone.has(r.k));
+      box.innerHTML = DEF.length ? `<section class="card"><h2>Best defenders${gone.size ? " still free" : ""}</h2>${off.length ? `<p class="dx-say" style="margin:4px 0 0">Already in an alliance: ${off.map(r => `<a href="#/${ev}/t/${H(r.k)}">${tn(r.k)}</a>`).join(", ")}.</p>` : ""}${good.length ? `<ol class="dx-list">${good.map(row).join("")}</ol>` : `<p class="muted">${off.length ? "None of the robots still free has shown it can defend." : "Nobody has 3 defended episodes with points at stake yet."}</p>`}</section>
+        ${rest.length ? `<details class="fold card" style="margin-top:12px"><summary><b>Also seen defending (${rest.length})</b><span class="fold-s">too few episodes, or no sign that it helped</span></summary><ul class="dx-thin">${rest.map(r => `<li><a href="#/${ev}/t/${H(r.k)}"><b>${tn(r.k)}</b></a> ${H(nick(r.k))}${r.k === us ? " (us)" : gone.has(r.k) ? " (already in an alliance)" : ""}: ${evidence(r)}</li>`).join("")}</ul></details>` : ""}` : `<div class="empty"><b>No defense seen yet</b>Defense is found in tracked matches, so it shows up as more of them are tracked.</div>`;
       wire();
     }
+    const goneNow = () => { const p = CS.picksNow && CS.picksNow(ev); return p && p.taken.size ? CS.gone(ev) : new Set(); };
     const wire = () => { root.querySelectorAll("[data-pb]").forEach(s => { const b = CS.pickButtons(ev, s.dataset.pb, { compact: true }); b.classList.add("dxd-pick"); s.replaceWith(b); }); mount(box); };
     function redraw(k) { const li = box.querySelector(`.dxd[data-k="${k}"]`), i = good.findIndex(r => r.k === k), had = li.contains(document.activeElement); stop(li); li.outerHTML = row(good[i], i); wire(); if (had) box.querySelector(`.dxd[data-k="${k}"] .dxd-ch`).focus({ preventScroll: true }); }
 
@@ -258,8 +259,8 @@
         <div class="dx-grid" style="margin-top:10px">${l.slice(0, upto).map(card).join("") || `<p class="muted">No episode like that.</p>`}</div>${all && l.length > upto ? `<div class="actrow" style="margin-top:10px"><button type="button" data-do="page">Show ${Math.min(12, l.length - upto)} more of ${l.length}</button></div>` : ""}`;
       mount(clips);
     }
-    const csv = () => [["Match", "Seconds", "Period", "Defender", "Target", "How", "Place", "Duration s", "Points", "Points expected", "Low", "High", "Shots", "Shots expected", "Points denied", "Result", "p", "q", "Contact s", "Pushed m"],
-      ...pool.map(x => { const q = x.effect; return [x.m, f1(x.t_match), x.shift, tn(x.defender), tn(x.target), x.method, place(x), f1(x.dur), q.pts_obs ?? "", q.pts_exp ?? "", (q.pts_ci || [])[0] ?? "", (q.pts_ci || [])[1] ?? "", q.att_obs ?? "", q.att_exp ?? "", q.denied ?? "", (VERD[x.verdict] || [x.verdict])[0], (q.metric === "attempts" ? q.att_p : q.pts_p) ?? "", q.q ?? "", (x.feat || {}).contact_s ?? "", (x.disp || {}).pushed_m ?? ""]; })];
+    const csv = () => [["Match", "Seconds into the match", "Clock", "Period", "Defender", "Target", "How", "Place", "Duration s", "Points", "Points expected", "Low", "High", "Shots", "Shots expected", "Points denied", "Result", "p", "q", "Contact s", "Pushed m"],
+      ...pool.map(x => { const q = x.effect; return [x.m, f1(x.t_match), matchClock(x.t_match), x.shift, tn(x.defender), tn(x.target), x.method, place(x), f1(x.dur), q.pts_obs ?? "", q.pts_exp ?? "", (q.pts_ci || [])[0] ?? "", (q.pts_ci || [])[1] ?? "", q.att_obs ?? "", q.att_exp ?? "", q.denied ?? "", (VERD[x.verdict] || [x.verdict])[0], (q.metric === "attempts" ? q.att_p : q.pts_p) ?? "", q.q ?? "", (x.feat || {}).contact_s ?? "", (x.disp || {}).pushed_m ?? ""]; })];
     const DO = {
       mode(b) { location.hash = b.dataset.v ? `${base}/team` : base; }, open(b) { const k = b.closest(".dxd").dataset.k; if (open.has(k)) open.delete(k); else open.add(k); redraw(k); }, more(b) { const k = b.dataset.k; shown[k] = (shown[k] || 3) + 6; redraw(k); },
       copy(b) { CS.copy(planText(team), b); }, share(b) { CS.share({ title: `How to defend ${tn(team)}`, text: planText(team), hash: `${base}/${team}` }, b); }, print() { CS.print(box.querySelector(".card"), `How to defend ${tn(team)}, ${(e && e.name) || ev}`); },
@@ -269,7 +270,11 @@
     root.onchange = x => { const s = x.target; if (s.id === "dxTeam") location.hash = `${base}/${s.value || "team"}`; else if (s.dataset.f) { F[s.dataset.f] = s.value; upto = 12; drawClips(); const f = clips.querySelector(`[data-f="${s.dataset.f}"]`); if (f) f.focus(); } };
     const again = () => root.querySelectorAll("canvas").forEach(c => c.__player && c.__player.once());
     addEventListener("resize", again); cleanup.push(() => removeEventListener("resize", again)); FIELD.complete || FIELD.addEventListener("load", again, { once: true });
-    if (team) { answer(); drawClips(); } else if (one) overview(); else defenders();
+    if (team) answer(); else if (one) overview(); else {
+      defenders(); const onPicks = x => { if (x.detail && x.detail.ev !== ev) return; const g = goneNow(); if (g.size !== gone.size || [...g].some(k => !gone.has(k))) defenders(); };
+      document.addEventListener("cs:picklist", onPicks); cleanup.push(() => document.removeEventListener("cs:picklist", onPicks)); CS.picks(ev).then(() => here() && onPicks({}), () => { });
+    }
+    drawClips();
   }
 
   CS.defensePane = page;

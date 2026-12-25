@@ -21,7 +21,8 @@ const self = { location: { href: B + "sw.js?v=abc" }, registration: { scope: B }
   clients: { claim: async () => { }, matchAll: async () => [{ postMessage: m => said.push(m) }] } };
 class Clock extends Date { static now() { return clock; } }
 const ctx = vm.createContext({ self, caches, fetch, URL, Headers, Response, Blob, AbortController, setTimeout: setT, clearTimeout: clearT, Date: Clock, Promise, JSON, Set, Map, Math, console, indexedDB: { open: () => { throw new Error("no database here"); } } });
-vm.runInContext(fs.readFileSync(path.join(process.argv[2], "sw.js"), "utf8"), ctx, { filename: "sw.js" });
+ctx.importScripts = (...l) => { for (const u of l.map(x => x.split("?")[0])) vm.runInContext(fs.readFileSync(path.join(process.argv[2], u), "utf8"), ctx, { filename: u }); };
+ctx.importScripts("sw.js");
 async function ask(p, o = {}) {
   const t0 = clock, req = { url: abs(p), method: o.method || "GET", mode: o.nav ? "navigate" : "cors", headers: new Headers(), destination: o.nav ? "document" : "" }; let ans;
   on.fetch({ request: req, respondWith: r => { ans = r; }, waitUntil: x => { Promise.resolve(x).catch(() => { }); } });

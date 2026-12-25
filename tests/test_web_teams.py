@@ -1,7 +1,8 @@
 """web/teams2.js + web/quant.js: the Teams list and the team page. A number nobody knows stays unknown (never "no" or 0), each
-question's order puts teams without a number last, and the spreadsheet says the same as the page. Runs the files in node with
-the app's helpers stubbed."""
-import json, shutil, subprocess
+question's order puts teams without a number last, and the spreadsheet says the same as the page. web/event.js + web/defense.js: a
+warning in the data is never left out where teams are compared, a letter in a team number is never dropped, and nobody who is gone is
+offered as a pick. Runs the files in node with the app's helpers stubbed."""
+import json, re, shutil, subprocess
 from pathlib import Path
 
 import pytest
@@ -15,22 +16,22 @@ STUB = r"""
 const fs = require('fs'), vm = require('vm'), IN = JSON.parse(fs.readFileSync(0, 'utf8'));
 const el = () => ({ appendChild() {}, append() {}, setAttribute() {}, addEventListener() {}, querySelectorAll: () => [], style: {}, classList: { add() {}, toggle() {} } });
 globalThis.window = globalThis; globalThis.document = { addEventListener() {}, getElementById: () => null, createElement: el, head: el(), body: el() };
-globalThis.localStorage = { getItem: () => null, setItem() {} }; globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
+const LS = {}; globalThis.localStorage = { getItem: k => LS[k] ?? null, setItem(k, v) { LS[k] = String(v); }, removeItem(k) { delete LS[k]; } }; globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
 const T = new Proxy({}, { get: (_, k) => ({ name: String(k), label: String(k), title: String(k), how: String(k) }) });
 globalThis.CS = { route() {}, globalRoute() {}, help: () => '', icon: () => '', terms: T, term: k => k, picksNow: () => null, notesNow: () => null, matchTrust: r => { const s = r.fuel_seen_share; return { none: s != null && s < .1, few: s != null && s >= .1 && s < .5 }; } };
-globalThis.cleanup = []; globalThis.esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'); globalThis.num = k => k.replace('frc', '');
+globalThis.NODE = { fs, vm }; globalThis.cleanup = []; globalThis.esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'); globalThis.num = k => k.replace('frc', '');
 globalThis.pct = v => Math.round(v * 100) + '%'; globalThis.tipA = () => ''; globalThis.covPill = () => ''; globalThis.dataBanner = () => ''; globalThis.sideOf = (m, t) => m.red.includes(t) ? 'red' : m.blue.includes(t) ? 'blue' : null;
 globalThis.shortKey = k => String(k).split('_').pop().replace('qm', 'Q').toUpperCase(); globalThis.many = (n, a, b) => `${n} ${n === 1 ? a : b || a + 's'}`;
 globalThis.api = async p => { if (!(p in IN.files)) throw new Error(p + ': 404'); return JSON.parse(JSON.stringify(IN.files[p])); };
 globalThis.scoutData = async ev => { const s = await api(ev + '/scout.json').catch(() => null); if (s) s.by = Object.fromEntries(s.teams.map(t => [t.team, t])); return s; };
-for (const f of ['quant.js', 'teams2.js']) vm.runInThisContext(fs.readFileSync(process.argv[1] + '/' + f, 'utf8'), { filename: f });
+for (const f of IN.web) vm.runInThisContext(fs.readFileSync(process.argv[1] + '/' + f, 'utf8'), { filename: f });
 (async () => { let out; try { out = await vm.runInThisContext('(async () => { ' + IN.js + ' })')(); } catch (e) { out = { error: String(e.stack) }; }
   process.stdout.write(JSON.stringify(out)); process.exit(0); })();
 """
 
 
-def run(js, files=None):
-    r = subprocess.run([NODE, "-e", STUB, str(WEB)], input=json.dumps({"js": js, "files": files or {}}), capture_output=True, text=True, timeout=60)
+def run(js, files=None, web=("quant.js", "teams2.js")):
+    r = subprocess.run([NODE, "-e", STUB, str(WEB)], input=json.dumps({"js": js, "files": files or {}, "web": web}), capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     assert not (isinstance(out, dict) and out.get("error")), out
@@ -138,3 +139,116 @@ def test_old_advice_is_said_in_todays_words():
     out = run("""return ["Returns to its zone mostly via the trench on the driver's right (26/72 own-side crossings) - a place to meet it.", "Starts most volleys from a stop (17% moving, n=57)."].map(adviceText);""")
     assert out == ["Returns to its zone mostly through the trench on the driver's right (26 of 72 times): a place to meet it.", "Starts most volleys from a stop (17% of 57 were on the move)."]
     assert run("return " + json.dumps(out) + ".map(adviceText);") == out
+
+
+# ---------------------------------------------------------------- the picks pages (event.js, defense.js) on a page that only keeps its html
+PAGE = r"""
+const L = {}; Object.assign(document, { activeElement: null, dispatchEvent(e) { (L[e.type] || []).forEach(f => f(e)); }, addEventListener(t, f) { (L[t] = L[t] || []).push(f); }, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [] });
+globalThis.CustomEvent = class { constructor(t, o) { this.type = t; this.detail = o && o.detail; } }; globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+for (const n of ['addEventListener', 'removeEventListener', 'scrollTo', 'chipRow', 'drawShotChart', 'drawPath', 'chips']) globalThis[n] = () => {}; globalThis.setInterval = () => 0; globalThis.liveCanvas = () => ({ redraw() {} });
+Object.assign(globalThis, { FIELD: { complete: true }, LEN: 16.54, WID: 8.07, location: { hash: '' }, history: {} });
+const node = () => { const kids = {}; return { html: '', dataset: {}, style: {}, isConnected: true, classList: { add() {}, toggle() {}, remove() {} }, set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; }, appendChild() {}, append() {}, replaceWith() {}, contains: () => true, addEventListener() {}, focus() {}, blur() {}, select() {},
+  querySelector: q => q[0] === '#' || q[0] === '.' ? kids[q] = kids[q] || node() : null, querySelectorAll: () => [] }; };
+const text = h => h.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(), rowsOf = h => [...h.matchAll(/<tr class="pr[^"]*" data-k="frc(\w+)"/g)].map(m => m[1]), EV = '2026xx', toasts = [];
+Object.assign(CS, { here: () => () => true, fmtWhen: t => 'at ' + Math.round(t), icon: () => '', navItems: [], routes: {}, globalRoutes: {}, toast: t => toasts.push(t), can: () => true }); lsSet('cs:plview:' + EV, { v: 'list', at: Date.now() });
+const picklist = async () => { const el = node(); await CS.picklistPane(el, await api(EV + '/event.json'), EV, ''); el.tap = (d, k, v) => { const b = { dataset: { do: d, k, v }, closest: q => q === '[data-do]' ? b : null }; return el.onclick({ target: b, preventDefault() {} }); };
+  el.type = v => el.onsubmit({ preventDefault() {}, target: { dataset: {}, querySelector: () => ({ value: v }) } }); return el; };
+const compare = async l => { const el = node(); await CS.comparePane(el, await api(EV + '/event.json'), EV, l); return el; };
+"""
+WEBS = ("quant.js", "teams2.js", "picks.js", "event.js", "defense.js")
+
+
+def picks(js, files):
+    src = PAGE + js
+    # the stubs have to be there before picks.js and event.js load: so those are loaded from the test's own code
+    load = f"for (const f of {json.dumps(WEBS[2:])}) vm.runInThisContext(fs.readFileSync(process.argv[1] + '/' + f, 'utf8'), {{ filename: f }});"
+    return run("const { vm, fs } = globalThis.NODE; " + src.replace("Object.assign(CS, {", load + "\nObject.assign(CS, {", 1), files, WEBS[:2])
+
+
+def event(teams):
+    """teams = {number: {rank, video, blend, epa, flags, denied}}; 1 is us"""
+    f = site({})
+    f[f"{EV}/event.json"]["teams"] = [{"key": f"frc{n}", "number": n, "nickname": f"Team {n}", "rank": t.get("rank")} for n, t in teams.items()]
+    f[f"{EV}/scout.json"]["teams"] = [{"team": f"frc{n}", "video": {"made_pm": t.get("made"), "def_denied_pm": t.get("denied")}, "flags": t.get("flags") or [], "coverage": {"n": 8, "of": 9, "keys": []},
+                                      "rating": {"blend": t.get("blend", 100), "sd": 5, "auto": 20, "teleop": t.get("blend", 100) - 20, "epa": t.get("epa", 100)}} for n, t in teams.items()]
+    f[f"{EV}/dashboard.json"] = {"team": "frc1", "ratings": [{"team": x["team"], "blend": {"total": x["rating"]["blend"], "sd": 5, "auto": 20, "teleop": x["rating"]["teleop"]}} for x in f[f"{EV}/scout.json"]["teams"]]}
+    for n in teams:
+        f[f"{EV}/t/frc{n}.json"] = {"matches": []}
+    return f
+
+
+def fuel(v):
+    return {"v": v, "n": 5, "tier": "fact", "per_match": [{"gate": "ok", "scaled": v + d} for d in (-3, 0, 3, -2, 2)]}
+
+
+LOW_OLD = {"k": "video_lower", "text": "video lower (68 vs 176) in 5 reconciled matches: check the replays -- low video counts were attribution loss every time at 2026wasam"}
+LOW = {"k": "video_lower", "text": "The video credited it 68 FUEL a match, EPA says 176 (5 matches). Look at the replays: a low count is usually shots the video couldn't credit"}
+
+
+def test_the_datas_warnings_are_said_in_the_same_plain_words():
+    old = [{"k": "auto_not_tracked", "text": "auto not tracked: video credited 9 auto FUEL/match, TBA-based model says ~31"}, LOW_OLD]
+    new = [{"k": "auto_not_tracked", "text": "The video credited it only 9 FUEL a match in auto, its official scores say about 31"}, LOW]
+    a, b, low, none = run(f"return [dataFlags({json.dumps({'flags': old})}), dataFlags({json.dumps({'flags': new})}), countTooLow({json.dumps({'flags': new})}), [dataFlags(null), countTooLow({{ video: {{}} }})]];")
+    assert a == b and [f["short"] for f in a] == ["auto not tracked", "video count too low"] and low is True and none == [[], False]
+    assert all(f["text"].endswith(".") and not re.search(r"2026wasam|TBA|attribution|--|reconciled", f["text"]) for f in a)
+    f = site({1: {}, 2: {}})
+    f[f"{EV}/scout.json"]["teams"][0]["flags"] = old
+    head, one, _ = run(f"const D = await CS.teams.data('{EV}'); return CS.teams.sheet(D, D.rows);", f)
+    assert dict(zip(head, one))["Careful"] == " ".join(x["text"] for x in b)
+
+
+def test_a_moment_reads_like_the_replays_clock():
+    assert run("return [115.4, 0, 12.2, 20, 100.4, 159.7, 170].map(matchClock);") == ["0:44 left", "0:20 left in auto", "0:07 left in auto", "2:20 left", "0:59 left", "0:00 left", "0:00 left"]
+
+
+def test_a_letter_in_a_team_number_is_never_dropped():
+    out = run("""return [['9990B', 'frc9990b', '4089, 9990', '2910 Jack in the Bot', '123456', 'Team B', ''].map(typedTeams), ['9990B', 10234, 9990, 488].sort(teamNoOrder)];""")
+    assert out == [[["frc9990B"], ["frc9990B"], ["frc4089", "frc9990"], ["frc2910"], [], [], []], [488, 9990, "9990B", 10234]]
+    f = event({1: {"rank": 9}, 9990: {"rank": 8}, "9990B": {"rank": 7}, **{n: {"rank": n - 1} for n in range(2, 8)}})
+    f[f"{EV}/event.json"]["teams"][2]["number"] = 9990                                  # as sites built before write it
+    out = picks("""const el = await picklist(); await el.tap('view', 'draft'); el.type('9990b'); const one = [...CS.picksNow(EV).taken]; el.type('9990 5'); el.type('hello');
+      const D = await CS.teams.data(EV), c = await compare('9990b,frc2'); return [one, [...CS.picksNow(EV).taken], CS.compare.get(EV), CS.teams.order(D, 'number').rows.map(r => String(r.number)).slice(-2), /9990B<.a>/.test(c.html)];""", f)
+    assert out == [["frc9990B"], ["frc9990B"], ["frc9990B", "frc2"], ["9990", "9990B"], True]
+
+
+def test_compare_never_calls_an_undercounted_robot_clearly_worse():
+    say = lambda two, three: picks("const h = (await compare('2,3')).html; return text(h.split('cx-t')[0].split('cx-body')[1]);", event({1: {}, 2: {"made": fuel(169), "blend": 163, **two}, 3: {"made": fuel(66), "blend": 141, **three}}))
+    ok = say({"epa": 180}, {"epa": 120})
+    assert "2 is clearly the strongest" in ok and re.search(r"Clear differences:[^.]*FUEL made \(2\)", ok) and "3: The video" not in ok
+    for low in (LOW, LOW_OLD):
+        t = say({"epa": 156}, {"epa": 177, "flags": [low]})
+        assert "FUEL made (2)" not in t and "3: The video credited it 68 FUEL a match, EPA says 176" in t
+        assert "clearly the strongest" not in t and "ranks them the other way: 3 177, 2 156" in t
+
+
+def test_first_and_second_marks_are_our_order_at_once():
+    f = event({n: {"rank": n, "blend": 100 - n} for n in range(1, 10)})
+    out = picks("""const el = await picklist(), before = [rowsOf(el.html), text(el.html).includes('There is no team order yet')]; el.tap('tier', 'frc7', 2); el.tap('tier', 'frc5', 1); const stays = rowsOf(el.html), said = text(el.html);
+      const again = await picklist(), c = await compare(''); return [before, stays, said.includes('The 1st and 2nd marks are the start of our order'), rowsOf(again.html), CS.pickOrder(EV).map(x => [x.team.slice(3), x.group]), c.html.includes('Top 3 of our order')];""", f)
+    rating = [str(n) for n in range(1, 10)]
+    assert out[0] == [rating, True] and out[1] == rating and out[2] is True              # marking down the list doesn't move the rows away
+    assert out[3] == ["5", "7", "2", "3", "4", "6", "8", "9"]                            # opened again: our order (without us)
+    assert [t for t, _ in out[4]] == out[3] and [g for _, g in out[4]] == ["1st", "2nd"] + ["rest"] * 6 and out[5] is True          # and so on every other page
+
+
+def test_once_selection_runs_captains_and_picks_are_not_offered():
+    den = lambda v: {"v": v, "n": 8, "tested": 5}
+    f = event({n: {"rank": n, "blend": 100 - n, "denied": den(n)} for n in range(1, 13)})                # 12 teams: 4 alliances
+    played = lambda n: {"n": 5, "tested": 5, "denied": 8 * n, "matches": ["Q1"], "methods": {"pin": 3}, "ratio": .7, "secs": 9, "targets": {}}
+    f[f"{EV}/defense.json"] = {"episodes": [], "defenders": {f"frc{n}": played(n) for n in range(1, 13)}, "targets": {}, "matches": []}
+    out = picks(r"""const el = await picklist(), D = async () => { const r = node(); await CS.defensePane(EV, '', r); return [...r.querySelector('#dxAnswer').html.matchAll(/class="dxd" data-k="frc(\w+)"/g)].map(m => +m[1]); };
+      const all = [rowsOf(el.html).length, (await D()).length]; for (const k of ['frc12', 'frc11', 'frc10']) CS.setPick(EV, k, 'taken', true); await new Promise(r => setTimeout(r, 20));
+      el.tap('sort', 'def'); const list = rowsOf(el.html).map(Number), gone = text(el.html.split('Gone (')[1] || ''); el.tap('view', 'draft'); el.tap('lens', 'def'); const left = [...el.html.split('dr-left')[1].matchAll(/href="#[^"]*frc(\w+)"/g)].map(m => +m[1]);
+      const S = await CS.teams.data(EV).then(d => CS.teams.sheet(d, d.rows)); return [all, list, await D(), left, gone, S.filter(r => r[S[0].indexOf('In an alliance')] === 'yes').map(r => r[0])];""", f)
+    assert out[0] == [12, 12]                                                             # before the first pick nobody is gone
+    free = [9, 8, 7, 6, 5]
+    assert out[1] == free and out[2] == free and out[3] == free                           # 1 to 4 are captains; 1 is us
+    assert "captain of alliance 4" in out[4] and "picked by alliance 1" in out[4] and sorted(out[5]) == [1, 2, 3, 4, 10, 11, 12]
+
+
+def test_a_refresh_never_closes_an_open_sheet():
+    # a redraw of the page closes what is being typed in a dialog (a do-not-pick reason, a note): every timer has to look first
+    for f in WEB.glob("*.js"):
+        for line in f.read_text().splitlines():
+            if "setInterval(" in line and re.search(r"\broute\((false)?\)", line):
+                assert "dialog[open]" in line, f"{f.name}: {line.strip()[:120]}"

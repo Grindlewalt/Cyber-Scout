@@ -218,10 +218,90 @@ def test_a_picklist_conflict_says_what_each_button_loses():
     assert "Both lists are the same" in " ".join(run(f"CS.sync.conflictText({json.dumps(it)})", ("app.js", "sync.js")))
 
 
-def test_the_page_and_the_worker_agree_when_a_sent_list_is_mine():
-    # a later save is put on top of the server's answer only when that is exactly the list this device sent (else someone's stars go)
-    own = {re.search(r"const plOwn = .*;", (WEB / f).read_text()).group(0) for f in ("sync.js", "sw.js")}
-    assert len(own) == 1
+def test_the_page_and_the_worker_send_a_list_with_the_same_code():
+    # what may be sent again and what is a teammate's: decided once, in the page's files, which the worker loads
+    assert re.search(r"importScripts\(.*sync\.js.*picks\.js", (WEB / "sw.js").read_text())
+
+
+LETTER = {**API, f"{EV}/event.json": {**EVENT, "teams": TEAMS + [{"key": "frc9990B", "number": 9990, "nickname": "Practice bot", "rank": 22},
+                                                                {"key": "frc9990", "number": 9990, "nickname": "First bot", "rank": 23}]}}
+
+
+@node
+def test_a_practice_robot_with_a_letter_has_its_own_page_and_is_never_the_other_one():
+    assert run("['9990b','9990B','frc9990b','9990','99901b2','990bb'].map(CS.teamKeyOf)") == ["frc9990B", "frc9990B", "frc9990B", "frc9990", None, None]
+    assert run(f"['frc9990B','frc9990','frc9990bb'].map(x => !!routeOk(['{EV}', 't', x]))") == [True, True, False]
+    assert run(f"[['teams','9990b'],['team','9990b'],['t','frc9990b'],['9990B'],['selection','compare','frc4911,9990b']].map(l => oldLink(['{EV}', ...l]))") == [
+        f"#/{EV}/{x}" for x in ("teams/frc9990B", "t/frc9990B", "t/frc9990B", "t/frc9990B", "selection/compare/4911,9990B")]
+    typed = run(f"(async () => {{ const D = await CS.jump.load('{EV}'); return ['9990b', '9990'].map(q => CS.jump.find(q, D).map(x => x.id)); }})()", ("app.js", "jump.js"), api=LETTER)
+    assert typed[0][0] == "t:frc9990B" and "t:frc9990" not in typed[0] and typed[1][0] == "t:frc9990"
+
+
+# elements by id that keep what is written into them
+ELS = "const E = {}, mk = document.createElement; document.getElementById = id => E[id] = E[id] || mk();"
+
+
+@node
+@pytest.mark.parametrize("role,tabs", [("scout", ["dash", "schedule", "teams", "notes"]), ("strategist", ["dash", "schedule", "teams", "picklist"])])
+def test_a_scouts_phone_has_notes_in_the_tab_bar_and_the_rest_under_more(role, tabs):
+    bar, more = run(f"""(() => {{ {ELS} CS.platform = true; CS.user = {{id: 1, role: '{role}', username: 'x'}};
+        CS.redrawNav(); return [E.tabbar.innerHTML, E.msbody.innerHTML]; }})()""", ("app.js", "setup.js", "schedule.js", "quant.js", "rankings.js", "notes.js"), hash=f"#/{EV}")
+    assert re.findall(r'data-navkey="(\w+)"', bar) == tabs
+    assert {"notes", "picklist"} - set(tabs) <= set(re.findall(r'data-navkey="(\w+)"', more))
+
+
+@node
+def test_signing_out_asks_first_when_there_is_no_way_back_in_or_something_waits():
+    out = lambda user, waits: run(f"""(async () => {{ let q = null; CS.platform = true; CS.user = Object.assign({{id: 1, role: 'scout', username: 'leo'}}, {json.dumps(user)});
+        CS.sync = {{pending: () => {json.dumps(waits)}, signedOut() {{ }}, device: 'phone'}}; CS.ask = async o => {{ q = o.html; return false; }}; await CS.signOut(); return [q, !!CS.user]; }})()""", ("app.js", "setup.js"))  # noqa: E731
+    say, still = out({"password_set": False}, [{"path": f"events/{EV}/notes"}, {"path": f"events/{EV}/notes"}])
+    assert still and "new link from your admin" in say and "<b>leo</b>" in say and "2 notes haven't reached the server yet" in say and "on this phone" in say
+    say, still = out({"password_set": True}, [{"path": f"events/{EV}/picklists/main"}])
+    assert still and "1 change hasn't" in say and "new link" not in say
+    assert out({"password_set": True}, []) == [None, False]            # nothing to lose: no question
+    assert out({}, []) == [None, False]                                # an older server doesn't say: no scare
+
+
+@node
+def test_a_page_that_draws_itself_again_leaves_an_open_sheet_alone():
+    assert run("(() => { let n = 0; const mk = document.createElement; document.createElement = () => { const d = mk(); d.open = true; d.close = () => { n++; }; return d; };"
+               "CS.sheet({title: 'x'}); const a = []; CS.platform = false; route(false); a.push(n); route(); a.push(n); return a; })()", hash=f"#/{EV}/words") == [0, 1]
+
+
+READY = {"ready": False, "headline": "2 things left. First: put the robot detector file on the server.", "phase": "before", "at": 9e9, "checks": [
+    {"key": "worker", "label": "Tracking", "state": "ok", "detail": "It runs."},
+    {"key": "detector", "label": "Robot detector", "state": "bad", "detail": "No file.", "upload": "detector"},
+    {"key": "recorder", "label": "Recorder", "state": "bad", "detail": "It isn't running.", "href": "#/machines/log/recorder", "cmd": "cyber-scout restart recorder"}]}
+
+
+def strip(ans, role="admin", js=""):
+    """The line and the list of CS.readyStrip for this answer of the server."""
+    return run(f"""(async () => {{ const kid = {{}}, box = {{querySelector: s => kid[s] = kid[s] || {{innerHTML: '', querySelectorAll: () => []}}, setAttribute() {{ }}, addEventListener() {{ }}, remove() {{ }}}};
+        document.createElement = () => box; document.hidden = false; CS.platform = true; CS.user = {{id: 1, role: '{role}'}}; {js}
+        await CS.readyStrip({{isConnected: true, replaceChildren() {{ }}}}, '{EV}', {{full: true}}); return [kid['.rdy-a'].innerHTML, kid['.rdy-list'].innerHTML]; }})()""",
+               ("app.js", "setup.js", "ready.js", "machines.js"), api={**API, f"app/v1/events/{EV}/readiness": ans})
+
+
+@node
+def test_what_is_missing_comes_with_the_button_or_the_command_for_it():
+    det = {**READY, "next": {"text": "Put it there", "detail": "No file.", "href": None, "action": None, "cmd": None, "upload": "detector"}}
+    line, rows = strip(det)
+    assert "data-up" in line and "data-up" not in rows                 # one place to upload it, not two
+    assert 'data-cmd="cyber-scout restart recorder"' in rows
+    line, rows = strip(det, "strategist")
+    assert "data-up" not in line + rows and "data-cmd" not in line + rows and "An admin can fix this." in line
+    odd = {**READY, "next": {"detail": "x", "cmd": '"><img src=x>', "upload": None}}
+    assert "<img" not in strip(odd)[0]
+
+
+@node
+def test_resume_processing_resumes_instead_of_opening_a_page():
+    off = {**READY, "headline": "One thing left: turn tracking back on.", "next": {"text": "Turn it on", "detail": "Tracking is paused.", "href": "#/machines", "action": "Resume processing"},
+           "checks": [{"key": "worker", "label": "Tracking", "state": "bad", "detail": "Tracking is paused.", "href": "#/machines"}]}
+    line, _ = strip(off, js="CS.setProcessing({paused: true});")
+    assert "data-resume-all" in line and "href" not in line
+    line, rows = strip(off, js="CS.setProcessing({paused: false});")       # pressed: the server itself says so half a minute later
+    assert "coming back on" in line and "data-resume-all" not in line and "is paused" not in rows
 
 
 def sw(script):

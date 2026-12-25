@@ -1,6 +1,7 @@
 """What people paste on the Connect page (web/sync.js parseConn, in node): every form an invite is handed out in means the same
-server and key; machine keys, addresses and cut-off keys get told apart."""
+server and key; machine keys, addresses and cut-off keys get told apart. A link never connects or signs in by itself."""
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -51,3 +52,25 @@ def test_only_web_addresses_can_be_the_server():
     for t in (f"cyberscout:javascript:alert(1)#{KEY}", f"cyberscout:file:///etc/passwd#{KEY}", f"cyberscout:https://a.example@evil.example#{KEY}"):
         g = parse([t], HERE)[0]
         assert "error" in g or g["server"].startswith(("http://", "https://")) and "@" not in g["server"], (t, g)
+
+
+def test_a_link_changes_nothing_on_a_client_until_the_button_is_pressed(tmp_path):
+    """any web page can send the browser to http://127.0.0.1:7600/#/connect?k=…: that may fill the field, never move the computer to
+    another server or sign it in as somebody else"""
+    status = {"client": True, "server": HERE, "signed_in": True, "online": True, "user": {"id": 3, "display_name": "Ana", "role": "strategist"}, "outbox": 2}
+    run = """(async () => {
+      const calls = [], nodes = {}, real = fetch, node = () => ({ value: "", innerHTML: "", className: "", isConnected: true, setAttribute() { }, removeAttribute() { }, focus() { }, on: {}, addEventListener() { }, querySelector: s => get(s), querySelectorAll: () => [] });
+      const get = s => nodes[s] = nodes[s] || node();
+      fetch = async (u, o = {}) => { if ((o.method || "GET") !== "GET") { calls.push([o.method, String(u).replace("client/v1/", ""), JSON.parse(o.body || "null")]); return new Response(JSON.stringify({ ok: true, info: {} }), { headers: { "content-type": "application/json" } }); } return real(u, o); };
+      $app.querySelector = get; await CS.sync.ready; await CS.globalRoutes.connect(); await new Promise(r => setTimeout(r, 300));
+      const before = calls.length, says = nodes[".cx-kp"].innerHTML, page = $app.innerHTML, field = nodes.input.value;
+      nodes[".cx-key"].onsubmit({ preventDefault() { } }); await new Promise(r => setTimeout(r, 300));
+      return { mode: CS.sync.mode, before, says, page, field, calls }; })()"""
+    (tmp_path / "names.js").write_text("globalThis.URLSearchParams = new URL('http://x/').searchParams.constructor; globalThis.AbortController = class { signal = {}; abort() { } };")
+    r = subprocess.run(["node", str(ROOT / "tests/fixtures/web_shell.cjs"), str(ROOT / "web"), run], capture_output=True, text=True, timeout=30,
+                       input=json.dumps({"files": ["app.js", os.path.relpath(tmp_path / "names.js", ROOT / "web"), "sync.js"], "hash": f"#/connect?k=cyberscout:{SRV}#{KEY}", "api": {"client/v1/status": status}}))
+    assert r.returncode == 0, r.stderr
+    d = json.loads(r.stdout)
+    assert d["mode"] == "client" and KEY in d["field"] and d["before"] == 0
+    assert "192.168.1.20:7560" in d["says"] and "instead of scout.example.org" in d["says"] and "Stay signed in as Ana" in d["page"]
+    assert [c[:2] for c in d["calls"]][:2] == [["POST", "test"], ["PUT", "config"]] and d["calls"][1][2] == {"server": SRV, "confirm": True}

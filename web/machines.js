@@ -84,7 +84,8 @@
   CS.machinesEta = eta;
   /** change a part only when it differs: focus, an open menu and screen readers stay where they are */
   const put = (el, html) => { if (el && el._h !== html) { el._h = html; el.innerHTML = html; } };
-  const shortEv = (d, ev) => new Set([...d.queue.groups, ...d.failures, ...d.recent].map(x => x.event)).size > 1 && typeof compName === "function" ? compName(ev) : "";
+  /** the competition's name where the page is about more than one */
+  const shortEv = (d, ev) => ev && new Set([...d.queue.groups, ...d.failures, ...d.recent, ...d.machines.flatMap(m => m.now)].map(x => x.event)).size > 1 && typeof compName === "function" ? compName(ev) : "";
 
   // ================================================================ one line to paste (machines and invitations)
   const OSES = [["mac", "Mac"], ["windows", "Windows"], ["linux", "Linux"]];
@@ -139,6 +140,7 @@
   /** the line of a machine as the server says it, with how long it has been at it and what it is doing right now */
   function lineHtml(m, d) {
     const x = m.state === "working" && m.now.find(y => y.match) || m.now[0], more = [];
+    if (x && shortEv(d, x.event)) more.push(shortEv(d, x.event));
     if (m.state === "working" && x) { if (STAGE[x.stage]) more.push(STAGE[x.stage]); if (x.since && d.now - x.since > 45) more.push(`${dur(d.now - x.since)} so far`); }
     return `<b>${esc(named(m.line))}</b>${more.length ? `, ${esc(more.join(", "))}` : ""}`;
   }
@@ -272,7 +274,7 @@
       else if (a === "log") location.hash = `#/machines/log/${m.log_role}`;
       else if (a === "options") optSheet(m, now);
     };
-    if (what === "add" && admin()) addSheet(now);
+    if (what === "add" && admin() && !document.querySelector("dialog[open]")) addSheet(now);                // (one is open: the page was only drawn again)
   });
 
   /** run() every ms while it says true and the page is looked at; .now() at once */
@@ -296,10 +298,12 @@
   const PRIO = [["first", "First"], ["normal", "Normal"], ["last", "Last"]];
   // what to do about a state, where the machine itself can't be told from here
   function advice(m) {
+    // the machine is fine, this server lacks the file that finds the robots (the Client says so in its own line)
+    if (m.state === "attention" && /server has no robot detector/.test(`${m.line} ${m.last_error || ""}`)) return `Nothing to do on that computer: the server has no robot detector yet. ${admin() ? `<a href="#/admin" data-x>Upload it in Admin, Status</a>.` : "An admin can upload it in Admin, Status."}`;
     if (m.state === "offline" && m.kind === "client" && !m.waiting_key) return "Is it awake, plugged in and on the Wi-Fi? It carries on by itself once it can reach the server. Its match goes to another machine after 10 minutes.";
     if (m.state === "attention" && m.kind === "client") return "On that computer: open Cyber-Scout, then This device. “Help with this computer” says what is missing.";
     if (m.state === "attention" && m.kind === "gpu") return "It starts again by itself after a while. Its log says what went wrong.";
-    if (m.state === "offline" && m.kind !== "client") return `On the server, run <span class="code">cyber-scout doctor</span>: it says what is wrong and how to fix it.`;
+    if (m.state === "offline" && m.kind !== "client") return `On the server, run ${CS.cmd("cyber-scout doctor")}: it says what is wrong and how to fix it.`;
     return "";
   }
   function optSheet(m, after) {
@@ -344,9 +348,21 @@
     }
     return { url, server, gone, lines: dl ? CS.installLines(dl, key, { server, process: true }) : null };
   }
-  const NOFILES = `<p class="ad-warn">${CS.icon("warn")}<span>This server doesn't have the program for laptops yet. On the server, run <span class="code">cyber-scout clients</span>, then try again.</span></p>`;
+  const NOFILES = `<p class="ad-warn">${CS.icon("warn")}<span>This server doesn't have the program for laptops yet. On the server, in a terminal: ${CS.cmd("cyber-scout clients")} It fetches the program, or says where to get it. Then try again.</span></p><p class="ad-foot">${CS.noCmd}</p>`;
+  /** can this server hand the program to a laptop? Asked anew: somebody may have just fetched it (the kept answer is corrected in place) */
+  async function hasFiles() {
+    const a = await CS.addresses(); if (!a || a.downloads && a.downloads.url) return true;                  // (nobody knows: go on, the line says it)
+    const n = await CS.app("GET", "addresses", undefined, { timeout: 6000 }).catch(() => null); if (n) Object.assign(a, n);
+    return !!(a.downloads && a.downloads.url);
+  }
 
-  function addSheet(after, m0) {
+  async function addSheet(after, m0) {
+    if (!await hasFiles()) {                               // without the program a line is of no use: only that, and how to get it
+      const s = CS.sheet({ title: m0 ? esc(m0.name) : "Add a machine", cls: "adddev", html: `${NOFILES}<div class="sh-acts"><button type="button" class="primary" data-again>Try again</button></div>`, onClose: after });
+      const b = s.body.querySelector("[data-again]");
+      b.onclick = async () => { b.disabled = true; const ok = await hasFiles(); b.disabled = false; if (!ok) return CS.toast("It still isn't there.", { kind: "warn" }); s.close(); addSheet(after, m0); };
+      return;
+    }
     const s = CS.sheet({ title: m0 ? esc(m0.name) : "Add a machine", cls: "adddev", html: m0 ? `<p class="muted" role="status">Making its line…</p>` : `${NEEDS}
       <form class="csform" style="max-width:none"><label>Name <span class="hint">so you can tell it from the others</span><input name="name" required maxlength="64" placeholder="Sam's laptop" autocomplete="off"></label>
       <button type="submit" class="primary">Make its line</button><div class="cserr" aria-live="polite"></div></form>`, onClose: after }), b = s.body;
@@ -363,7 +379,7 @@
       const phone = matchMedia("(pointer: coarse)").matches;
       const send = phone ? `<div class="mc-send"><h3>Send it to that computer</h3><p>The link shows the line to paste there.</p><div class="ad-b"><button type="button" class="primary" data-share>Send the link</button><button type="button" data-link>Copy link</button></div></div>`
         : `<details class="fold mc-send"><summary><b>Someone else does it?</b><span class="fold-s">send a link</span></summary><p>The link shows the line to paste on that computer.</p><div class="ip-qr"><div class="ad-code"></div><div class="ad-b"><button type="button" data-link>Copy link</button></div></div></details>`;
-      b.innerHTML = `<div data-how>${note}${!lines ? NOFILES : phone ? send : ""}${lines ? `<div data-lines${phone ? ' style="margin-top:var(--sp-4)"' : ""}></div>` : ""}</div>
+      b.innerHTML = `<div data-how>${note}${!lines ? `<p role="alert">The server can't be reached, so the line isn't here yet. Check the network, then try again.</p>` : phone ? send : ""}${lines ? `<div data-lines${phone ? ' style="margin-top:var(--sp-4)"' : ""}></div>` : ""}</div>
         <ol class="mc-steps" aria-live="polite" data-steps></ol>
         <div data-how>${lines && !phone ? send : ""}<p class="ad-foot">The line works once, until ${esc(CS.fmtWhen(k.exp, { day: true }))}. It only lets a computer process matches: nobody can sign in with it.${rejoin ? " Until it is used, the computer stays connected as it is." : ""}</p></div>`;
       if (lines) {

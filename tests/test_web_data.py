@@ -1,7 +1,9 @@
 """web/picks.js, event.js, pull.js and notes.js without a browser: the picklist's save / merge / conflict steps against a small fake
 server, whose turn it is in alliance selection, when a compared value counts as better, the spreadsheet and install lines, the note
-tags and the match a new note starts at. Needs node (skipped without it)."""
+tags and the match a new note starts at; and the outbox (sync.js, picks.js and sw.js together) through random days on one shared phone.
+Needs node (skipped without it)."""
 import json, shutil, subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -203,4 +205,122 @@ def test_a_new_note_starts_at_the_match_on_the_field():
     eq(at(T - 80), 'q2', 'about to start'); eq(at(T + 300), 'q2', 'on the field, or its score is late'); eq(at(T - 600), 'q1', 'still talking about the last one');
     l[2].played = true; eq(at(T + 400), 'q2'); eq(at(T + 950), 'q3');
     eq(at(T + 9000), '', 'long over: no guess'); eq(CS.matchNow([m('q1', T)], T - 1200), 'q1', 'the first of the day'); eq(CS.matchNow([m('q1', T)], T - 90000), '', 'not a day before'); eq(CS.matchNow([m('q1', null)], T), '');
+    // results lag: the last one that started, not the oldest without a score; and one whose score never came doesn't hold the page back
+    eq(CS.matchNow([m('q1', T - 1000), m('q2', T - 500), m('q3', T), m('q4', T + 500)], T + 60), 'q3');
+    eq(CS.matchNow([m('q1', T - 1000), m('q2', T - 500, true), m('q3', T + 500)], T), 'q2');
     """, "notes.js")
+
+
+NOTE_PAGE = """
+    const node = () => ({ value: '', textContent: '', innerHTML: '', className: '', dataset: {}, isConnected: true, classList: { add() {}, toggle() {} }, setAttribute() {}, focus() { FOCUS = this; }, closest: () => null,
+      nodes: {}, chips: {}, querySelector(q) { return q === '.nt-who' ? /nt-who/.test(this.querySelector('.nt-about').innerHTML) ? node() : null : this.nodes[q] = this.nodes[q] || node(); },
+      querySelectorAll(q) { const k = (/^\\[data-(tag|who)\\]$/.exec(q) || [])[1]; if (!k) return []; const src = k === 'who' ? this.querySelector('.nt-about').innerHTML : this.innerHTML;
+        return [...src.matchAll(new RegExp(`data-${k}="([^"]*)"`, 'g'))].map(m => { const c = this.chips[k + m[1]] = this.chips[k + m[1]] || node(); c.dataset[k] = m[1]; return c; }); } });
+    let FOCUS = null, sent = [], answer = null;
+    document.head = { appendChild() {} }; document.createElement = node; CS.help = () => ''; CS.icon = () => ''; CS.fmtWhen = t => t + ' o clock';
+    CS.teamKeyOf = x => { const m = /^(?:frc)?(\\d{1,5})([a-z]?)$/i.exec(x || ''); return m && 'frc' + m[1] + m[2].toUpperCase(); };
+    const red = ['frc1', 'frc2', 'frc3'], blue = ['frc4', 'frc5', 'frc9990B'];
+    globalThis.api = async p => /event/.test(p) ? { teams: [...red, ...blue].map(key => ({ key, nickname: 'N' + key })), matches: [] } : { matches: [{ key: EV + '_qm1', short: 'Q1', time: Date.now() / 1000 - 60, red, blue }, { key: EV + '_qm2', short: 'Q2', time: Date.now() / 1000 + 600, red, blue }] };
+    CS.app = async (m, p, b) => { if (m === 'GET') return []; sent.push(b); await new Promise(r => { answer = r; }); return { id: 1 }; };
+    const open = async o => { const el = node(); CS.notes.mount(el, EV, o); await sleep(20); return el; }, add = async el => { el.nodes['#ntNew'].onsubmit({ preventDefault() {} }); await sleep(5); };
+    const type = (el, t) => { const x = el.nodes['#ntText']; x.value = t; x.oninput(); };
+"""
+
+
+def test_what_is_typed_while_a_note_is_sent_is_the_next_note():
+    js(NOTE_PAGE + """
+    const el = await open({ all: true }); el.chips.whofrc4.onclick(); el.chips.tagBroke.onclick(); type(el, 'chain came off');
+    await add(el); eq(sent, [{ text: 'Broke: chain came off', team: 'frc4', match: EV + '_qm1' }]);
+    type(el, 'chain came off, fixed in the pit'); el.chips.tagFixed.onclick();
+    answer(); await sleep(30); eq([el.nodes['#ntText'].value, JSON.parse(LS['cs:notedraft:' + EV + '||']).tags], [', fixed in the pit', ['Fixed']]);
+    await add(el); eq(sent[1], { text: 'Fixed: , fixed in the pit', team: 'frc4', match: EV + '_qm1' }, 'still about that robot');
+    answer(); await sleep(30); eq([el.nodes['#ntText'].value, LS['cs:notedraft:' + EV + '||']], ['', undefined]);
+    """, "notes.js")
+
+
+def test_a_quick_tag_asks_which_robot():
+    js(NOTE_PAGE + """
+    const el = await open({ all: true }), ask = () => el.nodes['#ntAsk'].textContent;
+    eq(/Q1 · \\d+\\.?\\d* o clock · about now/.test(el.nodes['.nt-about'].innerHTML), true, 'its start time, and which one is on');
+    el.chips.tagBroke.onclick(); eq(ask(), 'Which robot? Tap its number, or Whole match.'); await add(el); eq(sent.length, 0, 'not sent before that');
+    el.chips.who.onclick(); eq(ask(), ''); await add(el); eq(sent, [{ text: 'Broke', match: EV + '_qm1' }]); answer(); await sleep(30);
+    type(el, 'great match'); eq(ask(), ''); await add(el); eq(sent[1], { text: 'great match', match: EV + '_qm1' }, 'words alone may be about the match'); answer(); await sleep(30);
+    // 9990B is a team of its own, never 9990
+    el.nodes['#ntMatch'].value = ''; el.nodes['#ntMatch'].onchange(); const t = el.nodes['#ntTeam']; type(el, 'x');
+    t.value = '9990'; t.oninput(); eq(el.nodes['#ntTn'].textContent, "9990 isn't at this event"); await add(el); eq(sent[2], { text: 'x' }); answer(); await sleep(30);
+    t.value = '9990b'; t.oninput(); type(el, 'y'); await add(el); eq(sent[3], { text: 'y', team: 'frc9990B' }); answer();
+    """, "notes.js")
+
+
+def test_one_pick_order_and_who_is_gone():
+    js("""
+    const T = 'frc'; globalThis.api = async p => { await sleep(5); return /dashboard/.test(p) ? { team: 'frc9', ratings: [1, 2, 3, 4, 5, 6, 9].map(n => ({ team: T + n, blend: { total: n * 10 } })) } : { teams: [1, 2, 3, 4, 5, 6, 9].map((n, i) => ({ key: T + n, rank: i + 1 })), matches: MS }; };
+    let MS = [], news = 0; document.addEventListener('cs:picklist', () => news++); const say = () => CS.pickOrder(EV).map(x => num(x.team) + (x.group === 'rest' ? '' : x.group[0]));
+    save({ stars: ['frc3'], dnp: ['frc6'], order: ['frc2', 'frc1'], taken: [], tiers: { frc3: 2, frc4: 1, frc1: 2 } }, other); await CS.picks(EV);
+    eq(say(), ['41', '12', '32', '2', '5'], 'first picks, second picks (in our order), the rest of our order, then by rating; not us, not a do-not-pick');
+    eq([...CS.gone(EV)], [], 'nobody before the first pick');
+    await CS.setPick(EV, 'frc5', 'taken', true); eq([...CS.gone(EV)].sort(), ['frc1', 'frc2', 'frc5'], 'the captain who picked, the one picked, and the captain whose turn it is'); eq(say().includes('5'), true, 'taken teams stay in the order');
+    // the playoffs: whoever really is in an alliance
+    MS = [{ level: 'sf', red: { teams: ['frc3', 'frc1', 'frc5'] }, blue: { teams: ['frc4', 'frc2', 'frc6'] } }, { level: 'sf', red: { teams: ['frc1', 'frc5', 'frc9'] }, blue: { teams: ['frc2', 'frc4', 'frc6'] } }];
+    eq(CS.playoffAlliances(MS, { frc1: 1, frc2: 2, frc3: 3, frc4: 4, frc5: 5, frc6: 6, frc9: 7 }), [{ n: 1, captain: 'frc1', picks: ['frc3', 'frc5'] }, { n: 2, captain: 'frc2', picks: ['frc4', 'frc6'] }], 'a backup robot makes no third alliance');
+    // drawn before the ratings are here: the page hears when they are
+    const E = '2026y'; news = 0; eq(CS.pickOrder(E), []); await sleep(30); eq([news, CS.pickOrder(E).length], [1, 6]); eq([...CS.gone(E)].length, 6);
+    """, "picks.js")
+
+
+# ---------------------------------------------------------------- the outbox: sync.js, picks.js and sw.js as they run on a phone
+def outbox(*args, body=None):
+    r = subprocess.run([NODE, str(WEB.parent / "tests/fixtures/web_outbox.cjs"), str(WEB), *args], input=body, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr[-1500:]
+    return json.loads(r.stdout)
+
+
+def test_no_change_is_lost_doubled_or_sent_as_somebody_else():
+    """random days on one shared phone: two people who take turns, two tabs and the service worker, a teammate elsewhere, slow, lost and
+    doubled answers, reloads in the middle; then the same with a storage that fills up"""
+    days = [(str(n), "80") for n in range(1, 101)] + [(str(n), "70", "full") for n in range(1000, 1050)]
+    with ThreadPoolExecutor(8) as ex:
+        res = list(ex.map(lambda d: outbox(*d), days))
+    bad = [(r["seed"], k, r[k][:3]) for r in res for k in ("lost", "doubled", "wrong", "left", "errors") if r[k]]
+    assert not bad, bad[:5]                                                     # (rerun one: node tests/fixtures/web_outbox.cjs web <seed> 80)
+    assert sum(r["marks"] for r in res) > 1500 and sum(r["notes"] for r in res) > 1200 and sum(r["syncs"] for r in res) > 500
+
+
+def test_somebody_elses_waiting_change_waits_for_them():
+    outbox("script", body="""
+    const a = openTab(); await sleep(3000); await a.signIn(1); setLink(() => ({ refuse: true }));
+    await a.CS.app("POST", `events/${EV}/notes`, { team: "frc1", text: "one's note" }, { quiet: true }); eq(disk().map(x => x.uid), ["1"]);
+    setLink(() => ({ up: 20, down: 20 })); await a.signOut(); await a.signIn(2); await sleep(60000);
+    eq([S.notes.length, disk().length], [0, 1], "kept, not sent as the next person");
+    await a.CS.app("POST", `events/${EV}/notes`, { team: "frc1", text: "two's note" }, { quiet: true }); eq(S.notes.map(n => [n.text, n.author]), [["two's note", 2]], "and it holds nobody up");
+    phone.sync = true; await worker().sync(); eq([S.notes.length, disk().length], [1, 1], "the worker knows whose it is, too");
+    await a.signOut(); let e = null; await a.CS.app("POST", `events/${EV}/notes`, { team: "frc1", text: "nobody's" }, { quiet: true }).catch(x => { e = x; }); eq([e && e.status, S.notes.length], [401, 1], "signed out: nothing is written");
+    await a.signIn(1); await sleep(60000); eq(S.notes.map(n => [n.text, n.author]), [["two's note", 2], ["one's note", 1]]); eq(disk().length, 0);
+    """)
+
+
+def test_a_tab_nobody_is_signed_in_on_writes_nothing():
+    outbox("script", body="""
+    const a = openTab(), b = openTab(); await sleep(3000); await a.signIn(1); await b.CS.reauth(); eq(b.CS.user.id, 1);
+    await a.signOut(); await sleep(3000); eq(b.CS.user, null); await a.signIn(2); await sleep(1000); eq(b.CS.user, null, "the other tab still shows the sign-in page");
+    let e = null; await b.CS.app("POST", `events/${EV}/notes`, { team: "frc1", text: "typed as 1" }, { quiet: true }).catch(x => { e = x; });
+    await sleep(60000); eq([e && e.status, S.notes.length, disk().length], [401, 0, 0], "not with the next person's cookie");
+    """)
+
+
+def test_the_queue_waits_as_long_as_the_server_says():
+    outbox("script", body="""
+    const a = openTab(); await sleep(3000); await a.signIn(1); phone.limits = 1;
+    for (const n of [1, 2, 3]) a.CS.app("POST", `events/${EV}/notes`, { team: "frc1", text: "n" + n }, { quiet: true });
+    await sleep(40000); eq([S.notes.length, disk().length], [0, 3]); phone.limits = 0; await sleep(9000);
+    eq([S.notes.map(n => n.text), disk().length], [["n1", "n2", "n3"], 0], "five seconds, however often it was refused before");
+    """)
+
+
+def test_signing_out_takes_what_the_person_saw_off_the_device():
+    outbox("script", body="""
+    const a = openTab(); await sleep(3000); await a.signIn(1); saveList({ stars: ["frc7"], dnp: [], order: [] }, 9); await a.CS.picks(EV);
+    for (const k of ["cs:notes:" + EV, "cs:notedraft:" + EV + "||", "cs:odds:" + EV, "cyberscout:cmp:" + EV]) phone.ls[k] = '{"uid":"1"}';
+    eq(Object.keys(phone.ls).includes("cyberscout:picks:" + EV), true); await a.signOut();
+    eq(Object.keys(phone.ls).filter(k => /^(cs:note|cs:odds|cyberscout:)/.test(k)), []);
+    """)

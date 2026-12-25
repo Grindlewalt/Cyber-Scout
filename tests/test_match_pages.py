@@ -101,11 +101,26 @@ def test_how_far_to_trust_the_counts():
     ({"paused": False, "worker_down": None}, False, {"state": "waiting", "wait": "setup"}, "camera set-up"),
     ({"paused": True}, False, {"state": "failed", "wait": "failed"}, "failed"),
     ({"paused": True}, True, {"state": "waiting"}, "when this copy was saved"),
+    # the queue's own word comes before anything read off the video: it has a clip, it just isn't its turn
+    ({"paused": False, "worker_down": None}, False, {"state": "pending", "wait": "queued", "live": {"tracking": "uploads", "clip": "media/x.mp4"}}, "waits its turn"),
+    ({"paused": False, "worker_down": None}, False, {"state": "no_video", "wait": "queued"}, "waits its turn"),
+    ({"paused": False, "worker_down": None}, False, {"state": "pending", "wait": "video", "live": {"tracking": "uploads", "clip": "media/x.mp4"}}, "doesn't show the whole field"),
+    ({"paused": False, "worker_down": None}, False, {"state": "pending", "wait": "retry"}, "tried again"),
 ])
 def test_the_reason_a_match_is_not_tracked(pr, offline, row, says):
     key = f"{EV}_qm7"
     r = js("CS.processing = I.pr; CS.can = () => false; CS.sync = {isOffline: () => I.off}; return CS.whyUntracked(I.row, {queue: {tracking: I.now}});", pr=pr, off=offline, row={"key": key, **row}, now=[key] if row.get("tracking_now") else [])
     assert says in r["text"] and "Not tracked" not in r["text"]
+
+
+def test_a_schedule_row_says_in_two_words_why_it_has_no_numbers():
+    l = [m(1, -900, WON), m(2, -600, WON), m(3, -120)]
+    row = "CS.processing = {paused: false, worker_down: null}; CS.can = () => false; const l = P.matchesAt(I.sc, I.ev, null, null); return l.map(x => P.rowHtml(x, {ev: 'x', evj: I.ev, us: 'frc4911', focus: 'frc4911', ref: I.t, asof: I.asof, next: l[2].key}).replace(/<[^>]*>/g, ' '));"
+    ev = {"matches": [ev_row(l[0], red=120, blue=80), ev_row(l[1], "pending", 120, 80, wait="queued"), ev_row(l[2], "scheduled")], "queue": {"tracking": []}}
+    a, b, c = js(row, sc={"matches": l}, ev=ev, t=T0, asof=None)
+    assert "waits its turn" not in a and "waits its turn" in b and "on the field about now" in c and "Next" not in c
+    assert "waits its turn" not in js(row, sc={"matches": l}, ev=ev, t=T0, asof=T0)[1]                     # a replay is about then, not about the queue of now
+    assert js("return CS.whyUntracked(I.row, {queue: {tracking: 3}}).mark;", row={"key": l[1]["key"], "state": "pending", "wait": "queued"})      # older files: a count
 
 
 def test_tracking_now_only_when_it_is_true():
@@ -121,4 +136,5 @@ def test_tracking_now_only_when_it_is_true():
 def test_the_viewer_hands_over_a_match_without_tracking():
     src = (ROOT / "web/player.js").read_text()
     assert "Not tracked" not in src and "untrackedMatchPage" not in src and "liveMatchPage" not in src
+    assert "CS.fixButton(" in src and "CS.fixButton(" in (ROOT / "web/schedule.js").read_text()             # one "Wrong team?" button on both pages
     assert "#/${ev}/match/${key}" in src and '"dead"' not in src and "CS.matchRobots(d)" in src

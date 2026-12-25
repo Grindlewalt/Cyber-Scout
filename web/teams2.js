@@ -9,7 +9,7 @@
 //   CS.teamGlance(el, ev, team) -> Promise<bool>   the numbers that matter most, for a small space
 // Uses globals from app.js / quant.js: api, esc, pct, crumbs, cleanup, $app, $updated, has, fmtV, spark, robotStops, teamCtx, teamBlocks, ...
 (function () {
-  const H = s => esc(s), TEAM_RE = /^frc\d{1,5}$/, base = () => `#/${CS.curEv()}`;
+  const H = s => esc(s), TEAM_RE = /^frc\d{1,5}[A-Z]?$/, base = () => `#/${CS.curEv()}`;
   const CSS = `
   .tm, .tn-l0 { --g-rating: var(--accent); --g-scoring: var(--good); --g-auto: var(--caution); --g-collect: color-mix(in srgb, var(--accent) 55%, var(--ink-2)); --g-move: color-mix(in srgb, var(--good) 50%, var(--accent));
         --g-def: color-mix(in srgb, var(--caution) 55%, var(--bad)); --g-end: color-mix(in srgb, var(--accent) 40%, var(--caution)); --g-rel: var(--ink-2); }
@@ -84,7 +84,7 @@
     { id: "epa", g: "rating", ...W("epa"), f: "0", unit: "points", get: R => R.epa && has(R.epa.total) ? { v: R.epa.total } : null, note: () => "official results only" },
     { id: "opr", g: "rating", ...W("opr"), f: "0", unit: "points", get: R => { const v = R.sc && R.sc.rating && R.sc.rating.opr != null ? R.sc.rating.opr : R.opr; return v != null ? { v } : null; }, note: () => "official results only" },
     { id: "rank", g: "rating", label: "Rank and record", f: "0", lower: true, get: R => R.rank != null ? { v: R.rank, text: ord(R.rank) } : null, note: R => R.record || "", how: "The official ranking of the qualification matches, with wins, losses and ties." },
-    { id: "made", g: "scoring", ...W("made"), f: "0", unit: "FUEL", get: V("made_pm"), pm: a => a.scoring.made, pmLabel: "FUEL made", show: ["periods", "hub"] },
+    { id: "made", g: "scoring", ...W("made"), f: "0", unit: "FUEL", get: V("made_pm"), note: R => dataFlags(R.sc).some(f => f.k === "video_lower") ? "probably more: official scores say so" : "", pm: a => a.scoring.made, pmLabel: "FUEL made", show: ["periods", "hub"] },
     { id: "acc", g: "scoring", ...W("accuracy"), f: "p", get: V("acc"), pm: a => a.scoring.accuracy, pmLabel: "Accuracy", show: ["shots"] },
     { id: "pts_min", g: "scoring", label: "Scoring pace, hub on", f: "0", unit: "a minute", get: V("pts_active_min"), no: off2, show: ["hub", "periods"], how: "FUEL it makes per minute of teleop while its own hub is switched on: how fast it scores when it counts." },
     { id: "cycle", g: "scoring", ...W("cycle"), f: "1", unit: "s", lower: true, get: V("cycle_s"), pm: a => a.scoring.cycle_s, pmLabel: "Cycle time in seconds", show: ["paths"] },
@@ -110,7 +110,7 @@
   const DIST = new WeakMap();
   function dist(D, F) {        // every team's value, the best first
     let c = DIST.get(D); if (!c) DIST.set(D, c = {});
-    return c[F.id] || (c[F.id] = D.rows.map(R => { const m = F.get(R), v = num0(m); return v == null ? null : { R, m, v }; }).filter(Boolean).sort((a, b) => (F.lower ? a.v - b.v : b.v - a.v) || a.R.number - b.R.number));
+    return c[F.id] || (c[F.id] = D.rows.map(R => { const m = F.get(R), v = num0(m); return v == null ? null : { R, m, v }; }).filter(Boolean).sort((a, b) => (F.lower ? a.v - b.v : b.v - a.v) || teamNoOrder(a.R.number, b.R.number)));
   }
   function ord(n) { const s = ["th", "st", "nd", "rd"], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
   /** its place among the teams that have this number; null when that says nothing (few teams, half of them level, or no better and worse) */
@@ -147,7 +147,7 @@
       const rows = (e.teams || []).map(t => {
         const sc = (sd && sd.by[t.key]) || null, d = dr[t.key] || {}, r = rr[t.key] || {}, rt = (sc && sc.rating) || {};
         // the dashboard's rank first: rankings.json can be from an earlier moment of the event than the records next to it
-        return { key: t.key, number: t.number, nickname: t.nickname || "", rank: d.rank ?? r.rank ?? (sc && sc.rank) ?? t.rank ?? null, record: d.record || r.record || rt.record || "", rp: d.rp ?? r.rp ?? null, played: d.matches_played ?? r.matches_played ?? null,
+        return { key: t.key, number: /[A-Z]$/.test(t.key) ? num(t.key) : t.number, nickname: t.nickname || "", rank: d.rank ?? r.rank ?? (sc && sc.rank) ?? t.rank ?? null, record: d.record || r.record || rt.record || "", rp: d.rp ?? r.rp ?? null, played: d.matches_played ?? r.matches_played ?? null,
           epa: d.epa || (rt.epa != null ? { total: rt.epa } : null), blend: d.blend || (rt.blend != null ? { total: rt.blend, auto: rt.auto, teleop: rt.teleop, endgame: rt.endgame, sd: rt.sd } : null), weights: d.weights || null, sc, q: t.q || null, opr: t.opr ?? null,
           coverage: d.coverage || (sc && sc.coverage) || null, proj: d.projection || r.projection || null };
       });
@@ -175,7 +175,7 @@
   const ST = {}, state = ev => ST[ev] || (ST[ev] = { sort: "rating", dir: -1, q: "", open: null });
   function sorted(D, st = state(D.ev)) {
     const v = ORDERS[st.sort].v, o = R => ORDERS.rating.v(R) ?? -1e9;          // level teams: the better one first
-    return D.rows.slice().sort((a, b) => { const x = v(a), y = v(b); return x == null && y == null ? o(b) - o(a) || a.number - b.number : x == null ? 1 : y == null ? -1 : (x - y) * st.dir || o(b) - o(a) || a.number - b.number; });
+    return D.rows.slice().sort((a, b) => { const x = v(a), y = v(b); return x == null && y == null ? o(b) - o(a) || teamNoOrder(a.number, b.number) : x == null ? 1 : y == null ? -1 : (st.sort === "number" ? teamNoOrder(x, y) : x - y) * st.dir || o(b) - o(a) || teamNoOrder(a.number, b.number); });
   }
   /** the teams in the order the list has now, or in the order called `by` */
   const order = (D, by) => { const st = by ? { sort: by, dir: ORDERS[by].dir } : state(D.ev), O = ORDERS[st.sort]; return { rows: sorted(D, st), label: (O.q || O.h).replace(/^[A-Z](?=[a-z])/, c => c.toLowerCase()) + (st.dir === O.dir ? "" : ", last first") }; };
@@ -227,11 +227,13 @@
   }
   /** every team and every number as rows for a spreadsheet; a number we don't trust or don't have stays empty */
   function sheet(D, rows) {
-    const P = CS.picksNow ? CS.picksNow(D.ev) : null, on = (s, R) => P && P[s] && P[s].has(R.key) ? "yes" : "", fs = FIELDS.filter(F => !["rank", "shotmap", "auto", "teleop"].includes(F.id)), pc = F => F.f === "p" && !["def_played", "stops"].includes(F.id);
-    return [["Team", "Name", "Rank", "Record", "Rating ±", "Auto points", "Teleop points", "Matches on video", "Matches played", ...fs.flatMap(F => [F.label + (F.id === "def_played" || F.id === "stops" ? ", matches" : pc(F) ? " %" : ""), ...(F.g === "rating" ? [] : [F.label + ", from matches"])]), "FUEL made is a minimum", "Seconds defending", "Stops", "Trend", "Star", "Do not pick", "Notes", "Careful"],
+    const P = CS.picksNow ? CS.picksNow(D.ev) : null, on = (s, R) => P && P[s] && P[s].has(R.key) ? "yes" : "", gone = P ? CS.gone(D.ev) : new Set();
+    // the place on the Picklist page: only teams somebody placed or marked have one
+    const at = !P ? [] : CS.pickOrder(D.ev).map(x => x.team).filter(k => (P.order.includes(k) || P.tiers[k]) && k !== D.team && !(P.taken.size && gone.has(k))), fs = FIELDS.filter(F => !["rank", "shotmap", "auto", "teleop"].includes(F.id)), pc = F => F.f === "p" && !["def_played", "stops"].includes(F.id);
+    return [["Team", "Name", "Our order", "Our pick", "Star", "Do not pick", "In an alliance", "Rank", "Record", "Rating ±", "Auto points", "Teleop points", "Matches on video", "Matches played", ...fs.flatMap(F => [F.label + (F.id === "def_played" || F.id === "stops" ? ", matches" : pc(F) ? " %" : ""), ...(F.g === "rating" ? [] : [F.label + ", from matches"])]), "FUEL made is a minimum", "Seconds defending", "Stops", "Trend", "Points denied a match (assumption)", "Notes", "Careful"],
       ...rows.map(R => { const v = (R.sc && R.sc.video) || {}, s = robotStops(R.sc), t = R.sc && R.sc.trend && R.sc.trend.tba, b = R.blend || {}, r1 = x => has(x) ? Math.round(x * 10) / 10 : null;
-        return [R.number, R.nickname, R.rank, R.record, r1(b.sd), r1(b.auto), r1(b.teleop), (R.coverage && R.coverage.n) || 0, (R.coverage && R.coverage.of) ?? R.played, ...fs.flatMap(F => { const m = F.get(R), ok = num0(m) != null, x = !ok ? null : F.id === "stops" || F.id === "def_played" ? +m.text.split(" ")[0] : pc(F) ? Math.round(m.v * 100) : Math.round(m.v * 100) / 100; return F.g === "rating" ? [x] : [x, ok ? m.n : null]; }),
-          v.made_pm && v.made_pm.lower_bound ? "yes" : "", v.def_secs, s ? s.list.map(x => `${x.m} ${Math.round(x.s)} s`).join(", ") : "", t ? { up: "getting better", down: "getting worse", flat: "no clear trend" }[t.verdict] || "" : "", on("stars", R), on("dnp", R), notesOf(D.ev, R.key).length, ((R.sc && R.sc.flags) || []).map(f => f.text).join(" ")]; })];
+        return [R.number, R.nickname, at.indexOf(R.key) + 1 || null, P && P.tiers[R.key] ? P.tiers[R.key] === 1 ? "1st pick" : "2nd pick" : "", on("stars", R), on("dnp", R) && (P.reasons[R.key] || "yes"), gone.has(R.key) ? "yes" : "", R.rank, R.record, r1(b.sd), r1(b.auto), r1(b.teleop), (R.coverage && R.coverage.n) || 0, (R.coverage && R.coverage.of) ?? R.played, ...fs.flatMap(F => { const m = F.get(R), ok = num0(m) != null, x = !ok ? null : F.id === "stops" || F.id === "def_played" ? +m.text.split(" ")[0] : pc(F) ? Math.round(m.v * 100) : Math.round(m.v * 100) / 100; return F.g === "rating" ? [x] : [x, ok ? m.n : null]; }),
+          v.made_pm && v.made_pm.lower_bound ? "yes" : "", v.def_secs, s ? s.list.map(x => `${x.m} ${Math.round(x.s)} s`).join(", ") : "", t ? { up: "getting better", down: "getting worse", flat: "no clear trend" }[t.verdict] || "" : "", v.def_denied_pm ? r1(v.def_denied_pm.v) : null, notesOf(D.ev, R.key).length, dataFlags(R.sc).map(f => f.text).join(" ")]; })];
   }
 
   let shownAt = "";          // the address the list last scrolled to: a refresh of the same page doesn't jump
@@ -239,7 +241,7 @@
     const here = CS.here(); css(); crumbs([[ev, `#/${ev}`], ["Teams"]]);
     const D = await teamsData(ev); if (!here()) return;
     crumbs([[D.e.name || ev, `#/${ev}`], ["Teams"]]); $updated.textContent = "";
-    const st = state(ev), hit = (R, q) => !q || String(R.number).startsWith(q) || R.nickname.toLowerCase().includes(q) || String(R.number).includes(q), Q = () => st.q.trim().toLowerCase().replace(/^frc/, "");
+    const st = state(ev), hit = (R, q) => !q || String(R.number).toLowerCase().includes(q) || R.nickname.toLowerCase().includes(q), Q = () => st.q.trim().toLowerCase().replace(/^frc/, "");
     if (openKey && TEAM_RE.test(openKey) && D.by[openKey]) { st.open = openKey; if (!hit(D.by[openKey], Q())) st.q = ""; } else st.open = null;           // a search from before never hides the team in the address
     if (ORDERS[st.sort].on && !ORDERS[st.sort].on(D)) { st.sort = "rating"; st.dir = -1; }
     $app.innerHTML = `<div class="tm"><h1 class="vh">Teams</h1>${dataBanner()}
@@ -278,7 +280,7 @@
       shownAt = `${ev}/${st.open || ""}`; try { history.replaceState(history.state, "", `#/${ev}/teams${st.open ? "/" + st.open : ""}`); } catch (x) { }
     };
     q.oninput = () => { st.q = q.value; draw(); };
-    q.onkeydown = e => { if (e.key !== "Enter" || !Q()) return; e.preventDefault(); const R = list.find(r => String(r.number) === Q()) || list[0]; if (R) location.hash = `#/${ev}/t/${R.key}`; };
+    q.onkeydown = e => { if (e.key !== "Enter" || !Q()) return; e.preventDefault(); const R = list.find(r => String(r.number).toLowerCase() === Q()) || list[0]; if (R) location.hash = `#/${ev}/t/${R.key}`; };
     acts.onclick = e => { const b = e.target.closest("[data-a]"); if (!b) return;
       if (b.dataset.a === "csv") CS.csv(`${ev}-teams`, sheet(D, list)); else if (b.dataset.a === "copy") CS.copy(CS.tsv(sheet(D, list)), b);
       else { const p = document.createElement("div"); p.className = "tm"; p.innerHTML = `<h1>${H(D.e.name || ev)}: ${list.length} teams, ${H(order(D).label)}</h1>${tableHtml(D, list, st, { paper: true })}`; CS.print(p, `${D.e.name || ev}, teams`); } };
@@ -287,7 +289,7 @@
     const ro = new ResizeObserver(() => { if ((root.clientWidth >= 640) !== wide) draw(); }); ro.observe(root);
     const paint = e => { if (e.detail && e.detail.ev && e.detail.ev !== ev) return; rowsEl.querySelectorAll("[data-mk]").forEach(x => { x.innerHTML = marksHtml(D, D.by[x.dataset.mk]); }); };
     const evs = ["cs:picklist", "cs:notes"]; evs.forEach(n => document.addEventListener(n, paint));
-    const iv = setInterval(async () => { try { const n = await api(`${ev}/event.json`); if (here() && n.updated !== D.e.updated && document.activeElement !== q) route(false); } catch (e) { } }, 60000);
+    const iv = setInterval(async () => { try { const n = await api(`${ev}/event.json`); if (here() && n.updated !== D.e.updated && document.activeElement !== q && !document.querySelector("dialog[open]")) route(false); } catch (e) { } }, 60000);
     cleanup.push(() => { ro.disconnect(); clearInterval(iv); evs.forEach(n => document.removeEventListener(n, paint)); shownAt = ""; });
     if (CS.picks) CS.picks(ev).then(() => here() && paint({}), () => { }); if (CS.notesAll) CS.notesAll(ev).then(() => here() && paint({}), () => { });
   }
