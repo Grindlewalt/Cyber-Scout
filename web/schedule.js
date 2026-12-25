@@ -252,12 +252,12 @@
       note.innerHTML = `<b>${my ? "You" : H((p.by && p.by.display_name) || "Someone")} sent a fix for this match.</b> It waits for a strategist.${CS.can("strategist") ? ` <a href="#/${H(ev)}/fixes">Look at it</a>` : ""}`;
     }, () => { });
     btn.onclick = () => fx.toggle(btn);
-    // the form reads what was fixed before, so it is there a moment after the tap: then it is brought into view
+    // the form reads what was fixed before, so it is there a moment after the tap
     new MutationObserver(() => {
       const now = !box.hidden && !!box.firstChild; if (now === open) return;
       open = now; btn.setAttribute("aria-expanded", String(now));
       if (!now) { sent(); if (closed) closed(); return; }
-      note.hidden = true; const r = box.getBoundingClientRect(); if (r.top < 60 || r.bottom > innerHeight - 70) box.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      note.hidden = true;
     }).observe(box, { attributes: true, attributeFilter: ["hidden"], childList: true });
     sent();
   };

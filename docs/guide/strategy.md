@@ -147,9 +147,13 @@ so both show the same win chance.
 | ranking points | for |
 |---|---|
 | 3 / 1 | win / tie |
-| 1 ENERGIZED | at least 100 FUEL counted |
-| 1 SUPERCHARGED | at least 360 FUEL counted |
+| 1 ENERGIZED | FUEL counted: 100 at a regional, 240 at a district event, 360 at a district championship or the Championship |
+| 1 SUPERCHARGED | FUEL counted: 360, at the championships 500 |
 | 1 TRAVERSAL | at least 50 tower points |
+
+**How much a bonus takes here** (`bonus_need`). It starts with the rule for the kind of event (an offseason event as a regional). Then the qualification
+matches already posted decide: the value of the table they contradict least, or the lowest count that earned it when the organiser set another one.
+`need_basis` is `results` once only one value fits, `assumed` before, and pages say *assumed*. No page has these numbers in its own code.
 
 Teams are ranked by ranking points per match, then match points without fouls, auto FUEL, tower points. `project` simulates the rest of the schedule and
 gives each team's likely rank and chance of top 8. A team's strength is drawn once per simulated event, so a strong draw carries through all its matches.
@@ -162,7 +166,7 @@ The only fair test is predicting each match from the matches before it.
 
 * **All the time:** `matchday.backtest_asof` does that for every played qualification match, with our rating, without video, and with EPA. `model.backtest_asof` in
   `dashboard.json` has the Brier scores (0 is perfect, 0.25 a coin flip), the accuracy, and how much video added with a 90 % interval. If that interval
-  includes zero, video hasn't proven itself at this event.
+  includes zero, video hasn't proven itself at this event. `rp` compares the bonus RP odds given before each match with how often the bonus came.
 * **By hand:** `backtest.py` compares more methods (section 13).
 
 `auto_bias_recent` is how far off the latest auto predictions were; the queue card warns from 5 FUEL on.
@@ -189,7 +193,7 @@ The only fair test is predicting each match from the matches before it.
 
 | queue card | rule |
 |---|---|
-| play for a bonus instead of the win | win chance under 10 % or over 90 % |
+| play for a bonus instead of the win | win chance under 10 % or over 90 %, and a bonus RP that is at least 20 % likely (`BONUS_MIN`) |
 | models disagree | our win chance and EPA's differ by 15 points or more |
 | defender: *order* | the effect on this robot is measured; or at least 8 FUEL and 3 % of their score, at an event where defense was seen |
 | defender: *option* | anything else from 5 FUEL |
@@ -200,7 +204,7 @@ The only fair test is predicting each match from the matches before it.
 robot (section 12). Otherwise the event's average is used, and the page says it is an assumption.
 
 **Looking back.** `dash/<time>.json` is the same page as it stood at that time: a result counts from when TBA posted it, its video from ten minutes later.
-Tracks and robot fixes are today's, though.
+Tracks and robot fixes are today's, though. `scout.json` is read as it stood then, and a defense library that knows later matches is left out.
 
 ---
 
@@ -287,7 +291,8 @@ have scored, with a range.
 | untestable | too little expected to say anything |
 | tracking | the two robots overlap in the data: a tracking error |
 
-**The check on ourselves.** Random undefended stretches are scored the same way. How often those "succeed" is the false-alarm rate, and their average corrects ours.
+**The check on ourselves.** Random undefended stretches are scored the same way. How often those "succeed" is the false-alarm rate, and every share of
+scoring kept, in every table, is divided by their average.
 
 **Per team**, as target and as defender, from three testable episodes on: how much scoring is kept, with a 90 % interval. It is `significant` only after
 correcting for having tested every team. Often none is, and the app then says so instead of naming someone.
@@ -317,7 +322,7 @@ python -m live.strategy.backtest DATA --event EVENT                             
 | variable | default | effect |
 |---|---|---|
 | `DASHBOARD` | `1` | anything else: no dashboard step |
-| `DASH_TEAM`, `DASH_GOAL` | `frc4911`, `DCMP` | used when Admin → Settings has no team or goal |
+| `DASH_TEAM`, `DASH_GOAL` | `frc4911`, `DCMP` | used when Admin → Settings has no team or goal; `--team` wins over both |
 | `DASH_AWARD_CONTENDER` | `0` | `1`: the headline chance includes random awards |
 | `DCMP_CAPACITY` | per district, else 64 | teams at the district championship |
 | `RECON_GATE` | `0.2` | how far video may be from TBA |
@@ -329,5 +334,5 @@ python -m live.strategy.backtest DATA --event EVENT                             
 
 * **Another team's view.** `--site --teams all` writes a dashboard for every team (`dashboard.<team>.json`). The worker doesn't: it is a full simulation for each.
 * **Changing the model.** Run `backtest.py` before and after, and look at the interval of the difference, not just the number. One event's matches can't tell small improvements apart.
-* **A new season** means new values in [`rebuilt_rules.json`](../../live/field/rebuilt_rules.json), `data.py` (periods, tower points), `rank.py` (bonuses) and `district.py`.
+* **A new season** means new values in [`rebuilt_rules.json`](../../live/field/rebuilt_rules.json) (bonuses too), `data.py` (periods, tower points), `rank.py` (what each bonus counts) and `district.py`.
 * **Labels stay.** "n=2", "at least", "assumption" and the intervals are part of the numbers.

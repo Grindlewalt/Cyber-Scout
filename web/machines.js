@@ -348,7 +348,7 @@
     }
     return { url, server, gone, lines: dl ? CS.installLines(dl, key, { server, process: true }) : null };
   }
-  const NOFILES = `<p class="ad-warn">${CS.icon("warn")}<span>This server doesn't have the program for laptops yet. On the server, in a terminal: ${CS.cmd("cyber-scout clients")} It fetches the program, or says where to get it. Then try again.</span></p><p class="ad-foot">${CS.noCmd}</p>`;
+  const noFiles = () => `<p class="ad-warn">${CS.icon("warn")}<span>This server doesn't have the program for laptops yet. On the server, in a terminal: ${CS.cmd("cyber-scout clients")} It fetches the program, or says what to do if there is none for this version. Then try again.</span></p>${CS.noCmd("p", "ad-foot")}`;
   /** can this server hand the program to a laptop? Asked anew: somebody may have just fetched it (the kept answer is corrected in place) */
   async function hasFiles() {
     const a = await CS.addresses(); if (!a || a.downloads && a.downloads.url) return true;                  // (nobody knows: go on, the line says it)
@@ -358,7 +358,7 @@
 
   async function addSheet(after, m0) {
     if (!await hasFiles()) {                               // without the program a line is of no use: only that, and how to get it
-      const s = CS.sheet({ title: m0 ? esc(m0.name) : "Add a machine", cls: "adddev", html: `${NOFILES}<div class="sh-acts"><button type="button" class="primary" data-again>Try again</button></div>`, onClose: after });
+      const s = CS.sheet({ title: m0 ? esc(m0.name) : "Add a machine", cls: "adddev", html: `${noFiles()}<div class="sh-acts"><button type="button" class="primary" data-again>Try again</button></div>`, onClose: after });
       const b = s.body.querySelector("[data-again]");
       b.onclick = async () => { b.disabled = true; const ok = await hasFiles(); b.disabled = false; if (!ok) return CS.toast("It still isn't there.", { kind: "warn" }); s.close(); addSheet(after, m0); };
       return;
@@ -422,7 +422,7 @@
     const phone = /Android|iPhone|iPad/.test(navigator.userAgent), say = t => `<p class="ad-warn">${CS.icon("warn")}<span>${t}</span></p>`;
     $app.innerHTML = `<div class="card adddev" style="max-width:640px"><h1>Let this computer help with matches</h1>${!ok ? `<p>This link isn't complete. Ask for a new one.</p>`
       : `${phone ? `${say("This is for a laptop or PC. Open the link there.")}<div class="ad-b" style="margin-bottom:var(--sp-3)"><button type="button" class="primary" data-share>Send the link</button></div>` : ""}${r.lines ? `<div data-lines></div><p class="ad-foot">It installs itself, starts when the computer starts, and stops taking matches when you pause it. The line works once. To take it off again, open Cyber-Scout on that computer: This device, Uninstall.</p>`
-        : r.gone ? say("The server can't be reached, so its line isn't here yet. Check the network, then open the link again.") : admin() ? NOFILES : say("This server doesn't have the program for laptops yet. Tell the admin who sent you the link.")}`}
+        : r.gone ? say("The server can't be reached, so its line isn't here yet. Check the network, then open the link again.") : admin() ? noFiles() : say("This server doesn't have the program for laptops yet. Tell the admin who sent you the link.")}`}
       ${me ? `<p style="margin-top:var(--sp-3)"><a href="#/machines">See all machines</a></p>` : ""}</div>`;
     if (r && r.lines) CS.installPick($app.querySelector("[data-lines]"), r.lines, { lead: "<p>Paste one line. It sets itself up and takes matches by itself; you can keep using the computer.</p>" });
     const sh = $app.querySelector("[data-share]"); if (sh) sh.onclick = e => CS.share({ title: "Let this computer help with matches", hash: `machines/key/${key}` }, e.currentTarget);

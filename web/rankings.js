@@ -293,7 +293,9 @@
     if (!oddsAsked[ev] && !(c && now - c.at < (c.v ? 864e5 : 6e5))) {
       oddsAsked[ev] = true;
       (async () => {
-        const has = async () => { try { const x = await api(`${ev}/selection/index.json`); if ((x.times || []).length) return true; } catch (e) { if (!/\b404\b/.test(e.message)) throw e; }
+        // (made only at district events, and rankings.json says whether this is one: asking for a file that is never there fills the log with 404s)
+        const has = async () => { const r = await api(`${ev}/rankings.json`).catch(e => { if (/\b404\b/.test(e.message)) return {}; throw e; }); if (!r.district) return false;
+          try { const x = await api(`${ev}/selection/index.json`); if ((x.times || []).length) return true; } catch (e) { if (!/\b404\b/.test(e.message)) throw e; }
           try { await api(`${ev}/selection.json`); return true; } catch (e) { if (!/\b404\b/.test(e.message)) throw e; return false; } };
         await new Promise(r => setTimeout(r, 1500));                 // after the page's own files
         const v = await has(); lsSet("cs:odds:" + ev, { v, at: now });

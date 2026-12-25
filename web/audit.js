@@ -204,7 +204,7 @@
   // ---------------------------------------------------------------- Check robots, one competition at a time
   CS.globalRoute("fixes", () => {
     let ev = null; try { ev = localStorage.getItem("cs:lastev"); } catch (e) { }
-    location.replace(/^\d{4}[a-z0-9]{1,16}$/.test(ev || "") ? `#/${ev}/fixes` : "#/");
+    location.replace(EVK.test(ev || "") ? `#/${ev}/fixes` : "#/");
   });
   CS.route("fixes", async ev => {
     const here = CS.here(), strat = CS.can("strategist");

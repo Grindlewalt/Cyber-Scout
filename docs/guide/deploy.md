@@ -141,8 +141,9 @@ ignored. A proxy on another computer works, but needs `COOKIE_SECURE=1`, and all
 Why it matters: phones can keep pages for a dead network only on https. With an https address known, a phone that opened the http
 one gets a button that signs it in there.
 
-The addresses used in links, QR codes and install lines are learned from the ones admins open. Admin, Settings, **Addresses**
-shows them; **Change them** fixes the list.
+The addresses used in links, QR codes and install lines are learned from the ones admins use the app on. An https address comes
+first, unless it has been quiet for a week while another one was used. Admin, Settings, **Addresses** shows them; **Change them**
+fixes the list.
 
 ## 6. Updating and changing the code
 
@@ -155,13 +156,26 @@ shows them; **Change them** fixes the list.
   reloaded.
 * Clean up old images by id. `docker image prune` also removes other projects' images.
 
-**Schema changes** only ever add tables and columns, at the first start. `cyber-scout update` and the updater copy the database
-before.
+**Schema changes** only ever add tables and columns, at the first start, so the version before still works after a rollback.
+`cyber-scout update` and the updater copy the database before.
+
+**While a stream is recorded** an update or restart leaves a gap in the recording. The installer,
+`cyber-scout restart` and the buttons in Admin say so first.
 
 ## 7. Backups
 
 `cyber-scout backup` writes `backups/cyber-scout-<time>.tar.gz`: a consistent copy of `app.db`, `.env`, the settings, cameras,
-tracked matches, the detector and the site. Not in it: match video, and what the server can fetch again.
+tracked matches, the detector and the site. Not in it: match video, and what the server can fetch again. The file is read back before
+it counts. The time goes to `data/config/last-backup.json`, and Admin, Status warns before a competition when the last one is
+missing or older than a week.
+
+`cyber-scout restore FILE` reads the whole file first and changes nothing if it is damaged. What was there moves to
+`before-restore-<time>/`; `.env`, videos and a detector that is there stay. `install.sh --uninstall --purge` leaves `backups/` and files
+that aren't Cyber-Scout's.
+
+**Moving the videos:** `cyber-scout move-media DIR` copies while the server runs, stops it only for the last files, compares the two
+folders, then switches. If it is interrupted, the server goes on with the old folder, and the same command continues. The old folder
+stays until you delete it.
 
 By hand, never copy a live `app.db` alone: recent changes can still be in `app.db-wal`. Use sqlite's own `.backup`.
 
@@ -191,7 +205,7 @@ key, events = W.load_config(); tba = W.TBA(key, W.os.path.join(W.DATA, 'tba'))
 for ev in events: W.build_site(ev, tba)"
 ```
 
-**Rebuild the replay** (earlier moments of the event), in this order. Add `--team frc<your number>` to the first and last:
+**Rebuild the replay** (earlier moments of the event), in this order. The team is the one set in the app:
 
 ```bash
 $W python -m live.strategy.dashboard /data 2026wasam --site --snapshots
@@ -205,11 +219,11 @@ $W python -m live.strategy.goals /data 2026wasam --selection-snapshots --all
 $W python -m live.proxies /data /media 2026wasam
 ```
 
-**Locked out.** `reset-password` prints a new password, `make-admin` also switches a disabled account on again:
+**Locked out.** `cyber-scout password` lists the accounts, `cyber-scout password NAME` prints a new password and signs that person out
+everywhere. When no admin account is left, make one of an account with a real password (it is switched on again, too):
 
 ```bash
-docker compose exec api python -m server.manage users
-docker compose exec api python -m server.manage reset-password <username>          # or: make-admin <username>
+docker compose exec api python -m server.manage make-admin <username>
 ```
 
 **Laptop programs:** `cyber-scout clients client/dist` fills `data/downloads/`. Without it, Machines and Teammates can't offer an
@@ -222,16 +236,18 @@ install line. A separate public site with all downloads is optional: [site/READM
 | what you see | why, and what to do |
 |---|---|
 | "The tracker isn't running" | no sign of the worker for 5 minutes. `docker compose ps -a`, then `docker compose up -d worker` prints Docker's reason. After a driver or kernel update it is usually the graphics card: run the installer again, it tests every card |
-| "Processing is paused" | Admin, Settings, **Process matches** |
+| "Processing is paused" | Machines, **Resume processing** |
 | "waiting for video setup" | the event has no camera yet: Video setup |
-| "robot tracking waits for the detector model" | put `robot.onnx` in `data/models/`; it is noticed by itself |
+| The robot detector is missing or damaged | Admin, Status, **Upload robot.onnx** (at the server's own address, not through a Client), or save it as `data/models/robot.onnx`. Noticed by itself |
 | "no match video yet" | checked again by itself. Nothing on YouTube for days: use the stream |
 | A match takes 20 minutes with an NVIDIA card | the tracker fell back to the CPU. `docker compose exec worker nvidia-smi` must work; other programs may fill the card's memory |
 | YouTube: "confirm you're not a bot", 403, no formats | keep `YT_FORCE_IPV4=1`. If it stays, yt-dlp is too old: update with **Also update yt-dlp** ticked, or follow the head of `live/requirements-ytdlp.txt` and rebuild the worker |
 | Recorder "no source" | no stream on this event: Video setup |
+| The recorder isn't running | `cyber-scout restart recorder`; `cyber-scout logs recorder` says why it stopped |
 | Recorder waits | the stream isn't live. Checked every 2 minutes, after a stream ended every 10 |
 | "the media folder can't be written" | `sudo chown <PUID>:<PGID> <folder>`, then restart |
+| "the server's video disk doesn't answer" | a network disk hangs: check it. The rest of the app goes on, and it is tried again by itself |
 | Disk full | `data/` below 5 GB or video below 30 GB is flagged on Status. Move the video, or lower `LIVE_BUDGET_GB` |
 | An old page after an update | reload the page |
-| Signed out, or 429 | too many wrong passwords: 10 per person and address in 15 minutes. Wait, or `server.manage reset-password` |
+| Signed out, or 429 | too many wrong passwords: 10 per person and address in 15 minutes. Wait, or `cyber-scout password NAME` |
 | Someone without a password can't sign in | sign-in without a password is off by default: Admin, Teammates, **Sign-in rules**, or give them a link |

@@ -13,7 +13,7 @@ This page is the whole system in ten minutes. The other pages go into detail.
 | [pipeline.md](pipeline.md) | from a video to numbers: choosing it, the camera, tracking, team numbers, FUEL, shots, the livestream |
 | [strategy.md](strategy.md) | Our rating, the match simulator, the match plan, rankings and district points, alliance selection, the defense library |
 | [web.md](web.md) | the web app: pages and addresses, the page registry, shared helpers, offline copies, themes |
-| [server.md](server.md) | the API: accounts, roles, every endpoint, the database |
+| [server.md](server.md) | the API: accounts, roles, the endpoints by group, machines, the database |
 | [deploy.md](deploy.md) | installing, updating, backing up, running it, fixing it |
 | [security.md](security.md) | what is protected from whom, and how |
 | [files.md](files.md) | every source file with one line on what it does |
@@ -99,7 +99,9 @@ The app has its own list for scouts (**What the words mean**, in the menu). Thes
 * **Hub active**: both hubs count in auto, transition and endgame. In the shifts they alternate: the alliance that *won*
   auto is inactive in shifts 1 and 3, the other in 2 and 4. So the time to defend is while your own hub is off.
 * **TOWER**: the climb; its levels come from TBA, never from video.
-* **Bonus ranking points**: ENERGIZED (100 FUEL), SUPERCHARGED (360 FUEL), TRAVERSAL (50 TOWER points). A win is 3 RP.
+* **Bonus ranking points**: ENERGIZED and SUPERCHARGED for FUEL, TRAVERSAL for 50 TOWER points. How much FUEL depends on the
+  kind of event (ENERGIZED 100 to 360, SUPERCHARGED 360 or 500); the app checks the rule against the event's own results. A win
+  is 3 RP.
 
 **Video**
 
@@ -127,6 +129,7 @@ The app has its own list for scouts (**What the words mean**, in the menu). Thes
 
 **Strategy**
 
+* **Team with a letter**: a second robot at an offseason event, like 9990B. It is a team of its own everywhere; 9990 never means it.
 * **EPA**: a common FRC rating, built from results only. Here it is the starting point and the yardstick.
 * **Our rating** (`blend` in the code): points a robot is worth per match: EPA from earlier events, updated with this
   event's results and with verified video.
@@ -141,7 +144,7 @@ The app has its own list for scouts (**What the words mean**, in the menu). Thes
 * **Claim**: a note that one machine is working on a match, so no other takes it. A machine that goes silent loses it.
 * **Machine key** (`M-...`): lets a computer help by itself, with nobody signed in. **Connection key**: connects one person's
   Client or browser to the server and signs them in, once.
-* **Outbox**: changes made offline, sent when the server is back.
+* **Outbox**: changes that still have to reach the server. Each belongs to the person who made it and is only ever sent as them.
 * **Paused**: an admin's switch. The worker then fetches no results, tracks nothing and rebuilds nothing; the stream is still
   recorded.
 * **Roles**: viewer reads; scout also writes notes and suggests robot fixes; strategist also edits the picklist and decides

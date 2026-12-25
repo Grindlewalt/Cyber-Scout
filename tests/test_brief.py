@@ -301,3 +301,18 @@ def test_the_servers_sentences_use_the_pages_words():
     p["plan"]["suggested_defender"] = {"team": "frc3", "why": "3 gives up the least feeding while our hub is inactive (~0 passes/min on video)"}
     t = json.dumps(run(TEXT, {f"{EV}/dashboard.json": dash(p)})["out"]["b"]["lines"])
     assert "(4/5 tracked matches)" in t and "while our hub is off (about 0 passes a minute on video)" in t and "verified" not in t and "inactive" not in t
+
+
+def test_a_bonus_target_nobody_has_reached_yet_is_called_assumed():
+    lever = {"bonus": "energized", "p": .8, "text": "x", "expected": 152, "needed": 100, "lo": 77, "hi": 233, "unit": "FUEL"}
+    say = lambda **kw: run(TEXT, {f"{EV}/dashboard.json": dash(plan(mode="goal", lever={**lever, **kw}))})["out"]  # noqa: E731
+    for x in (say(need_basis="assumed")["text"], say(need_basis="assumed")["html"]):
+        assert "it takes 100 (assumed: no result here has settled it yet)." in x
+    assert "it takes 100." in say(need_basis="results")["text"] and "it takes 100." in say()["text"]
+
+
+def test_the_team_brief_carries_every_warning_in_the_data():
+    flags = [{"k": "auto_not_tracked", "text": "The video credited it only 9 FUEL a match in auto."}, {"k": "video_lower", "text": "The video credited it 68 FUEL a match, EPA says 176."}, {"k": "something_new", "text": "not for people"}]
+    teams = [{"team": "frc1", "nickname": "", "coverage": {"n": 6, "of": 8, "tier": "fact"}, "rating": {"blend": 90, "sd": 8, "auto": 30, "teleop": 60}, "video": {}, "flags": flags}]
+    t = run("const b = await CS.teamBrief('%s', 'frc1'); return { flags: b.flags, text: CS.teamBriefText(b) };" % EV, {f"{EV}/dashboard.json": dash(), f"{EV}/scout.json": {"teams": teams, "event_stats": {}}, f"{EV}/schedule.json": SCHED})["out"]
+    assert t["flags"] == [f["text"] for f in flags[:2]] and all(f in t["text"] for f in t["flags"])

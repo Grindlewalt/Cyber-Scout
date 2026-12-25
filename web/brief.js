@@ -285,7 +285,7 @@
           epa = q.win_prob_epa ?? pr.win_prob_epa ?? null;
         b.odds = p == null ? null : { p, text: wp5(p), epa, epa_text: epa == null ? null : wp5(epa), disagree: !!(q.models_disagree || pr.models_disagree) };
         b.score = pr.score && pr.score[al] ? { ours: pr.score[al], theirs: pr.score[op] } : null;
-        b.goal = q.mode === "goal" && q.lever ? { bonus: q.lever.bonus, p: q.lever.p, text: q.lever.text, expected: q.lever.expected, needed: q.lever.needed, lo: q.lever.lo, hi: q.lever.hi, unit: q.lever.unit || "FUEL", likely: p >= .5 } : null;
+        b.goal = q.mode === "goal" && q.lever ? { bonus: q.lever.bonus, p: q.lever.p, text: q.lever.text, expected: q.lever.expected, needed: q.lever.needed, assumed: q.lever.need_basis === "assumed", lo: q.lever.lo, hi: q.lever.hi, unit: q.lever.unit || "FUEL", likely: p >= .5 } : null;
       } else if (!b.result && live && sm && sm.pred && sm.pred.p_red != null) {
         b.odds = { p: sm.pred.p_red, text: wp5(sm.pred.p_red), epa: null, epa_text: null };
         b.pred = sm.pred.score || null;
@@ -327,7 +327,7 @@
     return "";
   };
   const goalText = g => `${g.likely ? "Win likely: get" : "Win unlikely: play for"} ${BONUS[g.bonus] || g.bonus} RP${g.likely ? " too" : ""} (${wp5(g.p)})`;
-  const goalWhy = g => g.expected != null ? `We expect ${n0(g.expected)} ${String(g.unit).replace(/\bpts\b/, "points")} (${n0(g.lo)} to ${n0(g.hi)}); it takes ${n0(g.needed)}.` : g.text || "";
+  const goalWhy = g => g.expected != null ? `We expect ${n0(g.expected)} ${String(g.unit).replace(/\bpts\b/, "points")} (${n0(g.lo)} to ${n0(g.hi)}); it takes ${n0(g.needed)}${g.assumed ? " (assumed: no result here has settled it yet)" : ""}.` : g.text || "";
   const scoreText = s => `${n0(s.ours.mean)} (${n0(s.ours.lo)} to ${n0(s.ours.hi)}) vs ${n0(s.theirs.mean)} (${n0(s.theirs.lo)} to ${n0(s.theirs.hi)})`;
   // a weekday is enough during the event; numbers from another week carry their date
   const dated = (ts, asof) => asof || Math.abs(Date.now() / 1000 - ts) < 5 * 86400 ? fmtDay(ts) : new Date(ts * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -582,7 +582,7 @@
     b.climb = cl && cl.n && (cl.rate > 0 || matters) ? (cl.rate > 0 ? `Climbed in ${Math.round(cl.rate * cl.n)} of ${plural(cl.n, "qual")}${cl.levels ? ` (${Object.entries(cl.levels).filter(([l, c]) => +l > 0 && c).map(([l, c]) => `level ${l} ${c === 1 ? "once" : c + " times"}`).join(", ")})` : ""}` : `Hasn't climbed in ${plural(cl.n, "qual")}`) : "";
     const tr = s.trend && s.trend.tba;
     b.trend = tr && tr.verdict && tr.verdict !== "flat" && tr.diff != null ? `${tr.diff > 0 ? "Getting better" : "Getting worse"}: its alliances ${tr.diff > 0 ? "gained" : "lost"} about ${n0(Math.abs(tr.diff))} points in the last ${tr.last_n} matches (${n0(tr.ci && tr.ci[0])} to ${n0(tr.ci && tr.ci[1])})` : "";
-    b.flags = (s.flags || []).filter(f => f.k === "no_reconciled").map(() => "Its tracked FUEL doesn't add up to the official score: its real numbers are probably higher");
+    b.flags = dataFlags(s).map(f => f.text);                              // (quant.js: the same words on every page)
 
     // ---- next and last match (replay: only quals are known ahead, results only well after the match)
     const ms = ((sc && sc.matches) || []).filter(m => [...(m.red || []), ...(m.blue || [])].includes(team)).sort((x, y) => x.time - y.time), done = m => m.played && m.result && !(asof && m.time + 600 > asof);

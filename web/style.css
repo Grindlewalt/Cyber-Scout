@@ -462,9 +462,6 @@ table.rate .usrow .tm { background: linear-gradient(var(--sel), var(--sel)) var(
 .sc-v { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sc-v small { font-size: 11px; color: var(--ink-2); margin-left: 3px; font-weight: 400; }
 .sc-v.grey { color: var(--ink-2); font-style: italic; }
-.sc-flag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: var(--r-tag); border: 1px solid var(--line); color: var(--ink-2); white-space: nowrap; cursor: help; }
-.sc-flag.warn { color: var(--caution); border-color: var(--caution-line); }
-.sc-flag.good { color: var(--ink); border-color: var(--line-strong); }
 .sc-banner { font-size: var(--fs-foot); color: var(--ink-2); margin: 0 0 12px; line-height: 1.5; }
 .sc-banner::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 2px; background: var(--caution); margin-right: 7px; vertical-align: 1px; }
 .sc-banner b { color: var(--caution); font-weight: 650; }

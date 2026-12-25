@@ -8,6 +8,7 @@
 //   CS.compare.get / add / remove / clear (ev, team): the teams to put side by side, with a bar at the bottom of the page
 //   CS.picksText(o) -> the list as text for a chat;  the pl* functions: the Picklist page (event.js)
 //   CS.pickOrder(ev) -> [{team, group: "1st" | "2nd" | "rest"}], best first;  CS.gone(ev) -> Set of teams nobody can pick any more
+//   CS.ourTeam(ev) -> Promise<our team key | "">, also before the event has a dashboard or a schedule file
 //   CS.draftBoard(taken, ranked, {us, alliances}) -> alliance selection so far: who is captain, who picked whom, whose turn it is
 // "cs:picklist" {ev} is fired when the list or its save state changes, "cs:compare" {ev} when the compared teams change.
 //
@@ -575,14 +576,20 @@ CS.picklist = {
   // Our rating and the ranks come from the files the pages load anyway. Until they are here the order holds only the teams
   // somebody placed; "cs:picklist" says when the rest arrived.
   const FX = {};
+  CS.ourTeam = async ev => {
+    const s = await api(`${ev}/schedule.json`).catch(() => null); if (s && s.team) return s.team;
+    const x = CS.platform && CS.user ? await CS.app("GET", "settings", undefined, { timeout: 5000 }).catch(() => null) : null;
+    return x && x.team_number ? `frc${x.team_number}` : "";
+  };
   function facts(ev) {
     const f = FX[ev] = FX[ev] || { rate: {}, rank: {}, us: null, real: null, at: 0, p: null, sig: "", early: false };
     if (!f.p && Date.now() - f.at > 60000 && typeof api === "function") {
-      f.p = Promise.all(["event", "dashboard"].map(n => api(`${ev}/${n}.json`).catch(() => null))).then(([e, d]) => {
+      f.p = Promise.all(["event", "dashboard"].map(n => api(`${ev}/${n}.json`).catch(() => null))).then(async ([e, d]) => {
+        f.us = (d && d.team) || f.us || await CS.ourTeam(ev) || null;
         f.p = null; f.at = Date.now() - (e && d ? 0 : 50000);
         if (e) { f.rank = Object.fromEntries((e.teams || []).map(t => [t.key, t.rank || 0])); f.real = CS.playoffAlliances(e.matches, f.rank); }
-        if (d) { f.rate = Object.fromEntries((d.ratings || []).map(r => [r.team, (r.blend || {}).total])); f.us = d.team || null; }
-        const sig = JSON.stringify([f.rank, f.rate, f.real]), news = sig !== f.sig && f.early; f.sig = sig; f.early = false;
+        if (d) { f.rate = Object.fromEntries((d.ratings || []).map(r => [r.team, (r.blend || {}).total])); }
+        const sig = JSON.stringify([f.rank, f.rate, f.real, f.us]), news = sig !== f.sig && f.early; f.sig = sig; f.early = false;
         if (news) document.dispatchEvent(new CustomEvent("cs:picklist", { detail: { ev } }));
       });
     }

@@ -209,7 +209,7 @@
   const TYPE_TIP = { wide: "fixed overhead camera, no cuts: what the tracker needs",
                      broadcast: "program feed that cuts between cameras: robots are tracked only while the overhead camera is on air",
                      stations: "the overhead view with the two driver-station cameras inset in the bottom corners" };
-  const mmss = s => s ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}` : "–";
+  const mmss = s => { const n = Math.round(s || 0); return s ? `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}` : "–"; };
   const ico = (k, cls, label) => `<span class="vp-i ${cls || ""}"${label ? ` role="img" aria-label="${h(label)}" title="${h(label)}"` : ' aria-hidden="true"'}>${CS.icon(k)}</span>`;
   const ytId = s => /^[A-Za-z0-9_-]{11}$/.test(s || "") ? s : null;
 

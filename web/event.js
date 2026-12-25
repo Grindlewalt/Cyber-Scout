@@ -134,7 +134,7 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
   async function picklistPane(el, d, ev, ts) {
     css(); el.classList.add("pkl");
     el.innerHTML = `<div class="loading">Loading the picklist…</div>`;
-    const here = CS.here(), sched = await api(`${ev}/schedule.json`).catch(() => null), us = d.team || (sched && sched.team) || "";
+    const here = CS.here(), us = d.team || await CS.ourTeam(ev);
     let { sd, rows } = await scoutRows(d, ev, ts), st = await plLoad(ev);          // st = the list as drawn; changes go through plEdit and come back with "cs:picklist"
     if (!here() || !el.isConnected) return;
     const edit = plCanEdit(), MK = "cyberscout:plmode:" + ev, WK = "cyberscout:plweights:" + ev, VK = "cs:plview:" + ev;
@@ -513,7 +513,7 @@ window.CS = window.CS || { routes: {}, globalRoutes: {}, navItems: [] };     // 
 
   async function comparePane(el, d, ev, arg) {
     css(); el.classList.add("cx");
-    const here = CS.here(), T = Object.fromEntries((d.teams || []).map(t => [t.key, t])), sched = await api(`${ev}/schedule.json`).catch(() => null), us = d.team || (sched && sched.team) || ""; if (!here()) return;
+    const here = CS.here(), T = Object.fromEntries((d.teams || []).map(t => [t.key, t])), us = d.team || await CS.ourTeam(ev); if (!here()) return;
     if (arg) CS.compare.set(ev, typedTeams(arg).filter(k => T[k]));
     let show = lsGet("cyberscout:cmpshow", "all"), err = "";
     const sel = () => CS.compare.get(ev).filter(k => T[k]);

@@ -15,7 +15,7 @@
   @media (max-width: 560px) { .admtabs { justify-content: space-between; gap: 0; } .admtabs .tab { padding-left: 4px; padding-right: 4px; } }
   .adm { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); max-width: 820px; } .adm h2 { margin-top: 0; } .adm .csok:empty, .adm .cserr:empty { display: none; }
   .adm-note { margin: 0 0 var(--sp-3); font-size: var(--fs-foot); color: var(--ink-2); line-height: 1.5; max-width: 72ch; } .adm-note b { color: var(--ink); } .adm-note:last-child { margin-bottom: 0; }
-  .adm-cmd { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px var(--sp-4); margin: 0; font-size: var(--fs-foot); align-items: baseline; } .adm-cmd dd { margin: 0; color: var(--ink-2); }
+  .adm-cmd { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px var(--sp-4); margin: 0; font-size: var(--fs-foot); align-items: baseline; } .adm-cmd dd { margin: 0; color: var(--ink-2); } .adm-cmd + .adm-note { margin-top: var(--sp-3); }
   @media (max-width: 560px) { .adm-cmd { grid-template-columns: 1fr; gap: 0; } .adm-cmd dd { margin: 0 0 var(--sp-2); } }
   .evacts .cmp-btn { min-height: 36px; }
   /* one switch per line: what it does in words, saved the moment it is tapped */
@@ -80,9 +80,17 @@
     catch (e) { CS.toast(e.status ? CS.sentence(e.message) : "The server can't be reached, so nothing changed.", { kind: "bad" }); return false; }
   }
 
+  /** "… is being recorded right now" for the question before a restart: the recording has a gap then ("" = no, or nobody can say) */
+  const recording = async (b, gap) => {
+    if (b) b.disabled = true;                                                        // (no second question while this one is asked)
+    const r = await CS.app("GET", "machines", undefined, { timeout: 5000 }).catch(() => null), m = ((r && r.machines) || []).find(x => x.kind === "recorder" && x.state === "working");
+    if (b) b.disabled = false;
+    return m ? `${String(m.line || "").replace(/^Recording /, "") || "A livestream"} is being recorded right now: ${gap}.\n\n` : "";
+  };
+
   // ---------------------------------------------------------------- status
   const CMDS = [["cyber-scout status", "is it well: address, tracking, disks, the last backup"], ["cyber-scout doctor", "more checks, each with how to fix it"], ["cyber-scout backup", "accounts, notes, picklists, settings and results in one file (no video)"],
-    ["cyber-scout update", "get the newest version"], ["cyber-scout restart", "restart everything"], ["cyber-scout logs worker", "follow the log"], ["cyber-scout clients", "the program laptops download from this server"]];
+    ["cyber-scout update", "get the newest version"], ["cyber-scout restart", "restart everything"], ["cyber-scout logs worker", "follow the log"], ["cyber-scout clients", "the program laptops download from this server"], ["cyber-scout password NAME", "a new password for somebody who can't sign in"]];
   const noUpdater = what => `<p class="adm-note"><b>The updater isn't installed on this server</b> (or isn't running), so ${what}.</p>
     <p class="adm-note">To do it from here instead, install it once: in the Cyber-Scout folder on the server, run ${CS.cmd("sudo ./app/deploy/updater/install-updater.sh")}. The account it runs as has to be in the <span class="code">docker</span> group, which is as good as full control of that server, so only do this on a server you trust the app with.</p>`;
   async function status(el) {
@@ -90,7 +98,7 @@
       <p class="adm-note"><a href="#/machines/log/worker">See the server's log</a>: what its tracker and recorder are doing, line by line.</p>
       <div data-p="upd"></div>
       <details class="fold card"><summary><b>On the server itself</b><span class="fold-s">commands for backup, update and repair</span></summary><p class="adm-note">Type these in a terminal on the server (over ssh is fine).</p>
-        <dl class="adm-cmd">${CMDS.map(([c, t]) => `<dt>${CS.cmd(c)}</dt><dd>${t}</dd>`).join("")}</dl><p class="adm-note" style="margin-top:var(--sp-3)">${CS.noCmd}</p></details>
+        <dl class="adm-cmd">${CMDS.map(([c, t]) => `<dt>${CS.cmd(c)}</dt><dd>${t}</dd>`).join("")}</dl>${CS.noCmd("p", "adm-note")}</details>
       <p class="adm-note"><a href="#/setup">Setup steps</a>: the first-day pages again (Blue Alliance key, team, competition, what is left). Nothing is lost by opening them.</p>`;
     const q = n => el.querySelector(`[data-p=${n}]`);
     CS.healthList(q("health"));                            // (paused: its first line has the button)
@@ -492,8 +500,9 @@
       // how many matches a card tracks at once: only those jobs start or stop (the updater leaves the rest running)
       const onlyJobs = keys.every(k => /^PROCESSORS_GPU\d$/.test(k));
       const what = onlyJobs ? "Only the tracking jobs of that card start or stop: a match one of them has in hand is redone. The recorder and the site keep running."
-        : `Restarts the tracker, the recorder${api ? ", the api" : ""} and the tracking jobs: a match being tracked is redone, and a livestream recording has a gap of a few seconds${api ? "; the site blinks while the api restarts" : ""}.`;
-      if (!confirm(`Change these server settings?\n\n${lines}\n\n${what}\nIf the app doesn't come back healthy, the old settings are put back by themselves.`)) return;
+        : `Restarts the tracker, the recorder${api ? ", the api" : ""} and the tracking jobs: a match being tracked is redone${api ? "; the site blinks while the api restarts" : ""}.`;
+      const rec = onlyJobs ? "" : await recording(body.querySelector("#envf button[type=submit]"), "the recording gets a gap of up to a minute"); if (!card.isConnected) return;
+      if (!confirm(`${rec}Change these server settings?\n\n${lines}\n\n${what}\nIf the app doesn't come back healthy, the old settings are put back by themselves.`)) return;
       const b = body.querySelector("#envf button[type=submit]"); if (b) { b.disabled = true; b.textContent = "Asking the updater…"; }
       err("");
       try {
@@ -569,7 +578,7 @@
     async function poll() {
       clearTimeout(updTimer);
       if (!card.isConnected) return;
-      try { st = await CS.app("GET", "admin/update"); offline = 0; err(""); if (!updBase && st.current) updBase = st.current.sha; }
+      try { st = await CS.app("GET", "admin/update"); offline = 0; err(""); CS.setCommand(st.command); if (!updBase && st.current) updBase = st.current.sha; }
       catch (e) {
         if (e.status === 401 || e.status === 403) { err(e.message); return; }
         offline++;                                  // api / web restarting: keep the last status, try again
@@ -584,12 +593,13 @@
       const b = ev.target.closest("button[data-u]"); if (!b || !st) return;
       const act = b.dataset.u; err("");
       if (act === "reload") { location.reload(); return; }
+      const rec = act === "check" ? "" : await recording(b, "when the server restarts, the recording gets a gap of about a minute. Between matches is a better time"); if (!card.isConnected) return;
       if (act === "apply") {
         const what = restarts(st.touches) || (ytdlp ? "tracker + recorder" : "the containers");
         const heavy = st.touches && st.touches.worker === "heavy";
-        if (!confirm(`Update Cyber-Scout${st.latest ? ` to ${st.latest.short}` : ""}${ytdlp ? " (and yt-dlp)" : ""}?\n\nRestarts: ${what}.\nIt takes a few minutes${heavy ? " (the tracker is rebuilt from scratch: maybe 15+ minutes)" : ""}. The site keeps working while it builds, then blinks for a few seconds while the containers restart. A match being processed right now is redone afterwards.\n\nThe database is backed up first; if anything fails, it goes back to the current version by itself.`)) return;
+        if (!confirm(`${rec}Update Cyber-Scout${st.latest ? ` to ${st.latest.short}` : ""}${ytdlp ? " (and yt-dlp)" : ""}?\n\nRestarts: ${what}.\nIt takes a few minutes${heavy ? " (the tracker is rebuilt from scratch: maybe 15+ minutes)" : ""}. The site keeps working while it builds, then blinks for a few seconds while the containers restart. A match being processed right now is redone afterwards.\n\nThe database is backed up first; if anything fails, it goes back to the current version by itself.`)) return;
       }
-      if (act === "rollback" && !confirm(`Roll back to ${st.previous.short}${st.previous.subject ? ` (${st.previous.subject})` : ""}?\n\nThe containers restart (the site blinks for a few seconds). Use this if the last update broke something.`)) return;
+      if (act === "rollback" && !confirm(`${rec}Roll back to ${st.previous.short}${st.previous.subject ? ` (${st.previous.subject})` : ""}?\n\nThe containers restart (the site blinks for a few seconds). Use this if the last update broke something.`)) return;
       b.disabled = true;
       try {
         await CS.app("POST", "admin/update/" + act, act === "apply" ? { ytdlp } : undefined);

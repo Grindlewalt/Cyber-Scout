@@ -56,6 +56,7 @@ Explained in [pipeline.md](pipeline.md).
 | `worker.py` | the worker: watches TBA, tracks matches, builds the site; also the recorder's and processors' entry |
 | `process.py` | one video to six robot paths |
 | `detector.py` | finds robots in a frame (ONNX) |
+| `modelfile.py` | is the detector file whole? |
 | `camera.py` | field position to pixel and back |
 | `calibrate.py` | fits a camera from AprilTags, points and lines |
 | `camcheck.py` | was the camera bumped? Re-aims it before each match |
@@ -168,11 +169,13 @@ Explained in [server.md](server.md).
 | `idempotency.py` | the same change sent twice counts once |
 | `syncindex.py` | file lists and bundles for offline copies |
 | `readiness.py` | is a competition ready, is the server well |
+| `detector.py` | the robot detector file: there, whole, replaced by an upload |
+| `mediadisk.py` | the only way to the video disk, so a slow one holds nothing up |
 | `jobs.py` | what every machine does and what waits |
 | `workerconf.py` | writes the worker's settings file |
 | `workerstatus.py` | reads the worker's status |
 | `tba.py` | TBA for the API |
-| `manage.py` | command line for emergencies: list accounts, reset a password |
+| `manage.py` | command line for emergencies: list accounts, reset a password, make an admin |
 | `openapi.json` | every endpoint, generated |
 | `Dockerfile` | its image |
 | `entrypoint.sh` | its start |
@@ -189,7 +192,7 @@ Explained in [server.md](server.md).
 |---|---|
 | `auth.py` | sign in and out, first setup, nginx's session check |
 | `users.py` | teammates, roles, connection keys |
-| `admin.py` | activity log, undo, safety switches |
+| `admin.py` | server checks, detector upload, activity log, undo, safety switches |
 | `settings.py` | team, TBA key, addresses, worker options |
 | `events.py` | competitions |
 | `scouting.py` | picklists, notes, robot fixes |
@@ -213,11 +216,13 @@ Explained in [server.md](server.md).
 | `test_connect_keys.py` | connection keys |
 | `test_data.py` | settings, events, picklists |
 | `test_deploy_files.py` | compose file and start scripts |
+| `test_detector.py` | uploading the detector |
 | `test_hardening.py` | log, undo, limits, text rules |
 | `test_jobs.py` | what machines do |
 | `test_livestream.py` | recorder status |
 | `test_logs.py` | live logs |
 | `test_machines.py` | machines and their keys |
+| `test_mediadisk.py` | a video disk that hangs |
 | `test_notes_ui.py` | notes and "Wrong team?" |
 | `test_picklist_merge.py` | picklist changes from two devices |
 | `test_processing.py` | helping computers |
@@ -265,7 +270,7 @@ Explained in [web.md](web.md).
 | `jump.js` | search box |
 | `pull.js` | copy, share, print, spreadsheet |
 | `qr.js` | QR codes |
-| `sync.js` | offline layer, connection to a Client |
+| `sync.js` | the outbox, the offline layer, connection to a Client |
 | `sw.js` | service worker |
 | `style.css` | everything but colours |
 | `themes.css` | colours of all themes; written by the lab |
@@ -513,6 +518,7 @@ Explained in [web.md](web.md#11-the-design-lab).
 | `test_worker_queue.py` | why a match waits |
 | `fixtures/web_shell.cjs` | runs the web app's files in node |
 | `fixtures/web_sw.cjs` | runs the service worker in node |
+| `fixtures/web_outbox.cjs` | runs the outbox in node, page and service worker together |
 | `fixtures/*.jpg` | pictures of scoreboards |
 
 ## `tools/`

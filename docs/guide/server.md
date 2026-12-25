@@ -42,11 +42,16 @@ In the web app, `CS.app(method, path, body)` does all of this.
 | `/processing/*` | `processing.py` | the work itself, for Clients that track or record | a machine, or an admin's session |
 | `/info`, `/sync/*` | `sync.py` | copies for laptops and phones: [SYNC.md](../SYNC.md) | `/info`: anyone, rest: viewer |
 | `/admin/health`, `/admin/security`, `/admin/sessions/revoke`, `/audit*` | `admin.py` | server checks, read-only mode, sign everyone out, the log and undo | admin |
+| `/admin/detector` | `admin.py` | `PUT`: upload the robot detector (see [Machines](#machines-and-their-work)) | admin |
 | `/admin/update*`, `/admin/server-env` | `update.py` | asking the updater on the host | admin |
 | `/admin/logs` | `logs.py` | live log of worker, recorder and processors | admin |
 | `/health` | `main.py` | alive? | anyone |
 
 Where nothing else is said, changing something needs an admin.
+
+**Readiness and health** (`server/readiness.py`) are lists of checks with a `state` (`ok`, `waiting`, `warn`, `bad`), a sentence, and
+what a person can do about it: a page (`href`), a command to type on the server (`cmd`), or a file to send from the browser
+(`upload`). `next` is the first thing to do. The headline never says all is well while a check is `bad`.
 
 ## Accounts and sessions
 
@@ -62,12 +67,16 @@ Where nothing else is said, changing something needs an admin.
 * **Without a password:** the setting `passwordless_login` is `never` (default) or `everywhere`. The old value `lan` still works:
   only from a private or Tailscale address and never through a tunnel. A session made this way stops when the setting is turned
   off.
+* **Came by link:** `user.password_set` in the session is false for somebody who never chose a password (none, or only the one the
+  admin typed when making the account). `POST /auth/password` then works without `current_password`; everybody else must give it. A
+  new password ends that person's other sessions.
 * **Connection keys** (invites, "Add another device"): `XXXX-XXXX-XXXX-XXXX`, 80 random bits, one use.
   `POST /users/{id}/connect-key` takes 1 to 720 hours (168 by default); `POST /auth/device-key` gives 15 minutes and dies with the
   session that made it. At most 5 unused ones per account. `POST /auth/key-login` answers every failure with the same 401.
 
 `python -m server.manage users | reset-password <username> | make-admin <username>` works without signing in, on the server
-itself.
+itself. `cyber-scout password [NAME]` is the short way to the first two. `make-admin` also switches the account on, and refuses one
+without a real password. Both changes are in Activity, by "Someone at the server".
 
 ## Shared scouting data
 
@@ -110,17 +119,25 @@ A computer joins in two steps: an admin's `POST /machines` makes a key `M-XXXX-X
 `POST /machines/join` trades it for a token that only works on `/processing/*` and `/machines/checkin`. It checks in every 30
 seconds in whatever state it is, and the answer says whether an admin paused it.
 
+**The detector** (`data/models/robot.onnx`) comes in with `PUT /admin/detector`: the file itself as the body
+(`application/octet-stream`), at most 300 MB. It is written next to the old one, checked to be a whole ONNX file, then swapped in; the
+old one stays as `robot.onnx.prev`. Upload it at the server's own address: a Client passes on 25 MB at most. A damaged file counts as
+missing and is never handed to a helping computer.
+
 Work goes like this:
 
-1. `POST /processing/claim`: the next match in the common order whose clip from the livestream is ready. Uploads from YouTube stay
-   with the server. The claim is the same file the worker uses, so nobody else takes it. The answer to an outdated pipeline is
-   409: fetch the new code first.
-2. `GET .../clip`, then a heartbeat every minute. Without one for 10 minutes the match is free again.
-3. `PUT .../results/{kind}`, then `POST .../complete`. Results are checked for shape and size, never run.
+1. `POST /processing/claim`: the next match in the common order whose clip from the livestream is ready; an event with a match put
+   first comes first. Uploads from YouTube stay with the server. The claim is the same file the worker uses, so nobody else takes
+   it. The answer to an outdated pipeline is 409: fetch the new code first.
+2. `GET .../clip`, then a heartbeat every minute. Without one for 10 minutes the match is free for others again. The machine itself gets
+   it back after an hour of silence, in case it forgot that it had it.
+3. `PUT .../results/{kind}`, then `POST .../complete`. Results are checked for shape and size, never run. The results count at once;
+   keeping the video comes after, so a slow video disk doesn't hold them up.
 4. After two failures on Clients the match is left to the server.
 
 A machine that only records asks `/processing/streams/claim` instead, is told which matches the server lacks, and uploads clips in
-pieces that can be resumed.
+pieces that can be resumed. At most 4 unfinished uploads are kept per stream, and each piece is refused (507) when the disk is nearly
+full.
 
 `PATCH /machines/{id}` pauses, renames, or lets a machine go `first`, `normal` or `last` for the next match. `PUT /machines/next`
 puts a match at the head of the queue.
@@ -141,6 +158,8 @@ Everything under `data/`. The api believes nothing it reads there: no symlinks, 
 | `app.db` | api | the database |
 | `config/worker.json` | api | key, events, team, options; the worker reads it on every pass. `null` means "use `.env`" |
 | `config/machines.json` | api | which machines are paused, and who goes first |
+| `config/last-backup.json` | `cyber-scout backup` | when the last backup was made, for the line on Admin, Status |
+| `models/robot.onnx`, `.prev` | api, the installer | the detector, and the one before it |
 | `events/<ev>/sources.json`, `layout.json`, `camera*.json` | api, worker | video set-up |
 | `events/<ev>/overrides.json`, `priority.json` | api | robot fixes; matches to track first |
 | `events/<ev>/claims/` | all | who works on which match |
@@ -155,7 +174,8 @@ Everything under `data/`. The api believes nothing it reads there: no symlinks, 
 SQLite in WAL mode, a connection per request, changes in `with tx(db):`. The tables are in `server/db.py`: `users`, `sessions`,
 `ended_sessions`, `connect_keys`, `machines`, `settings`, `events`, `picklists`, `picklist_versions`, `notes`, `override_log`,
 `override_requests`, `audit_log` (triggers refuse to change or delete entries), `idempotency`. New columns go into `MIGRATIONS`;
-nothing is ever dropped, so an older version can still open the file.
+nothing is ever dropped, and no JSON value gets a new key, so an older version still works on the file after a rollback. That is why
+a picklist's *taken* marks and tiers are in a column of their own (`marks`). The id of a deleted account is never used again.
 
 Only **one** process may run: the limits on sign-ins and changes are kept in memory.
 
@@ -169,5 +189,7 @@ Only **one** process may run: the limits on sign-ins and changes are kept in mem
    it to `REVERTIBLE` in `server/audit.py` and to the revert code in `admin.py`.
 5. Show other people as `deps.public_name(db, uid)`, never by username: for an account without a password it is the key.
 6. Files under `data/`: `security.atomic_write_json()`.
-7. A new setting from `.env`: `server/config.py` **and** the api's `environment:` in `deploy/docker-compose.yml`.
-8. Tests, then regenerate `server/openapi.json`.
+7. Anything on the **video disk** (`cfg.MEDIA`) only through `server/mediadisk.py`: `look()` to know something, `@route` to work with
+   it. That disk is often on the network, and when it hangs nothing else may wait for it.
+8. A new setting from `.env`: `server/config.py` **and** the api's `environment:` in `deploy/docker-compose.yml`.
+9. Tests, then regenerate `server/openapi.json`.

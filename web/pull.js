@@ -1,7 +1,7 @@
 "use strict";
 // pull.js: getting information out of the app. One helper each, for every page:
-//   CS.copy(text, btn)                 copy to the clipboard, also on plain http (the venue LAN); btn says "Copied"
-//   CS.share({title, text, hash}, btn) the phone's share sheet, else copy; the link to the page goes with it
+//   CS.copy(text, btn, words)          copy to the clipboard, also on plain http (the venue LAN); btn says "Copied" (or words)
+//   CS.share({title, text, hash}, btn) the phone's share sheet, else copy (btn says what); the link to the page goes with it
 //   CS.shareUrl(hash) -> Promise<url>  the address other people can open (never the Client's own 127.0.0.1)
 //   CS.inviteUrl(key) -> Promise<url>  a sign-in link for one connection key (as a QR code: qr.js)
 //   CS.csv(filename, rows)             download a spreadsheet file; CS.tsv(rows) = the same to paste into Sheets / Excel
@@ -29,11 +29,12 @@ async function plCopy(txt) {
   function say(btn, words) {
     if (!btn || !btn.isConnected) return;
     const lab = btn.querySelector("span:not(.vh)") || btn;
-    if (btn.__say) clearTimeout(btn.__say.t); else btn.__say = { was: lab.innerHTML, lab };
+    if (lab !== btn && lab.offsetWidth < 2) { if (CS.toast) CS.toast(words + ".", { kind: "good" }); return; }     // (a phone shows only the icon)
+    if (btn.__say) clearTimeout(btn.__say.t); else { btn.__say = { was: lab.innerHTML, lab, h: btn.style.height }; btn.style.height = btn.offsetHeight + "px"; }      // (two lines on a phone: the page below stays where it is)
     btn.__say.lab.textContent = words;
-    btn.__say.t = setTimeout(() => { const s = btn.__say; btn.__say = null; if (s && s.lab.isConnected) s.lab.innerHTML = s.was; }, 2000);
+    btn.__say.t = setTimeout(() => { const s = btn.__say; btn.__say = null; if (s) btn.style.height = s.h; if (s && s.lab.isConnected) s.lab.innerHTML = s.was; }, 2000);
   }
-  CS.copy = async (text, btn) => {
+  CS.copy = async (text, btn, words) => {
     // text may be a promise (a brief that still loads): Safari only copies during the tap, so hand it the promise
     let done = false;
     if (text && typeof text.then === "function") {
@@ -45,7 +46,7 @@ async function plCopy(txt) {
     }
     text = String(text ?? "");
     if (!done) done = await plCopy(text);
-    if (done) { say(btn, "Copied"); return true; }
+    if (done) { say(btn, words || "Copied"); return true; }
     if (CS.sheet) {
       const s = CS.sheet({ title: "Copy this text", html: `<p class="small muted">This browser doesn't let the page copy by itself here. The text is selected: copy it yourself.</p>
         <textarea class="csin" readonly rows="10" style="width:100%;font:inherit" aria-label="Text to copy"></textarea>` });
@@ -83,7 +84,7 @@ async function plCopy(txt) {
       try { await navigator.share({ title: title || "Cyber-Scout", text: body }); return true; }
       catch (e) { if (e && e.name === "AbortError") return false; }         // closed the sheet: not an error, and nothing to copy
     }
-    return CS.copy(body, btn);
+    return CS.copy(body, btn, text ? "Text and link copied" : "Link copied");
   };
   /** a connection key ("KEY" or "cyberscout:<server>#KEY") as a link that signs in whoever opens it, on any device */
   CS.inviteUrl = async key => `${await shareBase()}/#/connect?k=${encodeURIComponent(String(key || "").trim().split("#").pop())}`;

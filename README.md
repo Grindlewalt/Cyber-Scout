@@ -34,8 +34,8 @@ curl -fsSL https://raw.githubusercontent.com/Grindlewalt/Cyber-Scout/main/deploy
 
 It asks a few questions, shows one plan, and ends with a link to make your admin account. The setup page then wants a free key
 from The Blue Alliance, your team number and your event. The robot detector (`robot.onnx`) is not in this repository: without
-it you get results, notes and picklists, but no tracking. Windows, the detector and everything else:
-[deploy/README.md](deploy/README.md).
+it you get results, notes and picklists, but no tracking. Upload it on the setup page or later. Windows, the detector and everything
+else: [deploy/README.md](deploy/README.md).
 
 ## Add a teammate
 
@@ -49,7 +49,8 @@ graphics card tracks matches; any other records the livestream and sends clips (
 
 ## On match day
 
-1. The day before: **Dashboard** and **Admin**, **Status** say what is still missing. **Video setup** has the camera.
+1. The day before: **Dashboard** and **Admin**, **Status** say what is still missing. **Video setup** has the camera. Make a backup:
+   `cyber-scout backup` on the server.
 2. On phones, open the app once over https (**This device** says if it is). The main pages are kept by themselves; the connection
    menu saves the whole event.
 3. **Dashboard** opens on the plan for your next match. **Teams** is a page per robot, **Picklist** has an alliance-selection

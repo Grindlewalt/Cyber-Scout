@@ -55,7 +55,7 @@ other sees it at its next look. There is no queue and no HTTP between them, so a
 | api | worker, processors | `config/machines.json` | machines an admin paused on the Machines page |
 | api | worker | `events/<ev>/sources.json`, `layout.json`, `camera*.json` | video sources and per-match choices, boxes in the picture, accepted cameras |
 | api | worker | `events/<ev>/overrides.json` | robot fixes: `{match: {alliance: {track: team}}}` |
-| api | worker | `events/<ev>/priority.json` | matches to track first (tapped under **What waits** on Machines) |
+| api | worker, processors | `events/<ev>/priority.json` | matches to track first (tapped under **What waits** on Machines); their competition goes first too |
 | api | worker | `jobs/sources/<id>.json` | video set-up jobs: grab a frame, find boxes, find AprilTags, fit a camera, automatic set-up. The worker runs them in their own threads, also while paused. |
 | recorder | worker | `<media>/live/<ev>/<video>/matches/*.json` | one record per match seen on the stream: teams, score, times, clip |
 | recorder | api | `events/<ev>/livestream.json`, `recorder-status.json` | what is being recorded |
@@ -79,8 +79,8 @@ The api never writes results and the worker never writes the database. The datab
 data/
   app.db                    accounts, sessions, settings, notes, picklists and their versions, robot fixes, machines, audit log
   setup-code.txt            one-time code for the first-run wizard (gone once set up)
-  config/                   worker.json, machines.json, update-request.json, update-status.json
-  models/robot.onnx         the robot detector. Without it everything but tracking still works.
+  config/                   worker.json, machines.json, update-request.json, update-status.json, last-backup.json
+  models/robot.onnx         the robot detector. Without it everything but tracking still works. .prev: the one before the last upload
   tba/                      last answers from TBA
   cache/                    can be deleted at any time
      *.mp4                  downloads in progress and videos fetched ahead
@@ -161,7 +161,8 @@ Everything goes through nginx ([`web/nginx.conf`](../../web/nginx.conf)).
 per session, so opening a page costs one check, and a sign-out takes effect within those 5 seconds.
 
 **Limits.** 10 sign-ins a minute per address (short bursts allowed), 60 for one-time keys, because a whole team may open invite
-links behind one address. The api counts wrong tries on top. Request bodies are capped at 25 MB.
+links behind one address. The api counts wrong tries on top. Request bodies are capped at 25 MB; only the upload of the detector
+may have 300.
 
 **When the api is down** nginx answers 503 with `the Cyber-Scout API is not running`; the app itself still loads, and its offline
 copy still works.
@@ -181,20 +182,22 @@ processor finishes a match:
 load_config()          settings from the app, .env as the fallback
 status_beat()          worker-status.json; also every 30 s while a long pass runs
 paused, no TBA key, or no events?  wait 30 s and look again
-sync_all()             the live event first, then upcoming, then finished ones
+sync_all()             the event with a match put first, then the live one, upcoming, finished ones
   sync(event)
     schedule and results from TBA, plus matches seen on the stream
     match_order()      play order; matches put first go first
     video_plan()       look at new uploads and pick one per match
     cut_ahead()        livestream only: cut clips for the next matches while tracking runs
-    each match without a result:
+    the first match that is ready (one per pass, over all events):
       claim it, download or take the clip, track it, work out shots and numbers, keep the video
       build_site()
     build_site()       once per pass even when nothing was tracked
     backfill_proxies() small copies that are still missing
 ```
 
-* While one event is live, other events get at most two new matches per pass (`COMP_BACKLOG_BATCH`).
+* **One match per pass.** The next pass follows at once with fresh settings. So a pause, a match put first, a processor that
+  starts and new results count from the next match on. While matches are tracked one after the other, the pages of the other
+  events are renewed every 15 minutes.
 * `build_site()` writes match, team and event files, then runs the strategy builds in this order: dashboard, robot sheets and the
   defense library, team snapshots, rankings and selection, match plans, selection snapshots ([strategy.md](strategy.md)).
 * **States of a match** (`status.json`): `processing`, `pending`, `no_video` (looked for again after 5 minutes), `waiting_live`,

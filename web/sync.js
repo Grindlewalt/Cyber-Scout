@@ -183,7 +183,7 @@ function csOutbox(h) {
   const VER = (() => { try { return new URL(ME, location.href).searchParams.get("v") || "dev"; } catch (e) { return "dev"; } })();
   const SW_OK = "serviceWorker" in navigator && window.isSecureContext;
   const CACHE_OK = "caches" in window && window.isSecureContext;
-  const EVP = "cs-ev-", CHUNK = 8 << 20, EVK_RE = /^\d{4}[a-z0-9]{1,16}$/;
+  const EVP = "cs-ev-", CHUNK = 8 << 20, EVK_RE = /^\d{4}[a-z][a-z0-9]{1,15}$/;      // (as in app.js: 9990b is a team)
   const S = CS.sync = { mode: null, status: null, ver: VER };
   const NET = { state: "online", lastFresh: 0, lastSync: 0, toastAt: 0, slow: false };
   let OB = [], SAVED = {}, SAVED_READY = false, JOB = null, asof = null, young = null;
@@ -413,9 +413,9 @@ function csOutbox(h) {
   S.slow = slowLink;
   S.lost = () => markFail();
   /** the page on screen shows a saved copy and newer numbers are here now (the slow answer came, or the server is back): draw it
-   *  again, or offer to when someone is in the middle of something */
+   *  again, or offer to when someone is in the middle of something (a video was started, however: a key, the headphones) */
   let newT = 0, used = false, offered = false;
-  for (const t of ["click", "input"]) document.addEventListener(t, e => { if (e.target.closest && e.target.closest("#app")) used = true; }, true);
+  for (const t of ["click", "input", "play"]) document.addEventListener(t, e => { if (e.target.closest && e.target.closest("#app")) used = true; }, true);
   function newer() {
     clearTimeout(newT);
     newT = setTimeout(() => {
@@ -1679,11 +1679,12 @@ function csOutbox(h) {
     }
     async function uninstallClient(b) {
       const st = S.status || {}, ins = st.install || {}, a = AUTOSTART[ins.autostart], n = unsent(st), by = clientBytes(st);
-      const dir = ins.data_dir || (st.storage || {}).data_dir;
+      const dir = ins.data_dir || (st.storage || {}).data_dir, oth = others(), on = oth.reduce((a, o) => a + o.n, 0);
+      const theirs = on ? ` ${andList(oth.map(o => `${o.n} by ${esc(o.name)}`))} only go out when ${oth.length === 1 ? "that person signs" : "they sign"} in here again.` : "";      // (Sync now sends one's own)
       const warn = del => del
-        ? (n ? `<b>${plural(n, "change")} made here ${n === 1 ? "hasn't" : "haven't"} reached the server yet: ${n === 1 ? "it's" : "they're"} lost.</b> ${st.online ? "To keep them, Cancel and use Sync now first." : "The server can't be reached right now to send them first."}`
+        ? (n ? `<b>${plural(n, "change")} made here ${n === 1 ? "hasn't" : "haven't"} reached the server yet: ${n === 1 ? "it's" : "they're"} lost.</b> ${!st.online ? "The server can't be reached right now to send them first." : n > on ? "To keep them, Cancel and use Sync now first." : ""}${theirs}`
           : "Nothing is waiting to be sent: the server has every change made here, and keeps its copy of everything.")
-        : (n ? `${plural(n, "change")} not sent yet ${n === 1 ? "stays" : "stay"} in the kept folder, but nothing sends ${n === 1 ? "it" : "them"} once the Client is gone.${st.online ? " Cancel and use Sync now first to send them." : ""}` : "The folder stays as it is; you can delete it later.");
+        : (n ? `${plural(n, "change")} not sent yet ${n === 1 ? "stays" : "stay"} in the kept folder, but nothing sends ${n === 1 ? "it" : "them"} once the Client is gone.${st.online && n > on ? " Cancel and use Sync now first to send them." : ""}${theirs}` : "The folder stays as it is; you can delete it later.");
       const v = await CS.ask({ title: "Uninstall the Cyber-Scout Client?", ok: "Uninstall", danger: true,
         html: `<p>This removes from this computer:</p><ul class="cx-bul">${a ? `<li>${a.item}, so it stops starting ${a.when.replace(/^when you next /, "when you ")}</li>` : ""}
             <li>the program${ins.program ? `: <span class="code">${esc(ins.program)}</span>` : ""}</li></ul>

@@ -97,8 +97,8 @@ the robot, and carries an uncertainty that grows with distance.
 
 * **By itself.** Every minute the worker looks for a stream or file with enough recording and no camera yet, and works out the camera,
   the boxes and whether it is a program feed (section 12). A *good* result is used at once and marked as not checked by a person, who can
-  press **Looks right**, **Adjust** or **Undo**. An admin can switch the "at once" off. A better clip may later replace an unchecked
-  result, but never one a person checked or undid.
+  press **Looks right**, **Adjust** or **Undo**. An admin can switch the "at once" off. A match clip may later replace an unchecked
+  result, but only with a good one, and never what a person checked or undid. Boxes somebody drew or saved stay as they are.
 * **By hand**, in three steps: *Read the video* (AprilTags in several frames, a first fit), *Check the picture* (the field drawn over
   the frame; click field points and lines where tags are missing), *Save*.
 
@@ -154,7 +154,8 @@ moving at once; the usual start of that channel's videos (from three earlier mat
 
 [`ocr.py`](../../live/ocr.py) never reads text freely. It asks how well a crop fits each of the *six* numbers in this match (PP-OCRv3, also upside down and
 tilted). At most three robots a frame are read, each about every 0.3 seconds. Each read has a score and its lead over the second-best
-number; weak or close reads count less.
+number; weak or close reads count less. A team with a letter (9990B) is also recognised by its number alone, unless 9990 plays in the
+same match.
 
 The same crops are compared with every team at the event. That is used only to notice a wrong video or a substitute robot.
 
@@ -359,7 +360,8 @@ Run from the repo with the pipeline's Python packages. None is needed for normal
 | `python live/overlay.py VIDEO.mp4 SITE.json SHOTS.json CAMERA.json MATCH.json OUT.mp4` | a video with everything drawn on it (SITE: the match file of the site; MATCH: the one in `matches/`) |
 
 Keys are full match keys, such as `2026wasam_qm12`. Training the detector is in [`live/train/README.md`](../../live/train/README.md); a new
-`robot.onnx` is used from the next match on, without a restart.
+`robot.onnx` (Admin, Status, **Upload robot.onnx**) is used from the next match on, without a restart. A damaged file is refused, and
+tracking waits for a whole one.
 
 **Tuning.** The constants are at the top of each module, most with the reason for their value; many can be set from the environment. Try a change
 on a few matches with `reprocess.py` and compare with TBA's counts before an event depends on it.

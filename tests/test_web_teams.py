@@ -252,3 +252,14 @@ def test_a_refresh_never_closes_an_open_sheet():
         for line in f.read_text().splitlines():
             if "setInterval(" in line and re.search(r"\broute\((false)?\)", line):
                 assert "dialog[open]" in line, f"{f.name}: {line.strip()[:120]}"
+
+
+def test_how_much_a_robot_keeps_is_said_only_from_three_defended_moments():
+    def says(n, tested):
+        sp = {"defense": {"received": {"n": n, "tested": tested, "ratio": .4 if tested else None, "ci": [.1, .9]}}}
+        return run(f"""let d; document.createElement = () => ({{ dataset: {{}} }}); teamBlocks({{ append: x => {{ d = x; }} }}, {{ SP: {json.dumps(sp)}, D: {{ team: 'frc1' }}, tk: 'frc2', R: {{ number: 2 }}, cov: {{ n: 5 }}, ev: '{EV}' }}, ['defend']);
+            return d.innerHTML.replace(/<[^>]*>/g, '');""", web=("quant.js",))
+    assert "kept 40% of its usual scoring (3 times" in says(4, 3)
+    for n, t, more in ((5, 2, ", twice with points at stake"), (4, 1, ", once with points at stake"), (2, 2, ""), (3, 0, "")):
+        s = says(n, t)
+        assert "%" not in s and f"Seen defended {n} times{more}: too little to say how much it helps." in s

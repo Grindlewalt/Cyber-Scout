@@ -855,7 +855,7 @@ async function analyzePage(ev, key) {
 
   // ---- transport
   const step = n => { if (vid) vid.pause(); seek((Math.round(curT() * PL.FPS) + n) / PL.FPS + 0.002); };
-  const togglePlay = () => { S.run = true; if (vid) { vid.paused ? vid.play().catch(() => { }) : vid.pause(); } else { clock.playing = !clock.playing; clock.last = performance.now(); loop(); } updPlay(); };
+  const togglePlay = () => { S.run = true; if (vid) { vid.paused ? vid.play().catch(() => { }) : vid.pause(); } else { clock.playing = !clock.playing; clock.last = performance.now(); if (clock.playing) stageEl.dispatchEvent(new Event("play")); loop(); } updPlay(); };      // ("play", as a video says it: sync.js leaves the page alone then)
   const updPlay = () => { const pl = vid ? !vid.paused : clock.playing, b = $("bPlay"); if (!b) return; b.innerHTML = pl ? PAUSE_I : PLAY_I; b.setAttribute("aria-label", pl ? "Pause" : "Play"); };
   $("bPlay").onclick = togglePlay; $("bBack").onclick = () => step(-1); $("bFwd").onclick = () => step(1);
   const jump = s => { S.run = true; seek(curT() + s); };

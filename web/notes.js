@@ -439,7 +439,14 @@
       try { S.ov = await CS.app("GET", `${base}/overrides`); S.loadErr = null; }
       catch (e) { S.ov = null; S.loadErr = e.status === 404 ? null : !e.status || e.status >= 502 || (e.data && e.data.offline)
         ? "Not connected: the fixes already on the server show here once it can be reached." : errMsg(e); }
-      draw();
+      draw(); show();
+    }
+    /** after a tap on the button: the form into view and its first list under the thumb, once it is drawn (what was fixed before is read first) */
+    function show() {
+      const s = S.show && S.open && el.querySelector("select"); if (!s) return;
+      S.show = false; const r = el.getBoundingClientRect();
+      if (r.top < 60 || r.bottom > innerHeight - 70) el.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      s.focus({ preventScroll: true });
     }
     // fixes for this match still in the outbox (saved offline): listed as "waiting to send" (CLIENT-13)
     const queuedFix = () => CS.sync ? CS.sync.pending(it => it.path === `${base}/overrides/${encodeURIComponent(match)}`) : [];
@@ -528,7 +535,7 @@
       await load();
     }
     return {
-      open(opener) { S.open = true; S.opener = opener || null; S.msg = null; if (S.ov) draw(); else load(); setTimeout(() => { el.scrollIntoView({ block: "nearest" }); const s = el.querySelector("select"); if (s) s.focus(); }, 0); },
+      open(opener) { S.open = true; S.opener = opener || null; S.msg = null; S.show = true; if (S.ov) { draw(); show(); } else load(); },
       toggle(opener) { if (S.open) { S.open = false; draw(); } else this.open(opener); },
     };
   }

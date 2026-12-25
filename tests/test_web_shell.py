@@ -362,3 +362,54 @@ def test_downloads_and_writes_are_left_to_the_browser():
 def test_when_the_page_knows_the_server_is_gone_its_files_come_at_once():
     o = sw(f"{COPY} net(() => null); message({{type: 'lost'}}); o.a = await ask('{D}'); o.s = await ask('app/v1/session'); return o")
     assert o["a"]["src"] == "stale" and o["a"]["ms"] == 0 and o["s"]["ms"] == 1000
+
+
+@node
+def test_newer_numbers_never_take_a_running_video_away():
+    """the page redraws itself when the server is back, unless somebody is in the middle of something: watching counts, however the
+    video was started (the space key, the headphones)"""
+    def back(then):
+        return run(f"""(async () => {{ const seen = [], h = o => ({{status: 200, headers: new Headers(o)}});
+            document.querySelector = () => null; document.fullscreenElement = null; document.activeElement = null; document.hidden = false; navigator.onLine = true; CS.user = {{id: 1, role: 'scout'}}; await CS.sync.ready; let n = 0; route = () => {{ n++; }}; const mk = document.createElement; document.createElement = () => {{ const e = mk(); seen.push(e); return e; }}; await new Promise(r => setTimeout(r, 50)); n = 0;
+            const inApp = {{closest: () => true}}; {then}
+            CS.sync.seen('x', h({{'x-cs-src': 'offline', 'x-cs-at': String(Date.now() - 36e5)}})); CS.sync.seen('x', h({{}})); await new Promise(r => setTimeout(r, 700)); return [n, seen.filter(e => /Newer numbers/.test(e.innerHTML)).length]; }})()""", ("app.js", "sync.js"))
+    assert back("") == [1, 0]
+    assert back("heard.play.forEach(f => f({target: inApp}));") == [0, 1]
+
+
+@node
+def test_a_team_number_with_a_letter_is_no_competition():
+    seen = run("['2026wamil', '9990b', '99901', '2026a1'].map(t => EVK.test(t))")
+    assert seen == [True, False, False, True]
+    pats = re.findall(r"EVK(?:_RE)? = (/.+?/);", (WEB / "app.js").read_text() + (WEB / "sync.js").read_text())
+    assert len(pats) == 2 and len(set(pats)) == 1
+
+
+@node
+def test_commands_are_written_the_way_this_server_knows_them():
+    """only updated from the web: there is no short `cyber-scout`, and GET admin/update says what to type"""
+    said = run("""(() => { const was = [CS.cmd('cyber-scout doctor'), CS.noCmd('p', 'x')]; const b = {dataset: {cmd: 'cyber-scout doctor'}}, el = {querySelector: () => b}, gone = []; let hint = 1;
+        document.querySelectorAll = q => q === '.cs-cmd' ? [el] : q === '[data-nocmd]' ? [{remove() { hint = 0; }}] : [];
+        CS.setCommand(null); CS.setCommand('bash /srv/$& x/cyber-scout'); return [...was, el.innerHTML, hint, CS.cmd('cyber-scout logs worker'), CS.cmd('sudo ./app/x.sh'), CS.noCmd('p', 'x')]; })()""")
+    assert ">cyber-scout doctor<" in said[0] and "No such command?" in said[1]
+    assert ">bash /srv/$&#38; x/cyber-scout doctor<" in said[2].replace("&amp;", "&#38;") and said[3] == 0
+    assert "x/cyber-scout logs worker" in said[4] and ">sudo ./app/x.sh<" in said[5] and said[6] == ""
+
+
+@node
+@pytest.mark.parametrize("ranks,asked", [({"teams": [], "district": None}, []), (None, []), ({"teams": [], "district": "2026pnw"}, ["selection/index.json", "selection.json"])])
+def test_alliance_odds_are_only_looked_for_at_district_events(ranks, asked):
+    api = {k: v for k, v in {**API, f"{EV}/rankings.json": ranks}.items() if v is not None}
+    got = run(f"(async () => {{ const a = CS.hasOdds('{EV}'); await new Promise(r => setTimeout(r, 1700)); return [a, fetched]; }})()", ("app.js", "quant.js", "rankings.js"), api=api)
+    assert got[0] is False and [u.split(f"{EV}/")[1] for u in got[1] if "selection" in u] == asked
+
+
+@node
+def test_the_form_to_fix_a_robot_comes_into_view_once_it_is_drawn():
+    """what was fixed before is read first: on a slow connection the form is drawn a second after the tap"""
+    log = run("""(async () => { CS.platform = true; CS.user = {id: 1, role: 'admin'}; const log = []; let html = '', go; const nop = () => ({});
+        const el = {hidden: true, isConnected: true, contains: () => false, set innerHTML(v) { html = v; if (v) log.push('drawn'); }, get innerHTML() { return html; }, querySelectorAll: () => [], getBoundingClientRect: () => ({top: 700, bottom: 1200}),
+          querySelector: q => q === 'select' ? (html ? {focus: o => log.push('focus ' + o.preventScroll)} : null) : {}, scrollIntoView: o => log.push('scroll ' + o.block)};
+        CS.app = () => new Promise(r => { go = r; }); const f = CS.idFix.mount(el, '2026wamil', '2026wamil_qm3', [{idx: 0, alliance: 'red', team: 'frc1', label: '1', color: 'red'}], {red: ['frc1'], blue: []});
+        f.open(); await new Promise(r => setTimeout(r, 30)); log.push('answer'); go({overrides: {}, pending: [], mode: 'direct'}); await new Promise(r => setTimeout(r, 30)); return log; })()""", ("app.js", "setup.js", "notes.js"))
+    assert log == ["answer", "drawn", "scroll start", "focus true"]

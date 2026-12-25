@@ -10,8 +10,8 @@ the server doesn't answer, and hold changes until it does. Three parts keep this
           (the same web app, a full copy, optional tracking)
 ```
 
-Rules for all of them: **reading never waits for the network** when a copy is there, a copy says from when it is, a change made
-offline is **sent once and in order**, and two people's changes are never mixed without asking.
+Rules for all of them: **reading never waits for the network** when a copy is there, a copy says from when it is, a change is
+**sent once, and only as the person who made it**, and two people's changes are never mixed without asking.
 
 ## 1. Server
 
@@ -55,14 +55,20 @@ A laptop program ([client/README.md](../client/README.md)): a local server that 
 * **Reading.** `/api/` and `/media/` come from its folder, `/app/v1/` goes to the server. With a copy of the answer at hand it
   waits 4 seconds for the server, then uses the copy. Without one it answers 503 `{"offline": true}`.
 * **Writing.** Every change first goes into an outbox on disk, with a key. The page gets the server's real answer if it comes
-  within 20 seconds, otherwise `202 {"queued": true, "id", "key"}`. Changes are sent in order and only to the server they were
-  made for.
+  within 20 seconds, otherwise `202 {"queued": true, "id", "key"}`. Changes are sent in order, only to the server they were
+  made for, and only while the person who made them is signed in. A picklist saved offline is moved onto what the save before it
+  left behind.
+* **Can't be kept:** with nobody signed in a change is refused (401); after a session ran out it still waits for that person.
+  With a full disk it is sent directly if the server answers, else 507.
 * **Never queued:** signing in and out, passwords, set-up, making keys.
 * **Keeping up.** A look at the server every 15 seconds, a full round every minute: events, lists, bundles of at most 32 MB,
   videos if wanted, the web app's own files. At most two downloads at a time, so clicks never wait behind them.
 * **Several addresses.** The server tells its Clients all its addresses. If the usual one doesn't answer, the Client tries the
   others, and goes back every 2 minutes to see whether the first works again. An http address is only used when the usual one is
-  http.
+  http, and next to a Tailscale one only if it is a Tailscale address too.
+* **Another server** is only taken from a person: `PUT config` with an address that isn't one of this server's answers 409 and
+  changes nothing, unless it says `confirm: true`. The page sends that after somebody pressed the button. A link only fills in the
+  field.
 * **The session** stays in the Client; the page never sees it. When the server ends it, the copy stays and the page asks to sign
   in again. When the account was disabled, the copy is deleted.
 * **Helping** with tracking or recording is separate and uses its own token: [client/README.md](../client/README.md).
@@ -72,7 +78,7 @@ exist only there and need the Client's own cookie:
 
 | `/client/v1/` | |
 |---|---|
-| `status`, `config`, `test`, `sync` | state and settings, try an address, sync now |
+| `status`, `config`, `test`, `sync` | state and settings, try an address, sync now. In `status`: `outbox` waiting changes of the person signed in, `outbox_others` of other people (`[{name, n}]`), `outbox_held` for another server (`[{server, n}]`) |
 | `login`, `login-key`, `logout` | sign the Client in or out |
 | `outbox`, `outbox/<id>` | waiting changes; DELETE drops one |
 | `events/<ev>` | DELETE removes the copy of an event that is no longer synced |
@@ -81,9 +87,10 @@ exist only there and need the Client's own cookie:
 
 ## 3. Browser
 
-`web/sw.js` answers requests, `web/sync.js` keeps the copies and the outbox. Both work only on https (or localhost), a rule of
-browsers. On a plain http address there are no copies, changes still wait in the open page, and a phone gets a button that takes
-it to the https address signed in, if the server has one ([guide/deploy.md](guide/deploy.md)).
+`web/sw.js` answers requests, `web/sync.js` keeps the copies and the outbox; the outbox code at its top runs in both. Copies and
+`sw.js` work only on https (or localhost), a rule of browsers. On a plain http address there are no copies, changes are still kept and
+sent by the open page, and a phone gets a button that takes it to the https address signed in, if the server has one
+([guide/deploy.md](guide/deploy.md)).
 
 ### What is kept
 
@@ -111,25 +118,33 @@ After a request without any answer, the next minute doesn't wait again for files
 headers `x-cs-src` (`offline` or `stale`) and `x-cs-at` (when it was fetched), which become "Saved copy" with its time.
 
 Worker and page talk by message. To the worker: `warm`, `clear-data`, `online`, `lost`, `flush`. From it: `cs-data` (something
-newer is here), `cs-net`, `cs-outbox`.
+newer is here), `cs-net`, `cs-outbox`, `cs-release` (the server has a new version of the app; the next page opens with it).
 
 ### Writing
 
 Notes, picklists, robot fixes and decisions on them go into the outbox first and then out; after 2 seconds the page goes on and
 the change waits. Everything else needs the server.
 
-* The key stays the same through every try, so nothing happens twice. Where the browser allows it, the outbox is also sent with
-  the app closed (Background Sync).
-* A new save of a picklist replaces an earlier one that was never tried. When one is accepted **as it was sent**, later waiting
-  saves are moved onto the new version. If the server merged somebody else's marks into it, they aren't, or those marks would be
-  lost.
-* **Conflicts.** *Taken* marks and tiers are merged by the server, team by team. If two people changed stars, do-not-pick, order
-  or weights, the connection sheet shows both with what each choice drops: **Save mine over theirs** (theirs stays in the
-  versions) or **Use theirs**.
+* **Written down first, then sent**, under one key through every try, so nothing happens twice. Once it went out it is never
+  edited. Two tabs and the worker never take the same change. Where the browser allows it, the outbox is also sent with the app
+  closed (Background Sync).
+* **It belongs to the person who made it.** It goes out only while they are signed in, with the token of their own session.
+  Somebody else on the same device sees "1 change by X waits on this computer" and is not held up by it. With nobody signed in
+  nothing can be changed.
+* **Order:** changes to the same thing go one after the other; other things don't wait for them. After a failed try the pause grows
+  from 2 seconds to 5 minutes, or is as long as the server asks (429).
+* **Picklists** are sent as steps (star 2910 on, move 4911 up). What goes out is always the newest list the server told us, with
+  these steps on it, so nobody's marks get lost. A new save joins an earlier one only if that one was never sent.
+* **Conflicts.** On a 409 the steps are done again on their list. Only if both people replaced the order or the weights does a
+  strategist choose: **Save mine over theirs** (theirs stays in the versions) or **Use theirs**. A save that waited in a
+  Client has no steps: there the choice also comes when both changed stars or do-not-pick.
+* **A device that can't store it** (full, or a private window): the open page keeps the change, says so, and warns before it is closed.
 
 ### Signed out
 
-* **By the person, offline:** the device forgets at once and tells the server (`cs:bye`) before it asks who is signed in again.
+* **By the person:** what this device kept for them goes: notes, picklist, compared teams, odds, the automatic copy. An event saved by
+  hand stays, and so do their waiting changes, under their name. The same goes when another person signs in. Signed out offline, the
+  device tells the server later (`cs:bye`), before it asks who is signed in.
 * **By time or a new password:** the copy stays, with a bar "Sign in to sync". Waiting changes stay too.
 * **Account disabled or deleted:** the server says so (`"ended": "disabled"`), and the copies are deleted.
 

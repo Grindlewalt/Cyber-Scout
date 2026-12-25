@@ -167,10 +167,6 @@ function covPill(c, opts = {}) {
   const ks = (c.keys || []).map(shortKey).join(", ");
   return `<span class="sc-cov ${c.tier}"${tipA(`Verified video matches (v2 tracker, identity ≥ 60%): ${ks}${c.of ? ` of ${c.of} played` : ""}.${c.tier === "grey" ? " Fewer than 3: treat video numbers as anecdotes." : ""}`, true)}>${opts.short ? `${c.n}${c.of ? "/" + c.of : ""}` : `video ${c.n}${c.of ? "/" + c.of : ""} · last ${shortKey(c.last)}`}</span>`;
 }
-const FLAG_TXT = { auto_not_tracked: ["auto not tracked", "warn"], video_higher: ["video higher", "good"], video_lower: ["video lower?", "grey"], lower_bound: ["≥ floor", "grey"], over: ["scaled to TBA", "grey"], no_reconciled: ["video doesn't match the score", "grey"] };
-function flagChips(row, only) {
-  return (row && row.flags || []).filter(f => !only || only.includes(f.k)).map(f => `<span class="sc-flag ${(FLAG_TXT[f.k] || [])[1] || ""}"${tipA(f.text || (FLAG_TXT[f.k] || [f.k])[0], true)}>${esc((FLAG_TXT[f.k] || [f.k])[0])}</span>`).join(" ");
-}
 /** "End-of-event data" once the competition is over, else "Latest data": everything posted so far (never the replay time) */
 function latestLabel(ev) {
   ev = ev || location.hash.replace(/^#\/?/, "").split("/")[0];
@@ -768,20 +764,35 @@ const downSig = x => { const d = workerDown(x); return d ? (d.never ? "never" : 
 /** "last reported 12 min ago" / "hasn't reported since the server started 15 min ago" */
 const downWhen = d => d.never ? `hasn't reported since the server started ${esc(sinceTxt(Date.now() / 1000 - (d.quiet_s || 0)))}`
   : `last reported ${esc(sinceTxt(d.since))}`;
+/** a command to type on the server, with a button that copies it. The short name `cyber-scout` only exists where the installer
+ *  could make it: a server that was only ever updated from the web says in GET admin/update what to type instead (`command`) */
+let cmdIs = "", cmdAsked = false;
+const cmdText = x => cmdIs ? x.replace(/^cyber-scout(?= |$)/, () => cmdIs) : x;
+const cmdIn = x => `<span class="code">${esc(cmdText(x))}</span><button type="button" data-cmd="${esc(x)}" aria-label="Copy ${esc(cmdText(x))}" title="Copy">${CS.icon("copy")}</button>`;
+const CMD = CS.cmd = x => { askCmd(); return `<span class="cs-cmd">${cmdIn(x)}</span>`; };
+document.addEventListener("click", e => { const b = e.target.closest && e.target.closest("[data-cmd]"); if (b) CS.copy(cmdText(b.dataset.cmd), b); });
+/** the first command an admin sees: ask how it is called here, and put it right where it already stands */
+function askCmd() {
+  if (cmdAsked || !(CS.platform && CS.user && CS.can("admin"))) return;
+  cmdAsked = true;
+  setTimeout(() => { if (!cmdIs) CS.app("GET", "admin/update").then(st => CS.setCommand(st && st.command), () => { cmdAsked = false; }); }, 1500);
+}
+CS.setCommand = c => {
+  if (typeof c !== "string" || !c || c === cmdIs) return;
+  cmdIs = c;
+  document.querySelectorAll(".cs-cmd").forEach(el => { const b = el.querySelector("[data-cmd]"); if (b) el.innerHTML = cmdIn(b.dataset.cmd); });
+  document.querySelectorAll("[data-nocmd]").forEach(el => el.remove());
+};
+/** the way out while nobody knows whether the short name is there, in a paragraph (or span) of the page's own class */
+CS.noCmd = (tag, cls) => cmdIs ? "" : `<${tag} class="${cls}" data-nocmd><b>No such command?</b> In the Cyber-Scout folder on the server, type <span class="code">bash app/deploy/cyber-scout</span> instead of <span class="code">cyber-scout</span>. Running the installer once more adds the short name.</${tag}>`;
 /** what to check when the worker isn't running and the updater can't tell us why (no updater, or it runs normally) */
-/** a command to type on the server, with a button that copies it */
-const CMD = CS.cmd = x => `<span class="cs-cmd"><span class="code">${esc(x)}</span><button type="button" data-cmd="${esc(x)}" aria-label="Copy ${esc(x)}" title="Copy">${CS.icon("copy")}</button></span>`;
-document.addEventListener("click", e => { const b = e.target.closest && e.target.closest("[data-cmd]"); if (b) CS.copy(b.dataset.cmd, b); });
-/** for a server that was set up before there was a cyber-scout command and only ever updated from the web: the file is there, the
- *  short name isn't (the installer makes that one) */
-CS.noCmd = `<b>No such command?</b> In the Cyber-Scout folder on the server, type <span class="code">bash app/deploy/cyber-scout</span> instead of <span class="code">cyber-scout</span>. Running the installer once more adds the short name.`;
-const DOWN_FIX = `On the server, in a terminal: ${CMD("cyber-scout doctor")} checks everything and says how to fix it.`;
-const DOWN_HOW = `<span class="hl"><b>On the server, in a terminal:</b></span>
+const downFix = () => `On the server, in a terminal: ${CMD("cyber-scout doctor")} checks everything and says how to fix it.`;
+const downHow = () => `<span class="hl"><b>On the server, in a terminal:</b></span>
   <span class="hl">${CMD("cyber-scout doctor")} checks everything and says how to fix what is wrong.</span>
   <span class="hl">${CMD("cyber-scout logs worker")} shows why it stopped.</span>
   <span class="hl">${CMD("cyber-scout restart worker")} starts it again.</span>
   <span class="hl"><b>Common cause:</b> Docker can't use the graphics card any more, often after an update and a reboot. Running the installer again tests every card and picks the ones that work.</span>
-  <span class="hl">${CS.noCmd}</span>`;
+  ${CS.noCmd("span", "hl")}`;
 CS.setProcessing = p => {
   const v = p && typeof p === "object" ? { paused: p.paused ?? null, paused_by: p.paused_by ?? null, worker_seen: p.worker_seen ?? null, reason: p.reason ?? null, why: p.why ?? null, worker_down: p.worker_down, worker: p.worker ?? null } : null;
   const sig = x => x ? [x.paused, x.reason, downSig(x), x.worker && x.worker.state].join("|") : "";
@@ -825,7 +836,7 @@ function downNotice(d, admin) {
   const dk = d.docker, pb = dk && dk.problem;
   const lead = `<b>This server's tracker isn't running</b> (it ${downWhen(d)}). No new results, video or tracking until it does. <a href="#/machines/log/worker">See its log</a>.`;
   if (pb) return `${lead}<div class="gn-why"><b>Why:</b> ${esc(pb.why)}</div><div class="gn-why"><b>Fix:</b> ${esc(pb.fix)}</div>${dk.error || dk.log ? `<details class="gn-raw"><summary>What Docker said</summary><span class="code">${esc(dk.error || dk.log)}</span></details>` : ""}`;
-  return `${lead}${dk && dk.state === "running" ? " Docker says its container is running, so it's stuck or can't write to the data folder." : ""} ${DOWN_FIX} ${CS.help(DOWN_HOW, "What to check")}`;
+  return `${lead}${dk && dk.state === "running" ? " Docker says its container is running, so it's stuck or can't write to the data folder." : ""} ${downFix()} ${CS.help(downHow(), "What to check")}`;
 }
 
 /** draw a part of the shell only when it changed: a redraw takes the keyboard's place away from whoever is on a button in it */
@@ -1086,7 +1097,7 @@ function buildStall(admin) {
   if (pr && pr.paused) return `Processing is paused on the server, so no pages are built right now. ${admin ? `Turn it back on to build them. ${CS.help(PAUSE_HOW, "How to turn processing back on")}` : "Ask an admin to turn processing back on."}`;
   if (pr && pr.reason === "no_key") return admin ? `The server has no TBA key yet: <a href="#/admin/settings">set it in Admin → Settings</a>.` : "The server isn't set up yet (no TBA key): ask an admin.";
   const down = workerDown(pr);
-  if (down) return `This server's tracker isn't running (it ${downWhen(down)}), so nothing new is built. ${admin ? `<a href="#/machines/log/worker">See its log</a>. ${down.docker && down.docker.problem ? esc(down.docker.problem.why) + " " + esc(down.docker.problem.fix) : `${DOWN_FIX} ${CS.help(DOWN_HOW, "What to check")}`}` : "Ask an admin to check the server."}`;
+  if (down) return `This server's tracker isn't running (it ${downWhen(down)}), so nothing new is built. ${admin ? `<a href="#/machines/log/worker">See its log</a>. ${down.docker && down.docker.problem ? esc(down.docker.problem.why) + " " + esc(down.docker.problem.fix) : `${downFix()} ${CS.help(downHow(), "What to check")}`}` : "Ask an admin to check the server."}`;
   return "";
 }
 CS.buildStall = buildStall;

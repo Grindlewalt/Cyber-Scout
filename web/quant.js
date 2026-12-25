@@ -463,7 +463,7 @@ const TB = {
     const df = (C.SP && C.SP.defense) || {}, r = df.received || {}, us = C.tk === C.D.team, n = C.R.number;
     const all = (df.advice || []).map(adviceText), tips = all.filter(t => !/^Undefended/.test(t)), base = all.find(t => /^Undefended/.test(t));
     el.innerHTML = `${tips.length ? `<ul class="tp-adv">${tips.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : `<p class="tp-none">${C.cov.n ? "Nothing on video yet that says how to stop it." : noVideo(C)}</p>`}
-      <p class="tp-say" style="margin-top:var(--sp-3)">${r.ratio != null && r.tested ? `While defended it kept <b>${pct(r.ratio)}</b> of its usual scoring (${many(r.tested, "time")}${r.ci ? `, could be ${pct(r.ci[0])} to ${pct(r.ci[1])}` : ""}). <span class="tp-tag">assumption, not measured</span> ${CS.help(CS.terms.assumption.how, "About assumptions")}` : r.n ? `Seen defended ${many(r.n, "time")}: too little to say how much it helps.` : C.cov.n ? "Nobody has been seen defending it." : ""}</p>
+      <p class="tp-say" style="margin-top:var(--sp-3)">${r.ratio != null && r.tested >= 3 ? `While defended it kept <b>${pct(r.ratio)}</b> of its usual scoring (${many(r.tested, "time")}${r.ci ? `, could be ${pct(r.ci[0])} to ${pct(r.ci[1])}` : ""}). <span class="tp-tag">assumption, not measured</span> ${CS.help(CS.terms.assumption.how, "About assumptions")}` : r.n ? `Seen defended ${many(r.n, "time")}${r.tested && r.tested < r.n ? `, ${r.tested === 1 ? "once" : "twice"} with points at stake` : ""}: too little to say how much it helps.` : C.cov.n ? "Nobody has been seen defending it." : ""}</p>
       ${base ? `<p class="tp-say muted">${esc(base)}</p>` : ""}${us ? "" : `<div class="actrow" style="margin-top:var(--sp-3)"><a class="cmp-btn primary" href="#/${C.ev}/selection/defense/${C.tk}">Full plan to defend ${n}</a></div>`}`;
   },
   lanes(el, C) {
@@ -544,7 +544,7 @@ async function teamPage(ev, tk, sec) {
   const here = CS.here();
   crumbs([[ev, `#/${ev}`], ["Teams", `#/${ev}/teams`], [num(tk)]]);                // this page's title even if its data fails to load (MATCH-8)
   const [C, b] = await Promise.all([teamCtx(ev, tk), CS.teamBrief(ev, tk)]); if (!here()) return;
-  const { D, R } = C, us = tk === D.team; b.flags = dataFlags(C.sc).map(f => f.text);
+  const { D, R } = C, us = tk === D.team;
   crumbs([[D.e.name || ev, `#/${ev}`], ["Teams", `#/${ev}/teams`], [`${R.number}${R.nickname ? " · " + R.nickname : ""}`]]); $updated.textContent = "";
   if (!tpOpen) tpOpen = new Set(matchMedia("(min-width: 1100px)").matches ? ["matches", "scoring"] : []);
   if (sec) tpOpen.add(sec);

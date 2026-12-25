@@ -127,3 +127,25 @@ def test_adding_a_machine_without_the_program_shows_only_that_and_makes_no_line(
     assert "<form" not in sheets[0] and "works once" not in sheets[0] and "Waiting" not in sheets[0]
     _, sheets, _ = machines_page(d, "add", "https://scout.example.org/downloads")
     assert len(sheets) == 1 and "<form" in sheets[0]
+
+
+def _before_restart(machines, press):
+    """What the question before a restart says: {updates page or server settings, the button pressed} with these machines."""
+    st = {"installed": True, "state": "idle", "pending": None, "progress": [], "changelog": [{"short": "abc1234", "sha": "abc1234f", "subject": "x", "date": 1000}], "current": {"short": "1111111", "sha": "1", "date": 900},
+          "latest": {"short": "abc1234", "sha": "abc1234f", "date": 1000}, "previous": {"short": "0000000", "sha": "0", "subject": "older"}, "checked_at": 1000}
+    return run(f"""(async () => {{ const all = [], asked = [], stub = () => {{ const q = {{}}, e = {{dataset: {{}}, style: {{}}, innerHTML: '', isConnected: true, querySelector: s => q[s] = q[s] || stub(), querySelectorAll: () => [], setAttribute() {{ }}, addEventListener() {{ }}, append() {{ }}, insertAdjacentHTML() {{ }}, scrollIntoView() {{ }}, parentElement: {{ }}, classList: {{add() {{ }}, toggle() {{ }}}}}}; all.push(e); return e; }};
+        CS.platform = true; CS.user = {{id: 1, role: 'admin'}}; CS.healthList = () => {{ }}; globalThis.confirm = m => {{ asked.push(m); return false; }}; $app.querySelector = () => stub(); $app.querySelectorAll = () => [];
+        document.getElementById = () => stub(); await CS.globalRoutes.admin('status'); await new Promise(r => setTimeout(r, 50));
+        const b = {{dataset: {{u: '{press}'}}, disabled: false}}; for (const e of all) if (e.onclick) await e.onclick({{target: {{closest: () => b}}}}); return [asked, b.disabled, fetched.filter(u => /update\\//.test(u))]; }})()""",
+               ("app.js", "setup.js", "admin.js"), api={"app/v1/admin/update": st, **({"app/v1/machines": {"machines": machines}} if machines is not None else {})})
+
+
+@node
+def test_a_restart_says_first_that_a_stream_is_being_recorded():
+    rec = {"id": "recorder", "kind": "recorder", "state": "working", "line": "Recording Alpha Regional"}
+    for press in ("apply", "rollback"):
+        asked, off, sent = _before_restart([rec], press)
+        assert len(asked) == 1 and asked[0].startswith("Alpha Regional is being recorded right now:") and "gap of about a minute" in asked[0] and not off and not sent
+        for quiet in ([{**rec, "state": "idle", "line": "Ready"}], [], None):       # (None: the machines can't be asked; the update still can)
+            asked, _, _ = _before_restart(quiet, press)
+            assert len(asked) == 1 and "being recorded" not in asked[0]

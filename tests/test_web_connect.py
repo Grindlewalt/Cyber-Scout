@@ -74,3 +74,25 @@ def test_a_link_changes_nothing_on_a_client_until_the_button_is_pressed(tmp_path
     assert d["mode"] == "client" and KEY in d["field"] and d["before"] == 0
     assert "192.168.1.20:7560" in d["says"] and "instead of scout.example.org" in d["says"] and "Stay signed in as Ana" in d["page"]
     assert [c[:2] for c in d["calls"]][:2] == [["POST", "test"], ["PUT", "config"]] and d["calls"][1][2] == {"server": SRV, "confirm": True}
+
+
+def test_uninstalling_counts_what_other_people_still_have_to_send():
+    """changes of somebody who isn't signed in now are on this computer too: they are never lost without a word"""
+    st = {"client": True, "server": HERE, "signed_in": True, "online": True, "user": {"id": 3, "display_name": "Ana", "role": "strategist"}, "outbox": 0,
+          "outbox_others": [{"name": "Ben <b>", "n": 2}], "install": {"autostart": None}, "storage": {}, "events": []}
+    run = """(async () => { let asked = "", press; CS.ask = async o => { asked = JSON.stringify(o) + (o.setup ? o.setup : ""); return null; }; await CS.sync.ready;
+      const nodes = {}, node = () => ({ innerHTML: "", value: "", dataset: {}, style: {}, isConnected: true, contains: () => false, setAttribute() { }, removeAttribute() { }, toggleAttribute() { }, addEventListener() { }, append() { }, querySelector: s => get(s), querySelectorAll: () => [] });
+      const get = s => nodes[s] = nodes[s] || node(), el = { ...node(), addEventListener: (t, f) => { if (t === "click") press = f; } }; CS.sync.mountSettings(el);
+      await press({ target: { closest: () => ({ dataset: { act: "uninstall" } }) } }); return [CS.sync.mode, asked]; })()"""
+    def says(**kw):
+        r = subprocess.run(["node", str(ROOT / "tests/fixtures/web_shell.cjs"), str(ROOT / "web"), run], capture_output=True, text=True, timeout=30,
+                           input=json.dumps({"files": ["app.js", "sync.js"], "api": {"client/v1/status": {**st, **kw}}}))
+        assert r.returncode == 0, r.stderr
+        mode, asked = json.loads(r.stdout)
+        assert mode == "client"
+        return asked
+    t = says()
+    assert "2 changes not sent yet stay" in t and "2 by Ben &lt;b&gt; only go out when that person signs in here again" in t and "Sync now" not in t
+    t = says(outbox=1)
+    assert "3 changes not sent yet" in t and "Sync now first" in t and "Ben" in t
+    assert "not sent yet" not in says(outbox_others=[])

@@ -324,3 +324,28 @@ def test_signing_out_takes_what_the_person_saw_off_the_device():
     eq(Object.keys(phone.ls).includes("cyberscout:picks:" + EV), true); await a.signOut();
     eq(Object.keys(phone.ls).filter(k => /^(cs:note|cs:odds|cyberscout:)/.test(k)), []);
     """)
+
+
+def test_we_are_never_our_own_pick_before_there_is_a_dashboard():
+    """a new competition has teams but no dashboard.json or schedule.json yet: which team is ours comes from the server's settings"""
+    js("""
+    globalThis.api = async p => { if (/event/.test(p)) return { teams: [1, 2, 9].map(n => ({ key: 'frc' + n, rank: null })), matches: [] }; throw new Error(p + ': 404'); };
+    const real = CS.app; CS.app = async (m, p) => p === 'settings' ? { team_number: 9 } : real(m, p);
+    let news = 0; document.addEventListener('cs:picklist', () => news++);
+    CS.pickOrder(EV); await sleep(30); eq(CS.pickOrder(EV).map(x => x.team).sort(), ['frc1', 'frc2'], 'not us'); eq(news >= 1, true, 'the page draws again');
+    eq(await CS.ourTeam(EV), 'frc9'); CS.app = async () => { throw new Error('down'); }; eq(await CS.ourTeam(EV), '', 'nobody can say');
+    globalThis.api = async p => ({ team: 'frc7' }); eq(await CS.ourTeam(EV), 'frc7', "the event's own file first");
+    """, "picks.js")
+
+
+def test_share_says_what_it_copied():
+    js("""
+    const said = [], copied = []; CS.toast = t => said.push(t); CS.platform = false; globalThis.matchMedia = () => ({ matches: false });
+    document.createElement = () => ({ setAttribute() {}, style: {}, select() { copied.push(this.value); }, setSelectionRange() {}, remove() {} }); document.body.appendChild = () => {}; document.execCommand = () => true;
+    const btn = w => { const lab = { innerHTML: 'Share', textContent: 'Share', offsetWidth: w, isConnected: true }; return { lab, isConnected: true, offsetHeight: 44, style: { height: '' }, querySelector: () => lab }; };
+    let b = btn(60); await CS.share({ title: 't', text: 'the plan', hash: '#/2026x/rankings' }, b); eq([b.lab.textContent, b.style.height], ['Text and link copied', '44px']); eq(copied.pop(), 'the plan\\nhttp://192.168.1.20:7560/#/2026x/rankings');
+    await sleep(2100); eq([b.lab.innerHTML, b.style.height], ['Share', ''], 'its own words again');
+    b = btn(60); await CS.share({ title: 't', hash: '#/2026x/rankings' }, b); eq(b.lab.textContent, 'Link copied');
+    b = btn(60); await CS.copy('x', b); eq(b.lab.textContent, 'Copied'); eq(said, []);
+    b = btn(1); await CS.share({ text: 'x' }, b); eq([b.lab.textContent, said], ['Share', ['Text and link copied.']], 'a phone shows only the icon: said beside it');
+    """, "pull.js")

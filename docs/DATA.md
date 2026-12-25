@@ -51,8 +51,9 @@ Only read: the Client replaces these files whenever the server has newer ones. C
 
 ## The files
 
-One folder per event. Team keys look like `frc2910`, match keys like `2026wasam_qm12`, times are seconds since 1970 (UTC).
-Every value can be `null`: there may be no video, no results yet, or too little of either.
+One folder per event. Team keys look like `frc2910` (a second robot at an offseason event: `frc9990B`), match keys like
+`2026wasam_qm12`, times are seconds since 1970 (UTC). Every value can be `null`: there may be no video, no results yet, or too
+little of either.
 
 | File | What is in it |
 |---|---|
@@ -69,14 +70,14 @@ Every value can be `null`: there may be no video, no results yet, or too little 
 
 | Field | Meaning |
 |---|---|
-| `team`, `number`, `nickname`, `rank` | `rank` is the official one |
+| `team`, `number`, `nickname`, `rank` | `number` is a number, or the text `"9990B"` for a team with a letter; `rank` is the official one |
 | `rating.blend`, `rating.sd` | "Our rating" in the app: points a match we expect from the robot, and how unsure that is (one standard deviation) |
 | `rating.auto`, `.teleop`, `.endgame` | The same, split up |
 | `rating.epa`, `.opr`, `.record`, `.p_top8` | EPA and OPR worked out from this event's results, the record, the chance to finish in the top 8 |
 | `coverage.n`, `.of`, `.tier` | Matches of this team we have good video of, matches it played; `grey` means too few to trust |
 | `video.made_pm` | FUEL scored per match on video |
 | `video.acc`, `.auto_made`, `.cycle_s`, `.speed_p95` | Share of shots that went in, FUEL in auto, seconds between volleys (**lower is better**), top speed in m/s |
-| `video.dead`, `video.stops_text` | Matches where the robot stood still and the score dropped; the stops in words |
+| `video.dead`, `video.stops_text` | Share of matches with a stop of 30 seconds or more without a shot or a pickup; every stop of 15 seconds or more, in words |
 | `video.def_matches`, `.def_secs` | Matches in which it played defense, and for how long in total |
 | `climb.rate`, `climb.n` | Climbs from the official results |
 | `flags[].text` | Warnings in plain words. Keep them next to the number they are about |
@@ -101,6 +102,9 @@ A video number is an object, not a plain number:
 
 For your own matches use `plans[]` in `dashboard.json`: `prediction.win_prob` is **your** chance, and
 `prediction.score.red` and `.blue` have `mean`, `lo` and `hi` (8 of 10 simulations fall between the last two).
+
+How much FUEL a bonus ranking point takes differs between events: `bonus_need` in `rankings.json` has `need`, and `need_basis`, which is
+`assumed` until the event's own results settle it.
 
 ## Before you trust a number
 

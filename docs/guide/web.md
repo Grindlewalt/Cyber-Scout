@@ -71,7 +71,7 @@ deploy still reaches everyone at the next load. The content rules allow scripts 
 | This device | `#/settings` | everyone | `settings.js` |
 | What the words mean | `#/words` | everyone | `app.js` |
 
-\* also in the phone's tab bar, next to **More**.
+\* also in the phone's tab bar, next to **More**. Scouts have Notes there instead of Picklist.
 
 Not in the menu:
 
@@ -98,10 +98,10 @@ So that two pages never say different things, each of these exists once:
 |---|---|---|
 | what matters about a match or team, in ten seconds | `brief.js` | `CS.matchBrief`, `CS.matchBriefEl`, `CS.matchBriefText`, `CS.teamBrief` |
 | the six robots of a match on the field, points per period | `matchfield.js` | `CS.matchField`, `CS.matchPeriods` |
-| the robots of a tracked match, how far to trust it, what was seen | `schedule.js` | `CS.matchRobots`, `CS.matchTrust`, `CS.matchSeenText` |
+| the robots of a tracked match, how far to trust it, what was seen; why a match isn't tracked | `schedule.js` | `CS.matchRobots`, `CS.matchTrust`, `CS.matchSeenText`, `CS.whyUntracked` |
 | every number of every team | `teams2.js` | `CS.teams.data`, `CS.teams.numbers`, `CS.teamGlance` |
-| the picklist: stars, order, do not pick, taken, reasons | `picks.js` | `CS.picks`, `CS.setPick`, `CS.pickButtons`, `CS.compare` |
-| notes and "Wrong team?" | `notes.js` | `CS.notes`, `CS.notesAdd`, `CS.idFix` |
+| the picklist: stars, do not pick, taken, reasons; the one order of picks; who is gone; alliance selection so far | `picks.js` | `CS.picks`, `CS.setPick`, `CS.pickButtons`, `CS.pickOrder`, `CS.gone`, `CS.draftBoard`, `CS.compare` |
+| notes and "Wrong team?" | `notes.js`, `schedule.js` | `CS.notes`, `CS.notesAdd`, `CS.idFix`, `CS.fixButton` |
 | is this competition ready, is the server well | `ready.js` | `CS.readiness`, `CS.readyStrip`, `CS.healthList` |
 | the machines | `machines.js` | `CS.machineLine`, `CS.installPick`, `CS.pauseAll` |
 | copy, share, print, spreadsheet, QR codes | `pull.js`, `qr.js` | `CS.copy`, `CS.share`, `CS.print`, `CS.csv`, `CS.qr` |
@@ -127,16 +127,20 @@ From `app.js`, used by every page:
 | `CS.safeHref`, `CS.mediaUrl` | links from data |
 | `num`, `pct`, `fx`, `CS.fmtWhen`, `CS.sentence` | team number, percent, decimals, times, a server message as a sentence |
 | `CS.help(html)`, `tipA(text)`, `CS.term(word)` | the "?" button, a short hint, a word of the glossary |
-| `idPill`, `covPill`, `CS.dataChip`, `flagChips` | how sure we are of a robot, how many matches a number rests on |
+| `idPill`, `covPill`, `CS.dataChip` | how sure we are of a robot, how many matches a number rests on |
 | `CS.sheet`, `CS.ask`, `CS.toast` | a panel, a question, a short message |
 | `CS.icon(name)` | icons |
+| `CS.cmd("cyber-scout ...")` | a command to type on the server, the way it is called there, with a Copy button |
 | `CS.asofGet(ev)`, `CS.asofSet` | the time looked back to |
 | `CS.processing`, `CS.workerDown()` | is tracking paused, is the worker gone |
 
 **Tables.** Wrap them in `.tablewrap` and give headers `data-pri`: columns that don't fit fold into the row's "more" part, least important first. Cells keep working when
 folded, so use delegated handlers.
 
-**Events on `window` or `document`:** `cs:route` (a page was opened), `cs:processing`, `cs:picklist`, `cs:compare`, `cs:notes`, `cs:outbox`, `cs:ready`, `cs:style`.
+**Events on `window` or `document`:** `cs:route` (a page was opened), `cs:processing`, `cs:picklist`, `cs:compare`, `cs:notes`, `cs:outbox` (what waits changed), `cs:sent` (a waiting change reached the server), `cs:ready`, `cs:style`.
+
+**Teams** are keys like `frc4911`. A second robot at an offseason event has a letter: `frc9990B`, and then `number` in the files is the
+text `"9990B"`. So sort and compare by key, not by `number`. Typing 9990B never finds 9990. `CS.teamKeyOf` turns what people type into a key.
 
 ---
 
@@ -146,7 +150,9 @@ folded, so use delegated handlers.
 (account, TBA key, team, done).
 
 `viewer < scout < strategist < admin`. `CS.can("strategist")` hides controls; the server checks again, and only that counts ([security.md](security.md)).
-Risky admin actions ask for the password again (`CS.reauth`).
+
+**Somebody who came by link** has no password yet (`CS.user.password_set` is false). My account sets the first one without asking for an old one, and signing out asks first: only a new link
+lets them back in.
 
 **Another device** joins with a link or QR code (`CS.addDevice`). The key is in the part of the link after `#`, which browsers don't send to servers.
 
@@ -160,6 +166,7 @@ Details and guarantees: [SYNC.md](../SYNC.md).
   age. The API is never stored there. Browsers allow service workers only on HTTPS or `localhost`.
 * **What is kept**: the main files of the competition on screen, by themselves (about 1 MB), or everything with **Save this event** on This device.
 * **Changes** (`sync.js`): notes, picklist and robot fixes go into an outbox in the browser first, then to the server, each with a key so none is applied twice. After two seconds without an answer the page carries on, and the change is sent later.
+  Each belongs to the person who made it. A picklist change is kept as steps and done again on the newest list. The page and the service worker run the same code for this: `sw.js` loads `sync.js` and `picks.js`.
 * **In a Client**, the laptop's own program does all this for every browser on it, and `CS.sync.mode` is `"client"`.
 
 ---
@@ -173,12 +180,14 @@ Only convenience; deleting it loses nothing but unsent changes.
 | `cs:style`, `cs:mode`, `cs:layout` | the look |
 | `cs:lastev` | the last competition |
 | `cs:asof:<ev>` (this tab only) | the time looked back to |
-| `cs:compare`, `cs:recent:*`, `cs:dash:*`, `cs:odds:*`, `cs:plview:*` | teams put side by side, recent searches, how pages were left |
+| `cyberscout:cmp:<ev>`, `cs:recent:*`, `cs:dash:*`, `cs:odds:*`, `cs:plview:*` | teams put side by side, recent searches, how pages were left |
+| `cs:notes:*`, `cyberscout:picks:<ev>` | the last copy of notes and picklist |
 | `cs:notedraft:*` | a note being written |
-| `cyberscout:picks:unsaved:*`, `cyberscout:plweights:*` | picklist marks not saved yet, weights of **My mix** |
+| `cyberscout:picks:unsaved:<ev>:<user>`, `cyberscout:plweights:*` | that person's picklist marks not saved yet, weights of **My mix** |
 | `cs:nocopy` | don't keep a copy by itself |
 | IndexedDB `cyberscout` | the outbox and saved API answers |
 
+Signing out deletes what belongs to the person: notes and drafts, picklist, compared teams, odds, recent searches. Their unsaved marks and waiting changes stay, for when they are back.
 The session is a cookie that scripts can't read.
 
 ---
