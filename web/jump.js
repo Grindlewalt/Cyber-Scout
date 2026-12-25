@@ -7,18 +7,21 @@
 (function () {
   const H = s => esc(s), tn = k => (k || "").replace("frc", "");
   const RECENT = 8, REC = ev => "cs:recent:" + ev;
-  // other words people type for a page (its name is matched anyway)
-  const WORDS = { dash: "home next match queue plan", schedule: "matches times", teams: "robots specs numbers scouting", rankings: "standings rp ranking points season goal district",
-    defense: "defend defenders block", notes: "comments pit", picklist: "picks alliance selection star do not pick", compare: "versus vs side by side", odds: "alliance selection chance captain",
-    machines: "laptop gpu computer render tracking recording processing", sources: "stream youtube twitch camera calibration video", fixes: "identity wrong robot bumper number",
-    admin: "tba key teammates", activity: "log history undo lockdown", settings: "settings theme colours dark mode layout offline connection" };
+  // other words people type for a page (its name is matched anyway; one word is enough, "add a laptop" needs all of its own)
+  const WORDS = { dash: "home start next match queue plan strategy", schedule: "match list times when results scores", teams: "robots specs numbers scouting list capabilities", rankings: "standings rp ranking points season goal district leaderboard",
+    defense: "defend defenders block", notes: "comments pit scouting write", picklist: "picks alliance selection draft star do not pick dnp taken", compare: "versus vs side by side", odds: "alliance selection chances captain simulation",
+    machines: "laptops gpu graphics card computers render tracking recording processing start helping pause resume worker log speed", sources: "streams youtube twitch cameras calibration field box url link upload", fixes: "identity wrong robots bumper numbers corrections",
+    admin: "server status health disk storage space backup working", activity: "log history undo revert who changed lockdown read-only", settings: "settings preferences theme colours colors dark light mode layout sidebar offline save saved copy download wifi wi-fi connection sync install app client videos",
+    words: "help glossary terms meaning definitions explain" };
   const EXTRA = [
-    { label: "What the words mean", icon: "book", href: () => "#/words", k: "glossary help terms" },
-    { label: "Event brief", icon: "print", href: ev => `#/${ev}/brief`, k: "print paper one page summary", ev: true, show: () => !!CS.routes.brief },
-    { label: "My account", icon: "account", href: () => "#/account", k: "password name sign out", show: () => !!CS.user },
-    { label: "Teammates", icon: "teams", href: () => "#/admin/users", k: "admin add people users accounts invite roles reset password", admin: true },
-    { label: "Competitions", icon: "schedule", href: () => "#/admin/events", k: "admin add event follow", admin: true },
-    { label: "Server", icon: "admin", href: () => "#/admin/server", k: "admin server health env", admin: true },
+    { label: "Event brief", icon: "print", href: ev => `#/${ev}/brief`, k: "print paper one page summary pdf", ev: true, show: () => !!CS.routes.brief },
+    { label: "My account", icon: "account", href: () => "#/account", k: "password username name sign out log out logout login profile", show: () => !!CS.user },
+    { label: "Add another device", icon: "device", href: () => "#/account", k: "invite phone laptop tablet qr code key link install client app offline", show: () => !!CS.user && !!CS.addDevice },
+    { label: "Teammates", icon: "teams", href: () => "#/admin/users", k: "admin add people users accounts invites roles reset password qr code key link sign in", admin: true },
+    { label: "Competitions", icon: "schedule", href: () => "#/admin/events", k: "admin add events follow", admin: true },
+    { label: "Server settings", icon: "admin", href: () => "#/admin/settings", k: "admin tba api key team number goal pause address https port env", admin: true },
+    { label: "Updates", icon: "admin", href: () => "#/admin/updates", k: "admin upgrade new version release roll back", admin: true },
+    { label: "Worker log", icon: "machines", href: () => "#/machines/log/worker", k: "admin logs errors broken stuck", admin: true },
   ];
 
   // ---------------------------------------------------------------- what there is to find
@@ -64,14 +67,22 @@
     return { id: "m:" + m.key, a: CS.icon("play"), title: m.label || m.short, tag: D.us && has(m, D.us) ? "ours" : "", sub: `${side(m.red, "r", D.us)} v ${side(m.blue, "b", D.us)}`, val, href: `${base}/match/${m.key}`, acts: [
       { label: "Match page", href: `${base}/match/${m.key}` }, m.replay && { label: "Replay", href: `${base}/m/${m.key}` }, CS.routes.brief && { label: "Brief", href: `${base}/brief/${m.key}` }].filter(Boolean) };
   }
-  function pages(D) {
-    const ok = i => !CS.navAllowed || CS.navAllowed(i), admin = !!(CS.platform && CS.user && CS.can("admin"));
+  function pages(D, all) {
+    const ok = i => all || !CS.navAllowed || CS.navAllowed(i), admin = all || !!(CS.platform && CS.user && CS.can("admin"));
     return CS.navItems.filter(i => i.key && (D.ev || i.global) && ok(i) && (!i.show || i.show(D.ev))).sort((a, b) => a.order - b.order)
       .map(i => ({ id: "p:" + i.key, a: CS.icon(i.icon), title: i.label, sub: "", href: i.href(D.ev, i.replay ? D.ts : null), words: WORDS[i.key] || "" }))
       .concat(EXTRA.filter(x => (!x.ev || D.ev) && (!x.admin || admin) && (!x.show || x.show())).map(x => ({ id: "x:" + x.label, a: CS.icon(x.icon), title: x.label, sub: "", href: x.href(D.ev), words: x.k })));
   }
   /** 0 = starts with it, 1 = a word starts with it, 2 = somewhere inside, null = no */
   const fit = (text, q) => { const s = String(text || "").toLowerCase(), i = s.indexOf(q); return i < 0 ? null : i === 0 ? 0 : /[^a-z0-9]/.test(s[i - 1]) ? 1 : 2; };
+  /** a page for what was typed: 0-1 its name, 2-3 its other words, 4 every word of "add a laptop" is one of its words ("cameras" finds
+   *  "camera", small words don't count) */
+  const SMALL = /^(a|an|the|to|my|our|how|do|does|i|on|in|of|for|is|it|what|where|with|and|this|me)$/, stem = w => w.length > 3 ? w.replace(/s$/, "") : w;
+  function pageFit(p, q) {
+    const a = fit(p.title, q), b = fit(p.words, q); if (a != null && a < 2) return a; if (b != null && b < 2) return 2 + b;
+    const all = `${p.title} ${p.words}`.toLowerCase().split(/[^a-z0-9]+/), typed = q.split(/[^a-z0-9]+/).filter(w => w && !SMALL.test(w)).map(stem);
+    return typed.length && typed.every(t => all.some(w => w.startsWith(t))) ? 4 : null;
+  }
   const best = (l, score, n) => l.map(x => [score(x), x]).filter(x => x[0] != null).sort((a, b) => a[0] - b[0]).slice(0, n).map(x => x[1]);
 
   function find(q, D) {
@@ -93,7 +104,7 @@
     if (!digits) {
       const say = [["next match", nextOf(D, D.us)], ["last match", lastOf(D, D.us)]].filter(([w, m]) => m && q.length > 2 && w.startsWith(q)).map(([w, m]) => Object.assign(matchItem(D, m), { title: `${w === "next match" ? "Next" : "Last"}: ${m.label || m.short}` }));
       out.unshift(...say);
-      out.push(...best(pages(D), p => { const a = fit(p.title, q), b = fit(p.words, q); return a != null && a < 2 ? a : b != null && b < 2 ? 2 + b : null; }, 5));
+      out.push(...best(pages(D), p => pageFit(p, q), 5));
       out.push(...best(D.comps.filter(c => c.key !== D.ev), c => q.length < 3 ? null : fit(c.name, q) ?? fit(c.key, q), 3).map(c => ({ id: "c:" + c.key, a: CS.icon("schedule"), title: c.name, sub: "Another competition", href: `#/${c.key}` })));
       if (q.length > 1) out.push(...best(Object.entries(CS.terms || {}), ([k, t]) => { const s = [fit(t.name, q), fit(t.short, q), fit(k, q)].filter(x => x != null && x < 2); return s.length ? Math.min(...s) : null; }, 2)
         .map(([k, t]) => ({ id: "w:" + k, a: CS.icon("book"), title: t.name, sub: H(t.how), href: "#/words", text: true })));
@@ -132,9 +143,11 @@
     if (!D) { list.innerHTML = `<div class="jp-none">Loading teams and matches…</div>`; return; }
     if (!q) { list.innerHTML = emptyHtml(D); B.on = -1; B.say.textContent = ""; return; }
     B.items = find(q, D); B.on = 0;
+    const ql = q.toLowerCase(), other = B.items.length ? null : best(pages(D, true), p => pageFit(p, ql), 1)[0];          // (a page this person can't open: say so, not "nothing found")
     list.innerHTML = B.items.length ? `<div role="list">${B.items.map((x, i) => rowHtml(x, i, i === 0 || B.items.filter(y => y.acts).length <= 3)).join("")}</div>`
+      : other ? `<div class="jp-none"><b>${H(other.title)} isn't open to your account</b>Ask an admin of your team.</div>`
       : `<div class="jp-none"><b>Nothing found for “${H(q)}”${D.ev && D.ok ? ` at ${H(D.name)}` : ""}</b>${D.ev && !D.ok ? "The team list isn't on this device yet. " : ""}Try a team number (2910), a match (q43) or a page (picklist).</div>`;
-    B.say.textContent = B.items.length ? `${B.items.length} result${B.items.length === 1 ? "" : "s"}. First: ${B.items[0].title}` : "Nothing found";
+    B.say.textContent = B.items.length ? `${B.items.length} result${B.items.length === 1 ? "" : "s"}. First: ${B.items[0].title}` : B.list.textContent;
     list.scrollTop = 0; mark();
   }
   function mark() {

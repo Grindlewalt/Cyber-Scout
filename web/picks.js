@@ -4,9 +4,10 @@
 //   CS.picks(ev) -> Promise<{stars:Set, dnp:Set, taken:Set, order:[], tiers:{}, reasons:{team:text}, updated_by, updated_at, version}>
 //   CS.picksNow(ev)  the same at once: the last known copy, or null
 //   CS.setPick(ev, team, "star"|"dnp"|"taken"|"tier", on, {reason}) -> Promise<true|false>   sets the mark, never toggles ("tier": on = 1 | 2 | 0)
-//   CS.pickButtons(ev, team, {compact}) -> element: star / do not pick / compare, kept up to date by itself
+//   CS.pickButtons(ev, team, {compact, only}) -> element: star / do not pick / compare (only: ["star", …]), kept up to date by itself
 //   CS.compare.get / add / remove / clear (ev, team): the teams to put side by side, with a bar at the bottom of the page
 //   CS.picksText(o) -> the list as text for a chat;  the pl* functions: the Picklist page (event.js)
+//   CS.draftBoard(taken, ranked, {us, alliances}) -> alliance selection so far: who is captain, who picked whom, whose turn it is
 // "cs:picklist" {ev} is fired when the list or its save state changes, "cs:compare" {ev} when the compared teams change.
 //
 // Storage: one shared picklist per event on the server (app/v1/events/<ev>/picklists/main; strategists and admins edit,
@@ -378,6 +379,7 @@ CS.picklist = {
   .pk-tray { position: fixed; z-index: 28; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: calc(100vw - 24px); display: flex; align-items: center; gap: 6px;
     padding: 6px 6px 6px 14px; border: 1px solid var(--line-strong); border-radius: var(--r-p); background: var(--surface); color: var(--ink); box-shadow: var(--shadow-pop); }
   .pk-tray[hidden] { display: none; }
+  .pk-xs { display: flex; gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: none; } .pk-xs button { flex: none; }
   .pk-tray .pk-l { font-size: var(--fs-foot); color: var(--ink-2); }
   .pk-tray button.pk-x { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; min-height: 36px; font-weight: 600; font-variant-numeric: tabular-nums; } .pk-tray button.pk-x svg { width: 13px; height: 13px; color: var(--ink-3); }
   .pk-tray a.pk-go { display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border-radius: var(--r-s); background: var(--accent-fill); color: var(--on-accent); font-weight: 600; white-space: nowrap; }
@@ -386,7 +388,7 @@ CS.picklist = {
   body.pk-pad #app { padding-bottom: 84px; }
   @media (pointer: coarse) { .pk-btns.pk-c button { width: 44px; height: 44px; } .pk-btns:not(.pk-c) button, .pk-tray button.pk-x, .pk-tray a.pk-go, .pk-tray .pk-clr { min-height: 44px; } .pk-why .chip { min-height: 40px; } }
   @media (max-width: 760px) { .pk-tray { left: 12px; right: 12px; transform: none; bottom: calc(72px + env(safe-area-inset-bottom)); padding-left: 10px; } .pk-tray .pk-l { display: none; } .pk-tray .pk-go { margin-left: auto; } }
-  @media (max-width: 480px) { .pk-tray .pk-clr { display: none; } .pk-tray button.pk-x { padding: 0 6px; } .pk-tray a.pk-go { padding: 0 10px; } }   /* three 5-digit teams fit; each has its own x */
+  @media (max-width: 480px) { .pk-tray .pk-clr { display: none; } .pk-tray button.pk-x { padding: 0 6px; } .pk-tray a.pk-go { padding: 0 10px; } }
   @media print { .pk-tray { display: none !important; } }`;
   const style = () => { if (document.getElementById("pk-css")) return; const s = document.createElement("style"); s.id = "pk-css"; s.textContent = css; document.head.appendChild(s); };
 
@@ -415,7 +417,7 @@ CS.picklist = {
     el.setAttribute("role", "group"); el.setAttribute("aria-label", `Picklist marks for ${num(team)}`);
     const btn = k => edit || k === "cmp" ? `<button type="button" class="pk-${k}" data-pk="${k}"></button>`
       : `<span class="pk-mk ${k}" data-pk="${k}" hidden title="${B[k].on}">${CS.icon(k === "star" ? "starOn" : "ban")}<span class="${o.compact ? "vh" : ""}">${B[k].on}</span></span>`;
-    el.innerHTML = ["star", "dnp", "cmp"].map(btn).join("") + (o.compact ? "" : `<span class="pk-r" hidden></span>`);
+    el.innerHTML = (o.only || ["star", "dnp", "cmp"]).map(btn).join("") + (o.compact ? "" : `<span class="pk-r" hidden></span>`);
     el.onclick = async e => {
       const b = e.target.closest("button[data-pk]"); if (!b) return;
       e.preventDefault(); e.stopPropagation();                                 // the row or card around it has its own click
@@ -432,21 +434,24 @@ CS.picklist = {
     return el;
   };
 
-  // ---------------------------------------------------------------- compare: up to three teams, on this device
-  const CMP = 3, cmpKey = ev => "cyberscout:cmp:" + ev;
+  // ---------------------------------------------------------------- compare: up to four teams, on this device
+  const CMP = 4, cmpKey = ev => "cyberscout:cmp:" + ev;
   const cmpGet = ev => { const l = lsGet(cmpKey(ev), []); return (Array.isArray(l) ? l : []).filter(t => PL_TEAM.test(t)).slice(0, CMP); };
   const cmpSet = (ev, l) => { lsSet(cmpKey(ev), l.slice(0, CMP)); document.dispatchEvent(new CustomEvent("cs:compare", { detail: { ev } })); return l; };
   CS.compare = { max: CMP, get: cmpGet,
     async add(ev, team) {
       const l = cmpGet(ev); if (l.includes(team) || !PL_TEAM.test(team)) return true;
       if (l.length < CMP) { cmpSet(ev, [...l, team]); return true; }
-      const out = CS.ask ? await CS.ask({ title: "Three teams fit side by side", ok: "Swap", html: `<p style="margin-top:0">Which one should ${esc(num(team))} replace?</p><div class="chips pk-why" role="radiogroup" aria-label="Replace">${l.map((t, i) => `<label class="chip"><input type="radio" name="pkout" value="${esc(t)}"${i ? "" : " checked"}> ${esc(num(t))}</label>`).join("")}</div>`,
+      const out = CS.ask ? await CS.ask({ title: "Four teams fit side by side", ok: "Swap", html: `<p style="margin-top:0">Which one should ${esc(num(team))} replace?</p><div class="chips pk-why" role="radiogroup" aria-label="Replace">${l.map((t, i) => `<label class="chip"><input type="radio" name="pkout" value="${esc(t)}"${i ? "" : " checked"}> ${esc(num(t))}</label>`).join("")}</div>`,
         value: b => (b.querySelector("input:checked") || {}).value }) : l[0];
       if (!out) return false;
       cmpSet(ev, cmpGet(ev).map(t => t === out ? team : t)); return true;
     },
     remove(ev, team) { cmpSet(ev, cmpGet(ev).filter(t => t !== team)); },
-    clear(ev) { cmpSet(ev, []); } };
+    clear(ev) { cmpSet(ev, []); },
+    set(ev, l) { cmpSet(ev, l.filter((t, i) => PL_TEAM.test(t) && l.indexOf(t) === i)); },
+    /** the address of these teams side by side (the address checker in app.js may take fewer teams: then the page reads them from this device) */
+    href(ev, l = cmpGet(ev)) { const a = l.slice(0, CMP).map(num).join(","); return `#/${ev}/selection/compare${a && (!CS.routeOk || CS.routeOk([ev, "selection", "compare", a])) ? "/" + a : ""}`; } };
   /** the bar at the bottom of Teams, a team's page, Picklist and Defense while teams are picked to compare */
   let tray = null;
   function trayPaint() {
@@ -458,13 +463,37 @@ CS.picklist = {
     document.body.classList.toggle("pk-pad", !!l.length);
     if (!tray) return;
     tray.hidden = !l.length; tray.dataset.ev = ev;
-    if (l.length) tray.innerHTML = `<span class="pk-l">Compare</span>${l.map(t => `<button type="button" class="pk-x" data-x="${t}" aria-label="Remove ${num(t)}">${num(t)}${CS.icon("close")}</button>`).join("")}
-      ${l.length > 1 ? `<a class="pk-go" href="#/${esc(ev)}/selection/compare/${l.map(num).join(",")}">Compare</a>` : `<a class="pk-go" aria-disabled="true">Pick one more</a>`}<button type="button" class="pk-clr" data-x="">Clear</button>`;
+    if (l.length) tray.innerHTML = `<span class="pk-l">Compare</span><span class="pk-xs">${l.map(t => `<button type="button" class="pk-x" data-x="${t}" aria-label="Remove ${num(t)}">${num(t)}${CS.icon("close")}</button>`).join("")}</span>
+      ${l.length > 1 ? `<a class="pk-go" href="${esc(CS.compare.href(ev, l))}">Compare</a>` : `<a class="pk-go" aria-disabled="true">Pick one more</a>`}<button type="button" class="pk-clr" data-x="">Clear</button>`;
   }
   document.addEventListener("cs:picklist", e => paintAll(e.detail.ev));
   document.addEventListener("cs:notes", e => paintAll(e.detail && e.detail.ev));
   document.addEventListener("cs:compare", () => { paintAll(); trayPaint(); });
   addEventListener("hashchange", trayPaint); addEventListener("DOMContentLoaded", trayPaint);
+
+  // ---------------------------------------------------------------- alliance selection
+  /** The draft as it stands. Nothing is stored besides the taken marks, in the order they were made: each is the next pick.
+   *  ranked: team keys, best rank first. Round 1 goes from alliance 1 to the last, round 2 back; a captain is the best-ranked team
+   *  nobody has picked when its alliance's turn comes, so when a top team gets picked the ones below move up by themselves.
+   *  A captain who was marked too isn't a pick. Marks after the last pick (backup robots) go to `extra`.
+   *  -> {alliances: [{n, captain, likely, picks}], turn: {pick, round, n} | null, of, last, ours: the number of our alliance, next: [pick numbers of ours to come], gone: Set, extra} */
+  CS.draftBoard = (taken, ranked, o = {}) => {
+    const n = o.alliances || Math.max(1, Math.min(8, Math.floor(ranked.length / 3))), al = Array.from({ length: n }, (_, i) => ({ n: i + 1, captain: null, likely: null, picks: [] }));
+    const gone = new Set(), extra = [], seat = k => { const i = k % n; return Math.floor(k / n) % 2 ? n - 1 - i : i; };
+    const captain = i => { if (!al[i].captain) { const t = ranked.find(x => !gone.has(x)); if (t) { al[i].captain = t; gone.add(t); } } };
+    let k = 0, last = null;
+    for (const t of taken) {
+      if (k >= 2 * n) { if (!gone.has(t)) { extra.push(t); gone.add(t); } continue; }
+      captain(seat(k));
+      if (gone.has(t)) continue;
+      al[seat(k)].picks.push(t); gone.add(t); last = { team: t, n: seat(k) + 1, pick: k + 1 }; k++;
+    }
+    const open = k < 2 * n; if (open) captain(seat(k));
+    const soon = new Set(gone); for (const a of al) if (!a.captain) { a.likely = ranked.find(x => !soon.has(x)) || null; soon.add(a.likely); }       // if nobody picks them first
+    const mine = o.us ? al.find(a => a.captain === o.us || a.likely === o.us || a.picks.includes(o.us)) : null, next = [];
+    if (mine) for (let i = k; i < 2 * n; i++) if (seat(i) === mine.n - 1) next.push(i + 1);
+    return { alliances: al, turn: open ? { pick: k + 1, round: Math.floor(k / n) + 1, n: seat(k) + 1 } : null, of: 2 * n, last, ours: mine ? mine.n : null, next, gone, extra };
+  };
 
   // ---------------------------------------------------------------- the list as text, for a chat or a message
   /** o = {title, event, order, by, at, data, list: [{key, name, rating, sd, n, of, rest}] in order, us, picks, url};

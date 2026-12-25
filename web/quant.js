@@ -1,6 +1,6 @@
 "use strict";
-// Quantitative helpers, charts and the team page. Loaded before app.js (shares its globals:
-// api, fieldCanvas, esc, fx, pct, num, crumbs, FIELD, COLORS, PALETTE, cleanup, $app, $updated, confBar).
+// Quantitative helpers, charts and the team page (#/<ev>/t/<team>[/<section>]). Loaded before app.js (shares its globals:
+// api, fieldCanvas, esc, fx, pct, num, crumbs, FIELD, LEN, WID, PALETTE, cleanup, $app, $updated, shortKey).
 
 // ------------------------------------------------------------------ small helpers
 const val = x => (x && typeof x === "object" && "v" in x) ? x.v : x;                 // metric: number | {v,n,conf}
@@ -16,18 +16,8 @@ const fmtV = (v, f) => !has(v) ? "–" : f === "p" ? Math.round(v * 100) + "%" :
 function lsGet(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
 function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } }
 
-const teamCache = {};
-function getTeam(ev, tk) { return teamCache[ev + tk] || (teamCache[ev + tk] = api(`${ev}/t/${tk}.json`)); }
+const getTeam = (ev, tk) => api(`${ev}/t/${tk}.json`);          // api() shares the request between the parts of a page; every page gets the newest file
 
-// an explanation that opens on a tap or click too (app.js tipA: data-tip + title), not only on hover (MATCH-15)
-const tipX = (t, key) => typeof tipA === "function" ? tipA(t, key) : ` title="${esc(t)}"`;
-/** metric tile: x is a number or {v,n,conf}; shows n and a confidence bar when present */
-function tile(label, x, f = "1", unit = "", tip = "") {
-  const v = val(x), n = mn(x), c = mc(x);
-  // the explanation opens on a tap too (app.js tipA), not only on hover (MATCH-15)
-  return `<div class="tile"${tip ? tipX(tip) : ""}><b>${fmtV(v, f)}${has(v) && unit ? `<small>${unit}</small>` : ""}</b><span>${label}</span>
-    ${n != null ? `<em>n=${n}${c != null ? ` ${confBar(c, "metric confidence")}` : ""}</em>` : ""}</div>`;
-}
 function spark(vals, opts = {}) {
   const w = opts.w || 110, h = opts.h || 26, ok = vals.filter(has);
   if (ok.length < 3) return `<span class="muted small" title="fewer than 3 points: no trend">–</span>`;
@@ -41,11 +31,11 @@ function bars(rows, opts = {}) {      // rows: [[label, value, max, text, color]
   return `<div class="bars">${rows.map(([l, v, mx, t, col]) => `<div class="barrow"><span class="bl">${l}</span>
     <span class="bt"><i style="width:${mx ? Math.max(0, Math.min(100, 100 * v / mx)) : 0}%;background:${col || "var(--ink-3)"}"></i></span><span class="bv">${t ?? fmtV(v)}</span></div>`).join("")}</div>`;
 }
-function periodBars(byp, n = 1) {     // {period:{a,m}} -> attempts bar with made overlay
-  const mx = Math.max(1, ...PERIODS.map(p => (byp[p] || {}).a || 0));
+function periodBars(byp) {            // {period:{a,m}} -> FUEL shot per match, the part that went in on top
+  const mx = Math.max(1, ...PERIODS.map(p => (byp[p] || {}).a || 0)), f = mx < 10 ? "" : "0";        // a small average would round to "0 of 0"
   return `<div class="bars">${PERIODS.map(p => { const b = byp[p] || { a: 0, m: 0 };
-    return `<div class="barrow"><span class="bl">${PLABEL[p]}</span><span class="bt"><i style="width:${100 * b.a / mx}%;background:#3a4a62"></i>
-    <i style="width:${100 * b.m / mx}%;background:${C_MADE};margin-top:-10px"></i></span><span class="bv">${fx(b.m, 1)}/${fx(b.a, 1)}</span></div>`; }).join("")}</div>`;
+    return `<div class="barrow"><span class="bl">${p === "transition" ? "Transition" : PLABEL[p]}</span><span class="bt"><i style="width:${100 * b.a / mx}%;background:var(--ink-3);opacity:.45"></i>
+    <i style="width:${100 * b.m / mx}%;background:var(--good);margin-top:-10px"></i></span><span class="bv">${fmtV(b.m, f)} of ${fmtV(b.a, f)}</span></div>`; }).join("")}</div>`;
 }
 
 // ------------------------------------------------------------------ field drawings (team frame: own end on the LEFT, coords in cm)
@@ -169,12 +159,12 @@ function hubPhaseSummary(hub) {
     const label = hits.length > 1 ? hits[0][2][0].toUpperCase() + hits[0][2].slice(1) + " + " + hits[1][2] : hits.length ? hits[0][1]
       : ((g.own || 0) >= HUB_T.own ? "Holding in own zone" : (g.opp || 0) >= HUB_T.opp ? "Waiting in opponent zone" : "Mostly idle") + (sc[0][0] >= .5 ? ` (some ${sc[0][2]})` : "");
     const bits = [];
-    if (has(g.shots_pm)) bits.push(`${per(g.shots_pm, "shot")}${has(g.made_pm) && g.shots_pm > 0 ? ` (${rate_(g.made_pm)} made)` : ""}`, per(g.passes_pm, "pass", "passes"), per(g.intakes_pm, "intake"));
+    if (has(g.shots_pm)) bits.push(`${per(g.shots_pm, "shot")}${has(g.made_pm) && g.shots_pm > 0 ? ` (${rate_(g.made_pm)} made)` : ""}`, per(g.passes_pm, "pass", "passes"), per(g.intakes_pm, "pick-up"));
     else bits.push(`<span class="muted">no shot data</span>`);
     if (has(g.defending_frac)) bits.push(`${pct(g.defending_frac)} defending`);
     if ([g.own, g.neutral, g.opp].some(has)) bits.push(`own ${pct(g.own)} / mid ${pct(g.neutral)} / opp ${pct(g.opp)}`);
     const thin = n < HUB_THIN;
-    const html = bits.map(b => `<span>${b}</span>`).join(" · ") + ` <span class="hp-n">n=${n}${has(g.obs) ? ` · ~${Math.round(g.obs)} s/match seen` : ""}</span>${thin ? ' <span class="pill thin" title="fewer than 3 matches observed in this state: anecdotal">thin data</span>' : ""}`;
+    const html = bits.map(b => `<span>${b}</span>`).join(", ") + ` <span class="hp-n">(n=${n}${has(g.obs) ? `, about ${Math.round(g.obs)} s a match seen` : ""})</span>${thin ? ' <span class="pill thin" title="fewer than 3 matches observed in this state: anecdotal">thin data</span>' : ""}`;
     return { label, html, n, thin };
   };
   return { on: one(hub.on), off: one(hub.off) };
@@ -188,175 +178,333 @@ const hubHelp = () => `<span class="hl"><b>Teleop shifts split by whether our ow
   + `<span class="hl">Rates are per minute of video actually seen in that state, averaged over n verified matches. Grey = fewer than ${HUB_THIN} matches: anecdotal.</span>`
   + `<span class="hl">Labels: Scoring ≥ ${HUB_T.shots_pm} shots/min at our hub · Defending ≥ ${pct(HUB_T.defending_frac)} of the time · Passing ≥ ${HUB_T.passes_pm} passes, feeds or clears/min · Collecting ≥ ${HUB_T.intakes_pm} intakes/min or ≥ ${pct(HUB_T.neutral)} of the time in the neutral zone. When two apply, the stronger comes first. Otherwise the zone it waits in, or "Mostly idle".</span>`;
 
-// ------------------------------------------------------------------ team page
-function section(id, title, body, note = "") {
-  return `<section class="card sect" id="s-${id}"><h2>${title}${note ? " " + CS.help(note, "About " + String(title).replace(/<[^>]*>/g, "").toLowerCase()) : ""}</h2>${body}</section>`;
+// ------------------------------------------------------------------ one team
+// Its page opens with the brief (brief.js), then folded sections, each with its answer in the fold's line. A section is drawn when it
+// opens (a field drawing needs its width) and the open ones stay open when you step to the next team. #/<ev>/t/<team>/<section>
+// opens one. The drawings (TB) are the same ones the page of a single number uses (teams2.js fieldPage).
+// Team frame: own alliance wall on the LEFT, so the driver's left is the top of the picture.
+const { teamPage, teamCtx, teamBlocks, perMatchBars, teamSections, teamMatchCsv } = (() => {
+const TP_CSS = `
+.tp { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+.tp-nav { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--sp-2); font-size: var(--fs-foot); }
+.tp-nav a { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; color: var(--ink-2); text-decoration: none; font-weight: 600; border-radius: var(--r-s); } .tp-nav a:hover { color: var(--ink); text-decoration: underline; }
+.tp-nav a:last-child { justify-self: end; } .tp-nav svg { width: 16px; height: 16px; } .tp-nav .mid { font-weight: 500; justify-self: center; text-align: center; }
+.tp-side, .tp-folds { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); align-content: start; min-width: 0; } .tp-side .br { max-width: none; }
+.tp h3 { display: flex; align-items: center; gap: 6px; } .tp .fold > summary > b { font-size: var(--fs-callout); }
+.tp-b + .tp-b, .tn-l0 + .tp-b { margin-top: var(--sp-5); } .tp-b > :first-child { margin-top: 0; } .tp .fold { scroll-margin-top: calc(var(--tb-h) + var(--sp-3)); }
+.tp-none { margin: 0; color: var(--ink-2); } .tp-say { margin: 0; line-height: 1.5; max-width: 74ch; } .tp-say + .tp-say, .tp-b > .tp-say + * { margin-top: var(--sp-2); }
+.tp-adv { margin: 0; padding-left: 18px; line-height: 1.5; max-width: 74ch; } .tp-adv li + li { margin-top: 4px; }
+.tp-tag { display: inline-block; font-size: 11px; line-height: 17px; padding: 0 6px; border-radius: var(--r-tag); border: 1px dashed var(--ink-2); color: var(--ink-2); white-space: nowrap; }
+.tp-ctl { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-bottom: var(--sp-2); } .tp-ctl .chips { margin: 0; } .tp-ctl select { min-height: 36px; }
+.tp-leg { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin-top: 6px; font-size: var(--fs-cap); color: var(--ink-2); } .tp-leg span { display: inline-flex; align-items: center; gap: 5px; } .tp-leg > span > i { width: 12px; height: 4px; border-radius: 2px; }
+
+.tp-stops { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: var(--sp-2) 0; padding: 0; list-style: none; }
+.tp-stops a { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 12px; border: 1px solid var(--caution-line); border-radius: var(--r-s); background: var(--caution-tint); color: var(--ink); text-decoration: none; } .tp-stops a:hover { border-color: var(--caution); }
+.tp-stops a.still { background: none; border-color: var(--line-strong); } .tp-stops small { color: var(--ink-2); } .tp-stops svg { width: 14px; height: 14px; }
+.tp-w { color: var(--good); } .tp-l { color: var(--bad); } .tp-res { font-variant-numeric: tabular-nums; } .tp-res small { color: var(--ink-2); }
+.tp tr.up td { color: var(--ink-2); } .tp-pt tr { cursor: pointer; } .tp-pt tr.sel td { background: var(--sel); }
+.tp .nt-card { border: 0; padding: 0; background: none; } .tp .nt-head h2 { display: none; }
+.pm { display: flex; align-items: flex-end; gap: 4px; height: 116px; padding-top: 4px; }
+.pm > span { flex: 1 1 0; min-width: 0; max-width: 54px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 3px; font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.pm i { display: block; width: 100%; min-height: 2px; border-radius: 4px 4px 0 0; background: var(--gc, var(--good)); } .pm em { font-style: normal; font-weight: 600; color: var(--ink); } .pm .low i { opacity: .35; } .pm .low em { color: var(--ink-2); font-weight: 400; }
+@media (min-width: 1100px) { .tp-cols { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--sp-4); align-items: start; } }
+@media (min-width: 1100px) { .tp-side { position: sticky; } }
+@media (max-width: 1099px) { .tp-cols { display: contents; } }
+@media (max-width: 760px) { .tp { gap: var(--sp-2); } .tp-nav { margin: -8px 0 -4px; } }
+@media (pointer: coarse) { .tp-nav a, .tp-stops a, .tp-ctl select, .tp .chips > .chip { min-height: 44px; } }
+.tp-print > h2 { margin: 12px 0 4px; font-size: 16px; } .tp-print .br { max-width: none; } .tp-print :is(td, th) { padding-block: 3px; } .tp-print :is(td, th):last-child { display: none; }
+.tp-print .tn-l0 { display: block; columns: 3; column-gap: 24px; } .tp-print .tn-r { display: block; } .tp-print .tn-g h3 { margin-top: 8px; break-after: avoid; } .tp-print .tn-g:first-child h3 { margin-top: 0; } .tp-print .tn { min-height: 0; padding-block: 3px 4px; break-inside: avoid; }
+`;
+function tpCss() { if (!document.getElementById("tp-css")) { const s = document.createElement("style"); s.id = "tp-css"; s.textContent = TP_CSS; document.head.appendChild(s); } }
+
+const many = (n, one, more = one + "s") => `${n} ${n === 1 ? one : more}`;
+/** everything the pieces below read about one team. keys: the matches where we are sure which robot it was; only those give numbers */
+async function teamCtx(ev, tk) {
+  tpCss();
+  const [D, T, SP, SC] = await Promise.all([CS.teams.data(ev), getTeam(ev, tk).catch(() => null), api(`${ev}/spec/${tk}.json`).catch(() => null), api(`${ev}/schedule.json`).catch(() => null)]);
+  const R = D.by[tk] || { key: tk, number: +num(tk) || num(tk), nickname: "" }, sc = R.sc || {}, cov = sc.coverage || { n: 0, keys: [] }, keys = new Set(cov.keys || []), sure = new Set([...keys].map(shortKey));
+  const t = T || {}, all = t.matches || [], mixed = !t.verified_only && all.some(m => !keys.has(m.match));      // an old file: its sums mix in matches where the robot wasn't certain
+  const sched = ((SC && SC.matches) || []).filter(m => [...(m.red || []), ...(m.blue || [])].includes(tk)).sort((a, b) => a.time - b.time);
+  const trust = Object.fromEntries((D.e.matches || []).map(m => [m.key, CS.matchTrust ? CS.matchTrust(m) : {}])), missed = k => { const x = trust[k] || {}; return x.none ? "all" : x.few ? "half" : ""; };      // how much of the alliance's FUEL the video missed (schedule.js)
+  return { ev, tk, D, R, SP, sc, missed, V: sc.video || {}, cov, keys, all, ok: all.filter(m => keys.has(m.match) && m.analytics), ag: (!mixed && t.analytics) || null, heat: mixed ? null : t.heat, grid: t.grid,
+    intakes: mixed ? [] : t.intakes_map || [], routines: mixed ? [] : t.routines || [], shots: (t.shots_map || []).filter(p => sure.has(p.m)), autos: (t.autos || []).filter(a => sure.has(a.short) && a.xy && a.xy.length),
+    list: sched.length ? sched : all.map(m => ({ key: m.match, short: m.short, red: m.alliance === "red" ? [tk] : [], blue: m.alliance === "red" ? [] : [tk], played: true })) };
+}
+const sideOf = (m, tk) => (m.red || []).includes(tk) ? "red" : "blue";
+
+/** one bar per match, all on one scale from zero. get(analytics) -> number | null. fuel: a count of FUEL, so a match where the video
+ *  missed over half of it is faded and marked as a minimum */
+function perMatchBars(C, get, f, label, fuel) {
+  const pts = C.ok.filter(m => !fuel || C.missed(m.match) !== "all").map(m => { let v = null; try { v = get(m.analytics, m); } catch (e) { } return { m: m.short || shortKey(m.match), v: has(v) ? +v : null, low: fuel && C.missed(m.match) }; }).filter(p => p.v != null);
+  if (!pts.length) return "";
+  const mx = Math.max(1e-9, ...pts.map(p => p.v)), t = v => fmtV(v, f === "p" ? "p" : v >= 10 || Number.isInteger(v) ? "0" : "1");
+  return `<div class="pm" role="img" aria-label="${esc(label)}: ${pts.map(p => `${p.m} ${t(p.v)}`).join(", ")}">${pts.map(p => `<span${p.low ? ' class="low"' : ""}><em>${p.low ? "≥" : ""}${t(p.v)}</em><i style="height:${Math.max(2, p.v / mx * 74).toFixed(0)}px"></i>${esc(p.m)}</span>`).join("")}</div>${pts.some(p => p.low) ? `<p class="tp-none small">Faded, ≥: the video missed over half of the alliance's FUEL in that match.</p>` : ""}`;
 }
 
-// start spot in words (team frame: own wall at x = 16.54 m, driver's left = low y), not raw metres
-const spotTxt = xy => { if (!xy) return "–"; const x = xy[0] / 100, y = xy[1] / 100, d = 16.541 - x; return `${y < 2.7 ? "driver's left" : y > 5.4 ? "driver's right" : "centre"}, ${d < 0 ? 0 : d.toFixed(1)} m off own wall`; };
-const label_ = c => `n=${c.n}${c.of ? "/" + c.of : ""} (${(c.keys || []).map(shortKey).join(", ")})`;
-// opt: {host: element to draw in (default the page), only: section ids to show (the team's field pages, teams2.js), quiet: no title}
-async function teamPage(ev, tk, opt = {}) {
-  const root = opt.host || $app, only = opt.only ? new Set(opt.only) : null;
-  if (!opt.quiet) crumbs([[ev, `#/${ev}`], [num(tk)]]);                // this page's title even if its data fails to load (MATCH-8)
-  const [d, e, scd] = await Promise.all([getTeam(ev, tk), api(`${ev}/event.json`).catch(() => null), scoutData(ev)]);
-  const SR = (scd && scd.by[tk]) || {}, SV = SR.video || {}, RT = SR.rating || {}, CV = SR.coverage || { n: 0, keys: [] };
-  const vkeys = new Set(CV.keys || []), vshort = new Set((CV.keys || []).map(shortKey));
-  d.matches = (d.matches || []).map(m => ({ ...m, verified: vkeys.has(m.match) }));
-  const tainted = !d.verified_only && d.matches.some(m => !m.verified);   // t-file not yet rebuilt by sitev2.verified_team_files
-  d.shots_map = (d.shots_map || []).filter(p => vshort.has(p.m));
-  d.autos = (d.autos || []).filter(a => vshort.has(a.short));
-  if (tainted) { d.routines = []; d.heat = null; d.intakes_map = []; }
-  if (!opt.quiet) { crumbs([[e ? e.name : ev, `#/${ev}`], [`${d.number}${d.nickname ? " · " + d.nickname : ""}`]]); $updated.textContent = ""; }
-  const ag = d.analytics, S = ag && ag.scoring || {}, MV = ag && ag.movement || {}, DF = ag && ag.defense || {}, EG = ag && ag.endgame || {}, RL = ag && ag.reliability || {};
-  const ms = d.matches || [], an = ms.map(m => m.analytics || null);
-  const hasRoutine = an.some((a, i) => a && ms[i].verified && a.auto && a.auto.routine), RC = hasRoutine ? 0 : 1;     // the Auto routine column only when some match has one
-  const ma = (m, x) => m == null && x == null ? "–" : `${m ?? "–"}/${x ?? "–"}`;                                     // made / attempts; "–" instead of "null/null" (MATCH-19)
-  const tr = fn => an.map((a, i) => { try { return a && ms[i].verified ? fn(a) : null; } catch (x) { return null; } });
-  const starred = (lsGet("cyberscout:picks:" + ev, {}).stars || []).includes(tk);
-  const HP = tainted ? null : hubPhaseSummary(ag && ag.hub);
-  const mcf = m => m.team_conf != null ? m.team_conf : m.conf;
-  const cfs = ms.map(mcf).filter(x => x != null), idMean = d.team_conf != null ? d.team_conf : cfs.length ? cfs.reduce((a, b) => a + b, 0) / cfs.length : null;
-  const nLow = cfs.filter(x => x < IDC.low).length;
-  const idHead = idMean == null ? "" : `<span class="idhead ${idMean >= IDC.hi ? "good" : idMean >= IDC.mid ? "warn" : "bad"}" title="Mean identity confidence over this team's tracked matches: how sure we are the tracked robot really is this team. ${ID_CAL}">Identity ${Math.round(idMean * 100)}%${nLow ? ` · ${nLow} shaky match${nLow > 1 ? "es" : ""}` : ""}</span>`;
-  const navs = [["scoring", "Scoring"], ["shots", "Shot chart"], ["intake", "Intake"], ["auto", "Auto"], ["move", "Movement"], ["def", "Defense"], ["end", "Endgame"], ["rel", "Reliability"], ["matches", "Matches"]];
-
-  const levels = EG.levels || {}, nL = Object.values(levels).reduce((a, b) => a + b, 0) || 1;
-  const trend = (label, vals, f, color) => `<div class="trend"><span>${label}</span>${spark(vals, { color })}<em>${fmtV(vals.filter(has).slice(-1)[0], f)}</em></div>`;
-
-  root.innerHTML = `<div class="titlebar"><div><h1>${d.number} <span class="muted" style="font-weight:500">${esc(d.nickname || "")}</span></h1>
-    <div class="sub">${d.rank ? `Rank ${d.rank} · ` : ""}${d.opr != null ? `OPR ${fx(d.opr)} · ` : ""}${CV.n} verified match${CV.n === 1 ? "" : "es"}${CV.of ? ` of ${CV.of} played` : ""}${d.tracked > CV.n ? ` <span class="muted small">(${d.tracked - CV.n} replay-only)</span>` : ""}
-      ${HP ? ` · <span class="hp-pills"><span class="pill hp on${HP.on.thin ? " thin" : ""}"${tipX(`Teleop, while our hub is active (n=${HP.on.n} matches).`, true)}>Hub active: ${esc(HP.on.label)}</span> <span class="pill hp off${HP.off.thin ? " thin" : ""}"${tipX(`Teleop, while our hub is inactive (n=${HP.off.n} matches).`, true)}>Inactive: ${esc(HP.off.label)}</span></span>` : ""}
-      · ${covPill(CV)} ${flagChips(SR)} · <a href="https://www.thebluealliance.com/team/${d.number}/${(e && e.year) || ""}" target="_blank" rel="noopener">TBA</a></div></div>
-    ${typeof plCanEdit !== "function" || plCanEdit() ? `<button id="star" type="button" class="${starred ? "on" : ""}" aria-pressed="${starred}">${CS.icon(starred ? "starOn" : "star")}<span>${starred ? "Starred" : "Star"}</span></button>`
-      : starred ? `<span id="star" class="on starmark" title="Starred on the team picklist (strategists change it)">${CS.icon("starOn")}<span>Starred</span></span>` : ""}</div>
-    <nav class="jump">${navs.map(([k, l]) => `<a href="#" data-j="${k}">${l}</a>`).join("")}</nav>
-    ${ag ? "" : `<div class="card empty">No quantitative analytics for this team yet.</div>`}
-    ${dataBanner(scd)}
-    <section class="card sect"><h2>Scouting truth ${CS.help(`<span class="hl">The same canonical numbers as Teams, Specs, Compare and Picklist.</span><span class="hl">Video: ${CV.n ? esc(label_(CV)) : "no verified video"}.</span>${(SR.flags || []).map(f => `<span class="hl">${esc(f.text)}</span>`).join("")}`, "Where these numbers come from")}</h2>
-      <div class="sc-truth">
-        <div><b>${has(RT.blend) ? fx(RT.blend) : "–"}<span class="sc-sd">±${fx(RT.sd, 0)}</span></b><span>Blend rating (pts/match)</span></div>
-        <div><b>${fx(RT.epa)}</b><span>EPA, local as-of (TBA only)</span></div><div><b>${fx(d.opr)}</b><span>OPR (TBA)</span></div>
-        <div><b>${svHtml(SV.made_pm)}</b><span>Made / match (video)</span></div><div><b>${svHtml(SV.acc, "p")}</b><span>Accuracy (video, shrunk)</span></div>
-        <div><b>${SV.auto_made ? svHtml(SV.auto_made) : CV.n ? '<span class="muted">n/t</span>' : "–"}</b><span>Auto FUEL (video)</span></div>
-        <div><b>${svHtml(SV.cycle_s)}</b><span>Cycle s (video)</span></div>
-        <div><b>${SR.climb ? pct(SR.climb.rate) : "–"}</b><span>Climb, TBA (${SR.climb ? SR.climb.n : 0} quals)</span></div>
-        <div><b>${!(SR.trend && SR.trend.tba) ? "–" : SR.trend.tba.verdict === "flat" ? `<span class="muted">no clear trend</span>` : `${SR.trend.tba.diff > 0 ? "+" : ""}${SR.trend.tba.diff}<span class="sc-sd">${SR.trend.tba.ci[0]}…${SR.trend.tba.ci[1]}</span>`}</b><span title="alliance score minus fouls drawn minus partners' blend, last 4 quals vs earlier; shown only when the 90% interval excludes 0${SR.trend && SR.trend.tba ? ` (now ${SR.trend.tba.diff}, ${SR.trend.tba.ci[0]}…${SR.trend.tba.ci[1]})` : ""}">TBA trend, last 4</span></div>
-        <div><b>${SR.trend && SR.trend.blend ? spark(SR.trend.blend.map(x => x[1])) : "–"}</b><span>Blend over the event${SR.trend && SR.trend.blend ? ` (${fx(SR.trend.blend[0][1], 0)} → ${fx(SR.trend.blend.slice(-1)[0][1], 0)})` : ""}</span></div>
-      </div>
-      ${d.matches.some(m => !m.verified) ? `<div class="note">Verified matches only (${CV.n}) · ${esc(d.matches.filter(m => !m.verified).map(m => m.short).join(", "))} replay-only ${CS.help(tainted
-        ? "Matches tracked without verified identity are replay-only: excluded from the shot chart, autos and trends; the intake map, heatmap and routine clusters are hidden because they mix them in."
-        : "Every section below uses verified matches only. The listed matches were tracked without verified identity (v1 tracks or confidence under 60%) and are replay-only.", "Why some matches are replay-only")}</div>` : ""}</section>
-    <section id="tpNotes" class="sect"></section>
-    <div class="trends" style="${ms.filter(m => m.verified).length < 3 ? "display:none" : ""}">${trend("Accuracy", tr(a => a.scoring.accuracy), "p")}${trend("Made", tr(a => a.scoring.made), "0")}${trend("Attempts", tr(a => a.scoring.attempts), "0")}
-      ${trend("Cycle s", tr(a => a.scoring.cycle_s), "1")}${trend("Dist m", tr(a => a.movement.distance_m), "0")}${trend("Defense s", tr(a => a.defense.time_s), "1")}</div>
-    <div class="stackv">
-    ${tainted ? section("scoring", "Scoring", `<div class="muted small">Per-team aggregates from the tracker file mix in unverified matches, so they are not shown; the canonical values are in Scouting truth above and the per-match rows (verified only) are in Matches below.</div>`) : ""}
-    ${tainted ? "" : section("scoring", "Scoring", `<div class="tiles">
-        ${SV.acc ? tile("Accuracy", { v: SV.acc.v, n: SV.acc.n }, "p", "", "canonical (same as every page): made / (made+missed), shrunk toward the event; raw " + fmtV(SV.acc.raw, "p")) : tile("Accuracy", has(S.accuracy_pooled) ? { ...(S.accuracy || {}), v: S.accuracy_pooled } : S.accuracy, "p", "", "made / attempted fuel (pooled over matches)")}
-        ${SV.made_pm ? tile("Made / match" + (SV.made_pm.lower_bound ? " (≥)" : ""), { v: SV.made_pm.v, n: SV.made_pm.n }, "1", "", "canonical (same as every page): TBA-reconciled, shrunk; raw " + fmtV(SV.made_pm.raw)) : tile("Made / match", S.made, "1")}${tile("Attempts / match", S.attempts, "1")}${tile("Passes / match", S.passes, "1")}
-        ${tile("Points / match", S.points, "1", "", "made into an ACTIVE hub")}${tile("Uncounted / match", S.uncounted, "1", "", "made into an inactive hub")}
-        ${tile("Fire rate", S.fire_rate, "1", " /s", "balls per second inside a volley")}${tile("Volley size", S.volley_size, "0", "", "max balls in a volley ≈ hopper capacity")}
-        ${tile("Volleys / match", S.volleys, "1")}${SV.cycle_s ? tile("Cycle time", { v: SV.cycle_s.v, n: SV.cycle_s.n }, "1", " s", "canonical (same as every page): median time between teleop volley starts") : tile("Cycle time", S.cycle_s, "1", " s", "time between volleys")}
-        ${tile("Shot distance", S.dist_mean, "1", " m")}${tile("Shoot on move", S.on_move_rate, "p", "", "share of shots launched while moving")}
-        ${tile("1st shot (auto)", S.first_shot_auto, "1", " s")}${tile("1st shot (teleop)", S.first_shot_teleop, "1", " s")}</div>
-      <h3>By period <span class="muted small">(made / attempts per match)</span></h3>${S.by_period ? periodBars(S.by_period) : ""}`,
-      "Aggregates are per-match means over tracked matches. n = matches the metric was available in; the bar is confidence (coverage × sample size).")}
-    ${section("shots", "Shot chart", `<div class="chipbar sep"><div class="chips" id="sc-s" role="group" aria-label="Which shots"></div><div class="chips" id="sc-p" role="group" aria-label="Match period"></div><div class="chips" id="sc-m" role="group" aria-label="Display"></div></div><div id="shotmap"></div>
-      <div class="legendline">${shotLegend()} <span class="muted small" id="sc-n"></span></div>`,
-      `<span class="hl">Launch positions from the team's own end (own alliance wall on the left, our hub ringed).</span><span class="hl"><b>Hub shots</b> = made or missed at our hub. <b>Passes &amp; clears</b> = FUEL sent anywhere else: passes and feeds to a partner or the floor, and clears lobbed out of the far end near the opponent's hub (older data: misses that landed nearer the opponent's hub).</span><span class="hl">Density shows where the selected set is launched from (hub shots unless Passes &amp; clears is picked).</span>`)}
-    ${section("intake", "Intake map", `<div id="intakemap"></div>
-      <div class="tiles" style="margin-top:10px">${tile("Intakes / match", ag && ag.collection && ag.collection.intakes, "1")}${tile("Per minute", ag && ag.collection && ag.collection.per_min, "1")}
-      ${["neutral", "depot", "outpost", "opp"].map(k => [k, ag && ag.collection && ag.collection.by_loc && ag.collection.by_loc[k]]).filter(([, x]) => has(val(x))).map(([k, x]) => tile("From " + k, x, "1")).join("")}</div>`, "Where floor fuel was picked up, from the team's own end.")}
-    ${section("auto", "Autonomous", `<div class="grid2"><div><div id="autocv"></div><div class="chips" id="autochips"></div><label class="small muted"><input type="checkbox" id="allautos"> show all auto paths</label></div>
-      <div id="routines"></div></div>`, "Highlighted path = representative of the selected routine. Dot = start, arrow = end of auto. Routines are clustered by start spot and path shape.")}
-    ${section("move", "Movement", `<div class="grid2"><div><div class="tiles">
-        ${tile("Distance / match", MV.distance_m, "0", " m")}${tile("Mean speed", MV.mean_speed, "2", " m/s", "while moving")}${tile("p95 speed", MV.p95_speed, "2", " m/s")}
-        ${tile("Max accel", MV.max_accel, "1", " m/s²")}${tile("Time moving", MV.pct_moving, "p")}${tile("Auto distance", ag && ag.auto && ag.auto.distance_m, "1", " m")}</div>
-        <h3>Zone time</h3>${MV.zone ? bars([["Own", val(MV.zone.own), 1, pct(val(MV.zone.own)), "#7cb4ff"], ["Neutral", val(MV.zone.neutral), 1, pct(val(MV.zone.neutral)), "#94a3b8"], ["Opp.", val(MV.zone.opp), 1, pct(val(MV.zone.opp)), "#fb7185"]]) : ""}
-        <h3>Mid-field crossings <span class="muted small">(total)</span></h3>${MV.lanes_total ? bars(["bump", "trench", "open"].map(k => [k[0].toUpperCase() + k.slice(1), MV.lanes_total[k], Math.max(1, ...Object.values(MV.lanes_total)), String(MV.lanes_total[k])])) : ""}
-        <div class="small muted">${MV.trench_capable != null ? (MV.trench_capable ? "Trench-capable (has driven through a trench)" : "No trench run seen") : ""}</div></div>
-      <div><h3>Teleop heatmap</h3><div id="heat"></div></div></div>`, "Heatmap: where the robot spent teleop, summed over tracked matches.")}
-    ${section("def", "Defense", `<div class="tiles">${tile("Time defending", DF.time_s, "1", " s", "in opponent half, close to and shadowing an opponent")}${tile("Contacts", DF.contacts, "1", "", "opposing robots within ~1 m")}
-        ${tile("Pins", DF.pins, "1", "", "sustained contact, victim nearly stopped")}${tile("Effect", DF.effect, "p", "", "drop in defended opponent fire rate")}
-        ${tile("Defended: time", ag && ag.defended && ag.defended.time_s, "1", " s")}${tile("Rate retained", ag && ag.defended && ag.defended.rate_retained, "p", "", "own scoring rate when defended")}
-        ${tile("Escape time", ag && ag.defended && ag.defended.escape_s, "1", " s")}${tile("Congestion", ag && ag.congestion, "p", "", "time within 1.5 m of a teammate")}</div>`)}
-    ${section("end", "Endgame", `<div class="grid2"><div><h3>Climb level</h3>${bars([0, 1, 2, 3].map(l => ["Level " + l || "none", levels[l] || 0, nL, `${levels[l] || 0}/${nL}`, l ? C_MADE : "#475569"]).map(r => (r[0] = r[0] === "Level 0" ? "None" : r[0], r)))}</div>
-      <div class="tiles">${tile("Climb rate", has(EG.climb_rate) ? { v: EG.climb_rate, n: EG.n } : null, "p")}${tile("Attempt rate", has(EG.attempt_rate) ? { v: EG.attempt_rate, n: EG.n } : null, "p")}
-        ${tile("Arrives at tower", EG.arrive_t, "0", " s", "match time")}${tile("Climb duration", EG.duration_s, "1", " s")}${tile("Stops scoring", EG.stop_scoring_t, "0", " s", "match time")}</div></div>`)}
-    ${section("rel", "Reliability & hub phases", `<div class="grid2"><div class="tiles">${tile("Dead matches", has(RL.dead_matches) ? { v: RL.dead_matches, n: RL.n } : null, "0", "", "no movement for 15 s or more mid-match, not climbing")}
-        ${tile("Avg dead time", RL.mean_dead_s, "1", " s")}${tile("Low-coverage matches", has(RL.low_coverage_matches) ? RL.low_coverage_matches : null, "0")}</div>
-      <div><h3 class="hp-h3">Hub active vs inactive ${CS.help(hubHelp(), "About hub active / inactive")}</h3>${HP ? hubPhaseBlock(ag.hub) : `<div class="muted small">${tainted ? "Hidden: this team's aggregates still mix in unverified matches." : "No hub active / inactive split for this team yet: it needs verified video of its teleop."}</div>`}</div></div>`)}
-    ${section("matches", "Matches", `<div class="tablewrap"><table><thead><tr><th>Match</th><th>All.</th><th class="num" data-pri="800">Made/Att</th><th class="num" data-pri="700">Acc</th><th class="num" data-pri="200">Fire /s</th><th class="num" data-pri="190">Volley</th><th class="num" data-pri="300">Cycle s</th>
-      <th class="num" data-pri="180">Intakes</th>${hasRoutine ? '<th data-pri="120">Auto</th>' : ""}<th class="num" data-pri="500">Auto made</th><th data-pri="450">Climb</th><th class="num" data-pri="170">Def s</th><th class="num" data-pri="160">Cont.</th><th class="num" data-pri="150">Pins</th><th class="num" data-pri="140">Dist m</th><th title="verified identity (v2, ≥ 60%)" data-pri="250">Verified</th><th data-pri="400">Flags</th></tr></thead>
-      <tbody>${ms.map((m, i) => { const a = an[i]; const lo = mcf(m) != null && mcf(m) < IDC.low; if (!m.verified) return `<tr class="sc-dis"><td><a href="#/${ev}/m/${m.match}">${esc(m.short)}</a></td><td class="${m.alliance[0]}">${m.alliance[0].toUpperCase()}</td><td colspan="${15 - RC}" class="muted wrapc" title="identity not verified (v1 tracks or confidence &lt; 60%): replay only, feeds no numbers">not verified · replay only</td></tr>`;
-        return `<tr><td><a href="#/${ev}/m/${m.match}">${esc(m.short)}</a></td><td class="${m.alliance[0]}">${m.alliance[0].toUpperCase()}</td>` + (a ? `
-        <td class="num">${ma(a.scoring.made, a.scoring.attempts)}</td><td class="num">${fmtV(a.scoring.accuracy, "p")}</td><td class="num">${fmtV(a.scoring.fire_rate)}</td><td class="num">${fmtV(a.scoring.volley_size, "0")}</td><td class="num">${fmtV(a.scoring.cycle_s)}</td>
-        <td class="num">${a.collection.intakes ?? "–"}</td>${hasRoutine ? `<td>${esc(a.auto.routine || "–")}</td>` : ""}<td class="num">${ma(a.auto.made, a.auto.shots)}</td><td>${a.endgame.level ? "L" + a.endgame.level : a.endgame.attempted ? "failed" : "–"}</td>
-        <td class="num">${fmtV(a.defense.time_s)}</td><td class="num">${a.defense.contacts}</td><td class="num">${a.defense.pins}</td><td class="num">${fmtV(a.movement.distance_m, "0")}</td><td>✓</td>
-        <td>${a.reliability.dead ? '<span class="pill failed">dead</span>' : ""}${a.reliability.low_coverage ? '<span class="pill no_video">low cov.</span>' : ""}</td>` : `<td colspan="${13 - RC}" class="muted wrapc">no analytics</td><td>✓</td>`) + `</tr>`; }).join("")
-        || `<tr><td colspan="16" class="empty">No tracked matches yet</td></tr>`}</tbody></table></div>`)}
-    </div>`;
-
-  if (only) {       // a field's page: just its sections; the rest stay in the DOM (hidden) so the drawing code below finds its canvases
-    root.querySelectorAll(".titlebar,.jump,.trends,.sc-banner,#tpNotes").forEach(x => { x.style.display = "none"; });
-    root.querySelectorAll(".sect").forEach(x => { if (!only.has((x.id || "").replace(/^s-/, ""))) x.style.display = "none"; });
-  } else if (CS.notes) CS.notes.mount(document.getElementById("tpNotes"), ev, { team: tk });      // notes.js
-  document.querySelectorAll(".jump a").forEach(a => a.onclick = ev_ => { ev_.preventDefault(); const s = document.getElementById("s-" + a.dataset.j); s && s.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); });
-  const starB = document.querySelector("button#star");
-  if (starB) starB.onclick = async e_ => {     // shared picklist (event.js) when signed in; read-only users get a plain mark instead
-    const p = typeof plLoad === "function" ? await plLoad(ev) : lsGet("cyberscout:picks:" + ev, {}); p.stars = p.stars || [];
-    const i = p.stars.indexOf(tk); i >= 0 ? p.stars.splice(i, 1) : p.stars.push(tk);
-    // a star that doesn't reach the server says so (the Picklist shows the details and keeps the change until then)
-    const told = {}, open = () => { location.hash = `#/${ev}/selection/picklist`; };
-    const status = s => { if (told[s.k] || !CS.toast || !document.body.contains(starB)) return; told[s.k] = 1;
-      if (s.k === "error") CS.toast(`Star not saved: ${s.why}`, { kind: "bad", action: "Open picklist", fn: open });
-      else if (s.k === "conflict") CS.toast(`Star not saved: ${s.cur && s.cur.by && s.cur.by.display_name || "someone"} changed the picklist after this page loaded. Pick which list to keep on the Picklist.`, { kind: "warn", action: "Open picklist", fn: open }); };
-    typeof plSave === "function" ? plSave(ev, p, { status }) : lsSet("cyberscout:picks:" + ev, p);
-    const b = e_.currentTarget; b.classList.toggle("on", i < 0); b.setAttribute("aria-pressed", i < 0); b.innerHTML = `${CS.icon(i < 0 ? "starOn" : "star")}<span>${i < 0 ? "Starred" : "Star"}</span>`;
-  };
-
-  // shot chart
-  let smode = "both", sper = "all", sshow = "all";
-  const shots = d.shots_map || [];
-  const showChips = () => { const c = shotCounts(shots, sper); chipRow(document.getElementById("sc-s"), SHOW_CHIPS.map(([k, l]) => [k, `${l} <span class="chipn">${c[k]}</span>`]), sshow, k => { sshow = k; SC.redraw(); }); };
-  chipRow(document.getElementById("sc-p"), [["all", "All"], ["auto", "Auto"], ["tele", "Teleop"]], sper, k => { sper = k; showChips(); SC.redraw(); });
-  showChips();
-  chipRow(document.getElementById("sc-m"), [["both", "Points + density"], ["pts", "Points"], ["heat", "Density"]], smode, k => { smode = k; SC.redraw(); });
-  const SC = liveCanvas(document.getElementById("shotmap"), F => { const n = drawShotChart(F, shots, smode, sper, sshow); document.getElementById("sc-n").textContent = `${n} ${sshow === "out" ? (n === 1 ? "pass / clear" : "passes & clears") : n === 1 ? "shot" : "shots"}`; });
-  liveCanvas(document.getElementById("intakemap"), F => drawIntakeMap(F, d.intakes_map || []));
-
-  // autos / routines
-  const routines = d.routines || [], autos = d.autos || [];
-  let selR = routines.length ? routines[0].id : null, showAll = false;
-  const on = autos.map(() => true), chips = document.getElementById("autochips");
-  chips.innerHTML = autos.map((a, i) => `<button type="button" class="chip on" data-i="${i}" aria-pressed="true"><i class="sw" style="background:${PALETTE[i % PALETTE.length]}" aria-hidden="true"></i>${esc(a.short)}${a.routine ? " · " + esc(a.routine) : ""}</button>`).join("");
-  chips.querySelectorAll(".chip").forEach(ch => ch.onclick = () => { const i = +ch.dataset.i; on[i] = !on[i]; ch.classList.toggle("on", on[i]); ch.setAttribute("aria-pressed", on[i]); AC.redraw(); });
-  const AC = liveCanvas(document.getElementById("autocv"), F => {
-    F.bg(.6);
-    if (showAll || !routines.length) autos.forEach((a, i) => { if (on[i]) drawPath(F, a.xy, PALETTE[i % PALETTE.length], { alpha: routines.length ? .35 : .9, obs: a.obs }); });
-    routines.forEach((r, i) => { if (r.id === selR) drawPath(F, r.xy, "#ffffff", { w: 1.8, alpha: .95 }); });
+/** a link into the replay at a moment of the match. clock = seconds of match time (auto 0 to 20); the video's own time is only in the
+ *  match file, so it is looked up on the tap. Without it (offline) the link opens the replay from the start */
+function replayAt(a, ev, key, clock) {
+  a.href = `#/${ev}/m/${key}`;
+  a.addEventListener("click", async e => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    e.preventDefault(); let q = "";
+    try {
+      const m = await api(`${ev}/m/${key}.json`), T = (m.t_teleop_start || 23.5) - .5, at = (m.t_start || 0) + (clock <= 20 ? clock : clock + T - 20) - 3;
+      if (Number.isFinite(at)) q = `?t=${Math.max(0, at).toFixed(1)}`;
+    } catch (x) { }
+    if (a.isConnected) location.hash = `#/${ev}/m/${key}${q}`;
   });
-  document.getElementById("allautos").onchange = e_ => { showAll = e_.target.checked; AC.redraw(); };
-  const rdiv = document.getElementById("routines");
-  const drawR = () => {
-    rdiv.innerHTML = routines.length ? `<div class="tablewrap"><table><thead><tr><th>Routine</th><th class="num">Used</th><th class="num" data-pri="300">Shots</th><th class="num" data-pri="400">Made</th><th class="num" data-pri="200">Neutral</th><th class="num" data-pri="100">Consist.</th></tr></thead><tbody>
-      ${routines.map(r => `<tr class="${r.id === selR ? "sel" : ""} clk" data-r="${r.id}"><td><b>${esc(r.name || r.id)}</b><div class="small muted">${r.start_xy ? `start ${spotTxt(r.start_xy)} · ` : ""}${esc((r.matches || []).join(", "))}</div></td>
-      <td class="num">${r.n}/${r.of}<div class="bartiny"><i style="width:${100 * (r.freq ?? r.n / r.of)}%"></i></div></td><td class="num">${fx(r.shots_avg)}</td><td class="num">${fx(r.made_avg)}</td><td class="num">${pct(r.neutral_cross_rate)}</td><td class="num">${pct(r.consistency)}</td></tr>`).join("")}</tbody></table></div>`
-      : `<div class="empty">No routines clustered yet.</div>`;
-    rdiv.querySelectorAll("tr.clk").forEach(tr => tr.onclick = () => { selR = tr.dataset.r; drawR(); AC.redraw(); });
-  };
-  drawR();
+}
+const clockTxt = t => t < 19.5 ? `${Math.max(0, Math.round(t))} s into auto` : `${Math.floor((160 - t) / 60)}:${String(Math.max(0, Math.round((160 - t) % 60))).padStart(2, "0")} left`;
 
-  liveCanvas(document.getElementById("heat"), F => {
-    const { ctx, P, bg } = F; bg(.6); if (!d.heat) return;
-    const g = d.grid, mx = Math.max(...d.heat.flat()) || 1;
-    for (let i = 0; i < d.heat.length; i++) for (let j = 0; j < d.heat[i].length; j++) {
-      const v = d.heat[i][j] / mx; if (v < .02) continue;
-      const [x0, y0] = P(i * g, j * g), [x1, y1] = P((i + 1) * g, (j + 1) * g);
-      ctx.fillStyle = `hsla(${Math.round(55 - 55 * v)},100%,55%,${.25 + .6 * Math.sqrt(v)})`;
-      ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0) + .5, Math.abs(y1 - y0) + .5);
+// ---- where it starts in auto: the first spot we saw, if it was still near its own wall (else the video picked it up too late)
+const SPOTS = ["driver's left", "centre", "driver's right"];
+const startSpot = xy => !xy || xy[0] < 1190 ? null : xy[1] < 270 ? 0 : xy[1] > 540 ? 2 : 1;
+function startsOf(C) {
+  const by = [[], [], []]; C.autos.forEach(a => { const s = startSpot(a.xy[0]); if (s != null) by[s].push(a.short); });
+  const n = by[0].length + by[1].length + by[2].length, l = by.map((m, i) => ({ spot: SPOTS[i], m })).filter(x => x.m.length).sort((a, b) => b.m.length - a.m.length);
+  return n ? { n, l } : null;
+}
+
+// ---- lanes and the drive into each volley (spec/<team>.json)
+const LANE_COL = { trench: "#22d3ee", bump: "#f59e0b", neutral: "#a78bfa", zone: "#64748b" };
+const LANE_BANDS = [["trench", "L", 0, 1.194], ["bump", "L", 1.584, 3.438], ["bump", "R", 4.631, 6.486], ["trench", "R", 6.876, 8.069]];
+function laneDiagram(F, sp) {
+  const { ctx, P, S, c, bg } = F; bg(.35);
+  const cnt = { own: (sp.lanes.own || {}).counts || {}, opp: (sp.lanes.opp || {}).counts || {} }, mx = Math.max(1, ...Object.values(cnt.own), ...Object.values(cnt.opp)), fs = Math.max(11, c.width / 62);
+  for (const [line, x] of [["own", HUBS.red[0]], ["opp", HUBS.blue[0]]]) for (const [kind, side, y0, y1] of LANE_BANDS) {
+    const n = cnt[line][`${kind}_${side}`] || 0, [px0, py0] = P(x + .55, y0), [px1, py1] = P(x - .55, y1);
+    ctx.fillStyle = LANE_COL[kind]; ctx.globalAlpha = n ? .18 + .62 * n / mx : .06; ctx.fillRect(px0, py0, px1 - px0, py1 - py0); ctx.globalAlpha = 1;
+    ctx.strokeStyle = LANE_COL[kind]; ctx.lineWidth = 1; ctx.strokeRect(px0, py0, px1 - px0, py1 - py0);
+    ctx.fillStyle = "#fff"; ctx.font = `600 ${fs}px system-ui`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(String(n), (px0 + px1) / 2, (py0 + py1) / 2);
+  }
+  ctx.font = `${fs}px system-ui`; ctx.textBaseline = "top";
+  const lab = (t, x, y, al = "left") => { ctx.textAlign = al; const w = ctx.measureText(t).width; ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(al === "left" ? x - 3 : x - w - 3, y - 2, w + 6, fs + 5); ctx.fillStyle = "#e6edf3"; ctx.fillText(t, x, y); };
+  lab("driver's left", 6, 6); lab("driver's right", 6, c.height - fs - 8); lab("own end", P(HUBS.red[0], 0)[0] + S(.8), c.height / 2 - fs / 2); lab("their end", P(HUBS.blue[0], 0)[0] - S(.8), c.height / 2 - fs / 2, "right");
+}
+const laneKey = p => p.approach && p.approach.lane !== "unknown" ? p.approach.lane : p.from === "neutral exit" ? "neutral" : "zone";
+const laneTxt = p => p.approach && p.approach.lane !== "unknown" ? `${p.approach.lane}, ${p.approach.side === "L" ? "left" : "right"}` : p.from === "neutral exit" ? "from midfield" : "stayed in its end";
+/** the drive leading into each volley, all lined up on the first shot. Still lines only when the person asked for less motion */
+function pathsAnim(el, getPaths, getSel) {
+  const F = fieldCanvas(el), off = document.createElement("canvas"), still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let T0 = performance.now(), span = [-5, 5], raf = 0, dead = false, stale = true;
+  function rebuild() {
+    F.size(); off.width = F.c.width; off.height = F.c.height;
+    const ps = getPaths(), sel = getSel(), o = off.getContext("2d");
+    span = [-Math.max(2, ...ps.map(p => p.i / p.hz)), Math.max(1, ...ps.map(p => (p.xy.length - 1 - p.i) / p.hz)) + 1.2];
+    o.globalAlpha = .5; if (FIELD.complete && FIELD.naturalWidth) o.drawImage(FIELD, 0, 0, off.width, off.height); else { o.fillStyle = "#3a3f46"; o.fillRect(0, 0, off.width, off.height); } o.globalAlpha = 1;
+    drawHubMark({ ...F, ctx: o }, HUBS.red[0], HUBS.red[1]);
+    const lw = Math.max(1.2, off.width / 520);
+    for (const p of ps) {
+      const hi = sel == null || sel === p; o.lineCap = o.lineJoin = "round";
+      for (let j = 1; j < p.xy.length; j++) {
+        const a = p.xy[j - 1], b = p.xy[j]; if (!a || !b) continue;
+        const [x0, y0] = F.P(a[0] / 100, a[1] / 100), [x1, y1] = F.P(b[0] / 100, b[1] / 100);
+        o.strokeStyle = j > p.i ? C_MADE : LANE_COL[laneKey(p)] || LANE_COL.zone; o.lineWidth = (j > p.i ? 2.2 : 1.2) * lw * (sel === p ? 1.8 : 1);
+        o.globalAlpha = hi ? .85 : .12; o.beginPath(); o.moveTo(x0, y0); o.lineTo(x1, y1); o.stroke();
+      }
+      const s = p.xy[Math.min(p.i, p.xy.length - 1)];
+      if (s) { const [x, y] = F.P(s[0] / 100, s[1] / 100), r = 3 * lw; o.globalAlpha = hi ? 1 : .2; o.strokeStyle = "#fff"; o.lineWidth = lw * 1.4; o.beginPath(); o.moveTo(x - r, y - r); o.lineTo(x + r, y + r); o.moveTo(x + r, y - r); o.lineTo(x - r, y + r); o.stroke(); }
     }
-  });
+    o.globalAlpha = 1; stale = false;
+  }
+  function frame(now) {
+    if (dead) return;
+    raf = still && !stale ? 0 : requestAnimationFrame(frame);
+    if (!F.c.offsetParent) return;                       // folded away: nothing to draw
+    if (stale) rebuild();
+    const { ctx, c, P } = F, sel = getSel();
+    ctx.clearRect(0, 0, c.width, c.height); ctx.drawImage(off, 0, 0); if (still) return;
+    const tau = span[0] + ((now - T0) / 1000) % (span[1] - span[0] + 1), r = Math.max(3, c.width / 150), k = window.devicePixelRatio || 1;
+    for (const p of getPaths()) {
+      if (sel != null && sel !== p) continue;
+      const q = p.i + tau * p.hz, j = Math.floor(q); if (j < 0 || j >= p.xy.length - 1) continue;
+      const a = p.xy[j], b = p.xy[j + 1] || a; if (!a || !b) continue;
+      const [x, y] = P((a[0] + (b[0] - a[0]) * (q - j)) / 100, (a[1] + (b[1] - a[1]) * (q - j)) / 100);
+      ctx.fillStyle = tau >= 0 ? C_MADE : "#fff"; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+    }
+    ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(6 * k, 6 * k, 124 * k, 22 * k); ctx.fillStyle = tau >= 0 ? C_MADE : "#e6edf3"; ctx.font = `600 ${12 * k}px system-ui`; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    ctx.fillText(tau < 0 ? `${(-tau).toFixed(1)} s to first shot` : `shooting, ${tau.toFixed(1)} s`, 12 * k, 17 * k);
+  }
+  const redo = () => { stale = true; T0 = performance.now(); if (!raf) raf = requestAnimationFrame(frame); };
+  window.addEventListener("resize", redo); FIELD.complete || FIELD.addEventListener("load", redo, { once: true }); redo();
+  cleanup.push(() => { dead = true; cancelAnimationFrame(raf); window.removeEventListener("resize", redo); });
+  return redo;
 }
+
+// ---- the pieces. Each draws into el (already on the page and visible); returns nothing
+const tbNone = (el, t) => { el.innerHTML = `<p class="tp-none">${t}</p>`; };
+const noVideo = C => C.cov.n ? "Not enough video of this yet." : "No match on video yet where we could tell which robot it was.";
+const TB = {
+  fuel(el, C) { const h = perMatchBars(C, a => a.scoring.made, "0", "FUEL made", true); if (!h) return tbNone(el, noVideo(C)); const l = C.ok[C.ok.length - 1];
+    el.innerHTML = `<h3>FUEL made, match by match ${CS.help(`Counted from video, only in the ${many(C.ok.length, "match", "matches")} where we were sure which robot it was. Shots nobody could be credited with are missing, so a bar can be too low.`, "About the bars")}<span class="muted" style="font-weight:400">last on video: ${esc(l.short)}</span></h3>${h}`; },
+  periods(el, C) { const b = C.ag && C.ag.scoring && C.ag.scoring.by_period; if (!b) return tbNone(el, noVideo(C));
+    el.innerHTML = `<h3>When it scores ${CS.help("FUEL per match in each part of the match: how much went in, of how much it shot. The hub is switched off in some shifts, so gaps there are normal.", "About the parts of the match")}</h3>${periodBars(b)}`; },
+  hub(el, C) { const h = C.ag ? hubPhaseBlock(C.ag.hub) : ""; if (!h) return tbNone(el, noVideo(C)); el.innerHTML = `<h3>What it does while its hub is on, and off ${CS.help(hubHelp(), "About hub on and off")}</h3>${h}`; },
+  shots(el, C) {
+    if (!C.shots.length) return tbNone(el, noVideo(C));
+    el.innerHTML = `<h3>Where it shoots from ${CS.help(`<span class="hl">Every shot we saw, from its own end: own wall on the left, its hub ringed. Brighter = more shots from there.</span><span class="hl"><b>Passes and clears</b> are FUEL sent anywhere but its hub.</span>`, "How to read the shot map")}</h3>
+      <div class="tp-ctl"><div class="chips" role="group" aria-label="Which shots" data-c="s"></div><div class="chips" role="group" aria-label="Part of the match" data-c="p"></div></div><div data-c="f"></div><div class="tp-leg">${shotLegend()}<span data-c="n"></span></div>`;
+    const $ = k => el.querySelector(`[data-c="${k}"]`); let pf = "all", show = "hub";
+    const F = liveCanvas($("f"), f => { const n = drawShotChart(f, C.shots, "both", pf, show); $("n").textContent = `${n} ${show === "out" ? "passes and clears" : n === 1 ? "shot" : "shots"}`; });
+    const chips = () => { const c = shotCounts(C.shots, pf); chipRow($("s"), [["hub", "Hub shots"], ["out", "Passes and clears"]].map(([k, l]) => [k, `${l} <span class="chipn">${c[k]}</span>`]), show, k => { show = k; F.redraw(); }); };
+    chipRow($("p"), [["all", "Whole match"], ["auto", "Auto"], ["tele", "Teleop"]], pf, k => { pf = k; chips(); F.redraw(); }); chips();
+  },
+  paths(el, C) {
+    const all = ((C.SP && C.SP.paths) || []).filter(p => p.hub > 0 && p.n >= 3 && C.keys.has(p.key)); if (!all.length) return tbNone(el, noVideo(C));
+    const ms = [...new Set(all.map(p => p.m))]; let sel = null, cur = [], full = false;
+    el.innerHTML = `<h3>The drive into each volley ${CS.help(`<span class="hl">Every volley of 3 or more, lined up on the first shot (the white cross). The line is the drive before it, green is the drive while shooting.</span><span class="hl">Tap a row to see one alone; “Watch” opens the video there.</span>`, "How to read the drives")}</h3>
+      <div class="tp-ctl"><select data-c="m" aria-label="Match"><option value="">All matches</option>${ms.map(m => `<option>${esc(m)}</option>`).join("")}</select><div class="chips" role="group" aria-label="Part of the match" data-c="p"></div></div>
+      <div data-c="f"></div><div class="tp-leg"><span><i style="background:${LANE_COL.trench}"></i>through the trench</span><span><i style="background:${LANE_COL.bump}"></i>over the bump</span><span><i style="background:${LANE_COL.neutral}"></i>from midfield</span><span><i style="background:${LANE_COL.zone}"></i>stayed in its end</span><span><i style="background:${C_MADE}"></i>shooting</span></div>
+      <p class="tp-say" data-c="t" style="margin:var(--sp-2) 0"></p><div class="tablewrap tp-pt"><table data-c="l"></table></div><button type="button" data-c="a" style="margin-top:var(--sp-2)"></button>`;
+    const $ = k => el.querySelector(`[data-c="${k}"]`), redo = pathsAnim($("f"), () => cur, () => sel); let per = "tele";
+    const table = () => {
+      $("l").innerHTML = `<thead><tr><th>Match</th><th class="num" data-pri="850">Made</th><th data-pri="600">Came in</th><th class="num" data-pri="300">Clock</th><th class="num" data-pri="200">Drive s</th><th data-pri="400">Shot from</th><th data-pri="800"><span class="vh">Video</span></th></tr></thead><tbody>${(full ? cur : cur.slice(0, 8)).map((p, i) => `<tr class="${sel === p ? "sel" : ""}" data-i="${i}"><td>${esc(p.m)}</td><td class="num">${p.made} of ${p.hub}</td>
+        <td>${laneTxt(p)}</td><td class="num">${fmtV(p.t, "0")} s</td><td class="num">${fmtV(p.lead_s)}</td><td>${p.moving == null ? "–" : p.moving ? "driving" : "standing"}</td><td><a href="#/${C.ev}/m/${esc(p.key)}?t=${Math.max(0, p.vt - p.lead_s - 1).toFixed(1)}">Watch</a></td></tr>`).join("") || `<tr><td colspan="7" class="muted">No volleys here.</td></tr>`}</tbody>`;
+      $("a").hidden = full || cur.length <= 8; $("a").textContent = `Show all ${cur.length}`; $("a").onclick = () => { full = true; table(); };
+      $("l").onclick = e => { const tr = e.target.closest("tr[data-i]"); if (!tr || e.target.closest("a, button")) return; const p = cur[+tr.dataset.i]; sel = sel === p ? null : p; $("l").querySelectorAll("tr[data-i]").forEach(x => x.classList.toggle("sel", cur[+x.dataset.i] === sel)); redo(); };
+    };
+    const go = () => {
+      const m = $("m").value; sel = null; full = false; cur = all.filter(p => (!m || p.m === m) && (per === "auto") === (p.per === "auto"));
+      const by = {}; cur.forEach(p => { const k = laneTxt(p); by[k] = (by[k] || 0) + 1; }); const top = Object.entries(by).sort((a, b) => b[1] - a[1])[0], mv = cur.filter(p => p.moving != null);
+      $("t").textContent = cur.length ? `${many(cur.length, "volley", "volleys")}. Most often: ${top[0]} (${top[1]} of ${cur.length}). First shot while driving in ${mv.filter(p => p.moving).length} of ${mv.length}.` : "";
+      table(); redo();
+    };
+    $("m").onchange = go; chipRow($("p"), [["tele", "Teleop"], ["auto", "Auto"]], per, k => { per = k; go(); }); go();
+  },
+  autos(el, C) {
+    if (!C.autos.length) return tbNone(el, noVideo(C));
+    const st = startsOf(C), rs = C.routines, by = Object.fromEntries(C.autos.map(a => [a.short, a])); let cur = "";
+    el.innerHTML = `<h3>Where it starts and drives ${CS.help(`<span class="hl">One line per auto on video, from its own end: own wall on the left, driver's left at the top. Dot = where it started, arrow = where auto ended.</span><span class="hl">Autos that start and drive alike share a name (Auto A, Auto B).</span>`, "How to read the autos")}</h3>
+      <p class="tp-say">${st ? `Starts: ${st.l.map(x => `<b>${x.spot}</b> ${x.m.length} of ${st.n} <span class="muted">(${x.m.map(esc).join(", ")})</span>`).join("; ")}.` : "The video never shows where it starts."}${st && st.n < C.autos.length ? ` <span class="muted">In ${C.autos.length - st.n} more the start wasn't in view.</span>` : ""}</p>
+      ${rs.length ? `<div class="tp-ctl"><div class="chips" role="group" aria-label="Which auto" data-c="r"></div></div>` : ""}<div data-c="f"></div><p class="tp-say" data-c="t" style="margin-top:var(--sp-2)"></p>`;
+    const $ = k => el.querySelector(`[data-c="${k}"]`), R = () => rs.find(r => r.id === cur);
+    const F = liveCanvas($("f"), f => { f.bg(.6); const r = R(), on = r ? (r.matches || []).map(m => by[m]).filter(Boolean) : C.autos;
+      on.forEach((a, i) => drawPath(f, a.xy, PALETTE[C.autos.indexOf(a) % PALETTE.length], { alpha: r ? .55 : .85, obs: a.obs })); if (r && r.xy) drawPath(f, r.xy, "#ffffff", { w: 1.8 }); });
+    const say = () => { const r = R(); $("t").innerHTML = r ? `<b>${esc(r.name)}</b>, ${r.n} of ${r.of} autos on video (${(r.matches || []).map(esc).join(", ")}).${has(r.made_avg) ? ` Makes about ${fmtV(r.made_avg, "0")} FUEL.` : ""} ${r.kind === "static" ? "It barely moved." : r.n > 1 && has(r.consistency) ? `The runs stay within about ${fmtV(r.consistency)} m of each other.` : "Seen once."}`
+      : C.autos.map((a, i) => `<span style="white-space:nowrap"><i class="sw" style="background:${PALETTE[i % PALETTE.length]}" aria-hidden="true"></i>${esc(a.short)}</span>`).join(" "); };
+    if (rs.length) chipRow($("r"), [["", "All"], ...rs.map(r => [r.id, `${esc(r.name)} <span class="chipn">${r.n}</span>`])], cur, k => { cur = k; say(); F.redraw(); });
+    say();
+  },
+  defend(el, C) {
+    const df = (C.SP && C.SP.defense) || {}, r = df.received || {}, us = C.tk === C.D.team, n = C.R.number;
+    const tips = (df.advice || []).filter(t => !/^Undefended/.test(t)).map(t => t.replace("mostly via", "most often through").replace(" - a place to meet it", ": a place to meet it")
+      .replace(/^(\S+) cut it to (\d+%) of baseline \((\d+) episodes?, (\d+) clear, /, (m, how, p, k) => `${how} cut its scoring to ${p} of usual (${many(+k, "time")}, `).replace("% of baseline", "% of its usual scoring")), base = (df.advice || []).find(t => /^Undefended/.test(t));
+    el.innerHTML = `${tips.length ? `<ul class="tp-adv">${tips.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : `<p class="tp-none">${C.cov.n ? "Nothing on video yet that says how to stop it." : noVideo(C)}</p>`}
+      <p class="tp-say" style="margin-top:var(--sp-3)">${r.ratio != null && r.tested ? `While defended it kept <b>${pct(r.ratio)}</b> of its usual scoring (${many(r.tested, "time")}${r.ci ? `, could be ${pct(r.ci[0])} to ${pct(r.ci[1])}` : ""}). <span class="tp-tag">assumption, not measured</span> ${CS.help(CS.terms.assumption.how, "About assumptions")}` : r.n ? `Seen defended ${many(r.n, "time")}: too little to say how much it helps.` : C.cov.n ? "Nobody has been seen defending it." : ""}</p>
+      ${base ? `<p class="tp-say muted">${esc(base.replace("active-hub minute", "minute with its hub on").replace("of free active time tracked", "on video"))}</p>` : ""}${us ? "" : `<div class="actrow" style="margin-top:var(--sp-3)"><a class="cmp-btn primary" href="#/${C.ev}/selection/defense/${C.tk}">Full plan to defend ${n}</a></div>`}`;
+  },
+  lanes(el, C) {
+    const L = (C.SP && C.SP.lanes) || {}, own = L.own || {}; if (!own.n && !(L.opp && L.opp.n)) return tbNone(el, noVideo(C));
+    el.innerHTML = `<h3>How it crosses ${CS.help("How often it drove through each gap, there and back. Trenches are at the edges, bumps next to the hub.", "How to read the crossings")}</h3><div data-c="f"></div><div class="tp-leg"><span><i style="background:${LANE_COL.trench}"></i>trench</span><span><i style="background:${LANE_COL.bump}"></i>bump</span><span>${L.trench_capable === false ? "Never seen in a trench." : has(L.trench_share) ? `${pct(L.trench_share)} of ${own.n} own-side crossings through a trench` : ""}</span></div>`;
+    liveCanvas(el.querySelector("[data-c]"), F => laneDiagram(F, C.SP));
+  },
+  intake(el, C) {
+    if (!C.intakes.length) return tbNone(el, noVideo(C));
+    el.innerHTML = `<h3>Where it picks up FUEL ${CS.help("Every pick-up from the floor we saw, from its own end (own wall on the left).", "About the pick-ups")}</h3><div data-c="f"></div><div class="tp-leg"><span>${many(C.intakes.length, "pick-up")} in ${many(C.ok.length, "match", "matches")}</span></div>`;
+    liveCanvas(el.querySelector("[data-c]"), F => drawIntakeMap(F, C.intakes));
+  },
+  heat(el, C) {
+    if (!C.heat || !C.heat.length) return tbNone(el, noVideo(C));
+    const z = (C.ag && C.ag.movement && C.ag.movement.zone) || {}, zs = [["its own end", val(z.own)], ["midfield", val(z.neutral)], ["the other end", val(z.opp)]].filter(x => has(x[1]));
+    el.innerHTML = `<h3>Where it spends teleop ${CS.help("Brighter = more time there. Its own end is on the left.", "About the time map")}</h3><div data-c="f"></div>${zs.length ? `<div class="tp-leg">${zs.map(x => `<span>${pct(x[1])} in ${x[0]}</span>`).join("")}</div>` : ""}`;
+    liveCanvas(el.querySelector("[data-c]"), F => {
+      const { ctx, P, bg } = F, g = C.grid, mx = Math.max(...C.heat.flat()) || 1; bg(.6);
+      for (let i = 0; i < C.heat.length; i++) for (let j = 0; j < C.heat[i].length; j++) {
+        const v = C.heat[i][j] / mx; if (v < .02) continue;
+        const [x0, y0] = P(i * g, j * g), [x1, y1] = P((i + 1) * g, (j + 1) * g);
+        ctx.fillStyle = `hsla(${Math.round(55 - 55 * v)},100%,55%,${.25 + .6 * Math.sqrt(v)})`; ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0) + .5, Math.abs(y1 - y0) + .5);
+      }
+    });
+  },
+  stops(el, C) {
+    const st = CS.teams.stops(C.sc), low = C.ok.filter(m => (m.analytics.reliability || {}).low_coverage).map(m => m.short);
+    if (!st) return tbNone(el, C.cov.n ? "Not known: these numbers are from before stops were listed." : `Not known. ${noVideo(C)}`);
+    el.innerHTML = `<p class="tp-say">${st.k ? `Stood still for 15 seconds or more in <b>${st.k} of ${st.n}</b> matches on video.${st.list.length ? " Tap one to watch it:" : ""}` : `Never stood still for 15 seconds in <b>${many(st.n, "match", "matches")}</b> on video.`} ${CS.help(CS.terms.stops.how, "What counts as a stop")}</p>
+      ${st.list.length ? `<ul class="tp-stops">${st.list.map((x, i) => `<li><a data-i="${i}" class="${x.still ? "still" : ""}">${CS.icon("play")}<span><b>${esc(x.m)}</b> ${Math.round(x.s)} s <small>${has(x.t0) ? clockTxt(x.t0) : ""}${x.still ? ", while shooting" : ""}</small></span></a></li>`).join("")}</ul>` : ""}
+      ${low.length ? `<p class="tp-say muted">Out of view for long stretches in ${low.map(esc).join(", ")}, so a stop there could be missed.</p>` : ""}`;
+    el.querySelectorAll("a[data-i]").forEach(a => { const x = st.list[+a.dataset.i], key = CS.matchKeyOf(C.ev, x.m); if (key) replayAt(a, C.ev, key, x.t0 || 0); });
+    const N = CS.notesNow && CS.notesNow(C.ev), bad = ((N && N.byTeam && N.byTeam[C.tk]) || []).filter(n => CS.noteTags && CS.noteTags(n.text).tags.some(t => t === "Broke" || t === "Tippy" || t === "Fixed"));
+    if (bad.length) el.insertAdjacentHTML("beforeend", `<h3>What scouts wrote</h3><ul class="tp-adv">${bad.slice(0, 5).map(n => `<li>${n.match ? `<b>${esc(shortKey(n.match))}</b> ` : ""}${esc(n.text)} <span class="muted">${esc((n.author && n.author.display_name) || "a scout")}</span></li>`).join("")}</ul>`);
+  },
+  climb(el, C) {
+    const c = C.sc.climb; if (!c || !c.n) return tbNone(el, "No official results yet.");
+    const L = Object.entries(c.levels || {}).filter(([k, v]) => +k && v);
+    el.innerHTML = `<p class="tp-say">${L.length ? `Climbed in ${L.reduce((a, x) => a + x[1], 0)} of ${c.n} quals: ${L.map(([k, v]) => `level ${esc(k)} ${v === 1 ? "once" : v + " times"}`).join(", ")}.` : `Hasn't climbed in ${many(c.n, "qual")}.`} <span class="muted">From official results.</span></p>`;
+  },
+};
+function teamBlocks(el, C, ids) { for (const id of ids) { const d = document.createElement("div"); d.className = "tp-b"; d.dataset.b = id; el.append(d); TB[id](d, C); } }
+
+// ---- its matches: every one on the schedule, with what the video showed
+function teamMatchRows(C) {
+  const V = Object.fromEntries(C.all.map(m => [m.match, m])), st = CS.teams.stops(C.sc), sp = st ? st.list : [];
+  return C.list.map(m => { const al = sideOf(m, C.tk), r = m.result, ot = al === "red" ? "blue" : "red", t = V[m.key], a = t && C.keys.has(m.key) ? t.analytics : null;
+    return { m, al, t, a, us: r && r[al] != null ? r[al] : null, them: r && r[ot] != null ? r[ot] : null, res: !r || r[al] == null ? "" : r.winner === al ? "Won" : r.winner === ot ? "Lost" : "Tied", stop: sp.filter(x => x.m === m.short && !x.still).reduce((s, x) => s + x.s, 0) || (a && st && !(a.reliability || {}).low_coverage ? 0 : null) }; });       // null = nobody knows
+}
+function teamMatchesHtml(C) {
+  const rows = teamMatchRows(C); if (!rows.length) return `<p class="tp-none">No matches on the schedule yet.</p>`;
+  const climbs = rows.some(x => x.a && x.a.endgame && x.a.endgame.level);
+  return `<div class="tablewrap"><table><thead><tr><th>Match</th><th>Result</th><th class="num" data-pri="800">FUEL made</th><th class="num" data-pri="500">Auto FUEL</th><th class="num" data-pri="300">Cycle</th><th class="num" data-pri="400">Defending</th>${climbs ? `<th data-pri="250">Climb</th>` : ""}<th class="num" data-pri="600">Stopped</th><th data-pri="700"><span class="vh">Replay</span></th></tr></thead><tbody>${rows.map(({ m, al, t, a, us, them, res, stop }) => `<tr${m.played ? "" : ` class="up"`}><td><a href="#/${C.ev}/match/${esc(m.key)}"><b>${esc(m.short)}</b></a> <span class="${al[0]}">${al}</span></td>
+    <td class="tp-res">${res ? `<b class="${res === "Won" ? "tp-w" : res === "Lost" ? "tp-l" : ""}">${res}</b> <small>${us} to ${them}</small>` : m.played ? "–" : `<small>${m.time ? esc(CS.fmtWhen(m.time)) : "not played"}</small>`}</td>
+    <td class="num">${a ? C.missed(m.key) ? `<span class="muted"${tipA(C.missed(m.key) === "all" ? "The video caught almost none of the alliance's FUEL in this match." : "The video missed over half of the alliance's FUEL in this match, so this is a minimum.")}>${C.missed(m.key) === "all" ? "not seen" : `≥${a.scoring.made ?? 0}`}</span>` : `${a.scoring.made ?? "–"} <span class="muted small">of ${a.scoring.attempts ?? "–"}</span>` : t ? `<span class="muted small"${tipA("The video was tracked, but we could not tell which robot was which, so this match gives no numbers.")}>robot not certain</span>` : `<span class="muted small">${m.played ? "no video" : ""}</span>`}</td>
+    <td class="num">${a && has(a.auto.made) && C.missed(m.key) !== "all" ? (C.missed(m.key) ? "≥" : "") + a.auto.made : "–"}</td><td class="num">${a && has(a.scoring.cycle_s) ? fmtV(a.scoring.cycle_s) + " s" : "–"}</td><td class="num">${a && has(a.defense.time_s) ? fmtV(a.defense.time_s, "0") + " s" : "–"}</td>${climbs ? `<td>${a && a.endgame && a.endgame.level ? "level " + a.endgame.level : "–"}</td>` : ""}
+    <td class="num">${!a ? "–" : stop ? `<b>${Math.round(stop)} s</b>` : stop == null ? `<span class="muted"${tipA((a.reliability || {}).low_coverage ? "It was out of view for long stretches of this match, so a stop could be missed." : "Not known: these numbers are from before stops were listed.")}>?</span>` : "no"}</td><td>${t ? `<a href="#/${C.ev}/m/${esc(m.key)}">Replay</a>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
+}
+const teamMatchCsv = C => [["Team", "Match", "Alliance", "Result", "Our score", "Their score", "On video", "FUEL made", "FUEL shot", "Accuracy", "Auto FUEL made", "FUEL is a minimum", "Cycle s", "Fire rate per s", "Biggest volley", "Pick-ups", "Defending s", "Stopped s", "Climb level", "Distance m"],
+  ...teamMatchRows(C).map(({ m, al, t, a, us, them, res, stop }) => { const s = (a && a.scoring) || {}, un = a && C.missed(m.key), f = un === "all" ? {} : s;         // empty = not known, like on the page
+    return [C.R.number, m.short, al, res, us, them, a ? "yes" : t ? "robot not certain" : "no", f.made, f.attempts, f.accuracy, a && un !== "all" ? a.auto.made : null, !a ? "" : un === "all" ? "not seen" : un ? "yes" : "", s.cycle_s, s.fire_rate, s.volley_max, a && a.collection && a.collection.intakes, a && a.defense.time_s, stop, a && a.endgame && a.endgame.level, a && a.movement && a.movement.distance_m]; })];
+
+// ---- the page's sections: id, name, the answer in one line, what to draw when it opens
+const TP_SECS = [
+  ["matches", () => "Matches", C => { const p = C.list.filter(m => m.played).length, up = C.list.length - p; return [`${p} played, ${C.cov.n} on video`, up && `${up} to play`].filter(Boolean).join(", "); }, (el, C) => { el.innerHTML = teamMatchesHtml(C); }],
+  ["scoring", () => "Scoring and cycles", C => { const { made_pm: m, acc: a, cycle_s: c } = C.V; return [m && m.n && `${m.lower_bound ? "≥" : ""}${fmtV(m.v, "0")} FUEL a match`, a && a.n && `${fmtV(a.v, "p")} go in`, c && c.n && `every ${fmtV(c.v, "0")} s`].filter(Boolean).join(", ") || "no video yet"; },
+    (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R, ["scoring"]); teamBlocks(el, C, C.cov.n ? ["fuel", "hub", "periods", "shots", "paths"] : []); }],
+  ["auto", () => "Auto starts", C => { const s = startsOf(C); return [s && `${s.l[0].spot} ${s.l[0].m.length} of ${s.n}`, C.R.blend && has(C.R.blend.auto) && `about ${fmtV(C.R.blend.auto, "0")} points`].filter(Boolean).join(", "); }, (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R, ["auto"]); teamBlocks(el, C, ["autos"]); }],
+  ["defense", C => C.tk === C.D.team ? "When teams defend us" : "How to defend them", C => { const r = ((C.SP || {}).defense || {}).received || {}; return r.ratio != null && r.tested >= 3 ? `kept ${pct(r.ratio)} of its scoring (assumption)` : r.n ? `defended ${many(r.n, "time")}` : C.cov.n ? "not seen defended yet" : "no video yet"; }, (el, C) => teamBlocks(el, C, C.cov.n ? ["defend", "lanes"] : ["defend"])],
+  ["driving", () => "Driving and pick-ups", C => { const v = C.V.speed_p95, z = val(((C.ag || {}).movement || {}).zone && C.ag.movement.zone.neutral); return [v && v.n && `up to ${fmtV(v.v)} m/s`, has(z) && `${pct(z)} of teleop in midfield`].filter(Boolean).join(", ") || "no video yet"; }, (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R, ["collect", "move"]); teamBlocks(el, C, C.cov.n ? ["heat", "intake"] : []); }],
+  ["reliability", () => "Reliability", C => { const s = CS.teams.stops(C.sc); return s ? s.text : C.cov.n ? "not known" : "not known: no video yet"; }, (el, C) => teamBlocks(el, C, ["stops"])],
+  ["notes", () => "Notes", C => { const l = ((CS.notesNow && CS.notesNow(C.ev) || {}).byTeam || {})[C.tk] || []; return l.length ? `${many(l.length, "note")}, newest: ${l.slice().sort((a, b) => b.created_at - a.created_at)[0].text}` : "none yet: write what the numbers don't show"; },
+    (el, C) => { const s = document.createElement("section"); el.append(s); CS.notes.mount(s, C.ev, { team: C.tk }); }],
+  ["numbers", () => "All numbers", C => `every number, and where ${C.R.number} ranks`, (el, C) => { el.innerHTML = CS.teams.numbers(C.D, C.R); }],
+];
+let tpOpen = null;           // the sections that are open: kept while you step from team to team
+async function teamPage(ev, tk, sec) {
+  const here = CS.here();
+  crumbs([[ev, `#/${ev}`], ["Teams", `#/${ev}/teams`], [num(tk)]]);                // this page's title even if its data fails to load (MATCH-8)
+  const [C, b] = await Promise.all([teamCtx(ev, tk), CS.teamBrief(ev, tk)]); if (!here()) return;
+  const { D, R } = C, us = tk === D.team;
+  crumbs([[D.e.name || ev, `#/${ev}`], ["Teams", `#/${ev}/teams`], [`${R.number}${R.nickname ? " · " + R.nickname : ""}`]]); $updated.textContent = "";
+  if (!tpOpen) tpOpen = new Set(matchMedia("(min-width: 1100px)").matches ? ["matches", "scoring"] : []);
+  if (sec) tpOpen.add(sec);
+  const O = CS.teams.order(D), i = O.rows.findIndex(r => r.key === tk), step = (r, d) => r ? `<a href="#/${ev}/t/${esc(r.key)}" rel="${d}" aria-label="${d === "prev" ? "Previous" : "Next"} team: ${r.number} ${esc(r.nickname)}">${d === "prev" ? CS.icon("chevL") : ""}${r.number}${d === "next" ? CS.icon("chevR") : ""}</a>` : "<span></span>";
+  const secs = TP_SECS.filter(([id]) => id !== "notes" || (CS.notes && CS.platform && CS.user));
+  $app.innerHTML = `<div class="tp"><h1 class="vh">${R.number} ${esc(R.nickname)}</h1>
+    ${i < 0 ? "" : `<nav class="tp-nav" aria-label="Teams in the order of the list">${step(O.rows[i - 1], "prev")}<a class="mid" href="#/${ev}/teams/${esc(tk)}">${i + 1} of ${O.rows.length}, ${esc(O.label)}</a>${step(O.rows[i + 1], "next")}</nav>`}
+    ${dataBanner()}<div class="tp-cols"><div class="tp-side"></div>
+    <div class="tp-folds">${secs.map(([id, t]) => `<details class="fold card" data-s="${id}"${tpOpen.has(id) ? " open" : ""}><summary><b>${t(C)}</b><span class="fold-s"></span></summary><div class="fold-b"></div></details>`).join("")}</div></div></div>`;
+  const side = $app.querySelector(".tp-side"), fold = id => $app.querySelector(`details[data-s="${id}"]`);
+  side.append(CS.teamBriefEl(b, { size: "full" }), CS.pickButtons(ev, tk));
+  side.insertAdjacentHTML("beforeend", `<div class="actrow">${us ? "" : `<a class="cmp-btn" href="#/${ev}/selection/defense/${tk}">How to defend ${R.number}</a>`}${fold("notes") && CS.can("scout") ? `<button type="button" data-a="note">${CS.icon("notes")}<span>Add note</span></button>` : ""}<button type="button" data-a="copy">${CS.icon("copy")}<span>Copy</span></button><button type="button" data-a="print">${CS.icon("print")}<span>Print</span></button><button type="button" data-a="csv"><span>Spreadsheet</span></button><a class="cmp-btn" href="https://www.thebluealliance.com/team/${encodeURIComponent(R.number)}/${encodeURIComponent((D.e && D.e.year) || "")}" target="_blank" rel="noopener">TBA</a></div>`);
+  const say = () => secs.forEach(([id, , s]) => { const f = fold(id); if (f) { let t = ""; try { t = s(C); } catch (e) { } f.querySelector(".fold-s").textContent = t; } });
+  const draw = f => { const el = f.querySelector(".fold-b"), s = secs.find(x => x[0] === f.dataset.s); if (el.childNodes.length) return; try { s[3](el, C); } catch (e) { console.error(e); el.innerHTML = ""; tbNone(el, "This part can't be shown for this team yet."); } CS.fit(); };
+  say(); $app.querySelectorAll("details[data-s]").forEach(f => { if (f.open) draw(f); f.addEventListener("toggle", () => { tpOpen[f.open ? "add" : "delete"](f.dataset.s); if (f.open) draw(f); }); });
+  const show = id => { const f = fold(id); if (!f) return null; f.open = true; draw(f); f.scrollIntoView({ block: "start" }); return f; };
+  side.querySelectorAll("button[data-a]").forEach(x => x.onclick = () => ({
+    note: () => { const f = show("notes"), t = f && f.querySelector("textarea"); if (t) t.focus({ preventScroll: true }); },
+    copy: () => CS.copy(CS.teamBriefText(b), x), print: () => teamPrint(C, b), csv: () => CS.csv(`${ev}-${R.number}-matches`, teamMatchCsv(C)) })[x.dataset.a]());
+  const notes = e => { if (e.detail && e.detail.ev && e.detail.ev !== ev) return; say(); };
+  document.addEventListener("cs:notes", notes); cleanup.push(() => document.removeEventListener("cs:notes", notes));
+  // beside the sections the brief stays in view; when it is taller than the window, its lower end does
+  const pin = () => { side.style.top = Math.min(68, innerHeight - side.offsetHeight - 12) + "px"; }, ro = new ResizeObserver(pin); ro.observe(side); addEventListener("resize", pin); cleanup.push(() => { ro.disconnect(); removeEventListener("resize", pin); });
+  if (sec) requestAnimationFrame(() => here() && show(sec));
+}
+/** one sheet of paper: the brief, the matches and every number */
+function teamPrint(C, b) {
+  const p = document.createElement("div"); p.className = "tp tp-print"; p.append(CS.teamBriefEl(b, { size: "full" }));
+  p.insertAdjacentHTML("beforeend", `<h2>Matches</h2>${teamMatchesHtml(C)}<h2>All numbers</h2>${CS.teams.numbers(C.D, C.R)}`);
+  CS.print(p, `${C.R.number} ${C.R.nickname}, ${C.D.e.name || C.ev}`);
+}
+/** the sections a team's address can name (#/<ev>/t/<team>/<section>) */
+const teamSections = () => TP_SECS.map(s => s[0]);
+return { teamPage, teamCtx, teamBlocks, perMatchBars, teamSections, teamMatchCsv };
+})();

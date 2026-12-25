@@ -1,6 +1,7 @@
 """The web app's shell without a browser: short addresses and what counts as a page, the navigation table, the search box's
 results, the team numbers not getting stuck after one failed download, and one hash per file so a release only re-downloads
-what changed. Runs the real files in node (tests/fixtures/web_shell.cjs)."""
+what changed; what the service worker does on a dead or slow Wi-Fi, the newer-Client rule and what a picklist conflict says.
+Runs the real files in node (tests/fixtures/web_shell.cjs, web_sw.cjs)."""
 import json
 import re
 import shutil
@@ -114,3 +115,126 @@ def test_a_release_changes_only_the_addresses_of_the_files_that_changed(tmp_path
     assert {"app.js", "jump.js", "style.css", "admin.js", "sync.js"} <= set(a)
     # sync.js carries the hash of everything: it registers the service worker as sw.js?v=<that>, a new one per release
     assert {f for f in a if a[f] != b[f]} == {"style.css", "sync.js"}
+
+
+@node
+def test_a_brief_can_be_opened_at_a_past_moment():
+    ts = 1792881000
+    got = run(f"[['{EV}','brief','{ts}'], ['{EV}','brief','{EV}_qm43','{ts}'], ['{EV}','brief','{EV}_qm43'], ['{EV}','brief','nonsense']].map(p => [routeOk(p), activeKey(p)])",
+              files=("app.js",))
+    assert [bool(x[0]) for x in got][:3] == [True] * 3 and got[0][1] == "dash"
+
+
+@node
+def test_a_competition_says_what_is_still_missing():
+    day = "new Date(Date.now() + 864e5).toISOString().slice(0, 10)"
+    line = "One thing left: choose the match video."
+    got = run(f"""[{{ready: false, ready_line: {json.dumps(line)}}}, {{ready: true, ready_line: 'Ready.'}}, {{ready: null, needs_setup: true}}, {{ready: null}}]
+        .map(x => compLeft({{key: '{EV}', start: {day}, end: {day}, start_date: {day}, end_date: {day}, ...x}}))""")
+    assert got == [line, "", "Needs video setup", ""]
+
+
+ASKED = {"cameras": "sources", "laptop": "machines", "gpu": "machines", "add a laptop": "#/account", "invite": "#/account", "how do i add a phone": "#/account",
+         "password": "#/account", "theme": "settings", "offline": "settings", "wifi": "settings", "help": "words", "glossary": "words",
+         "who changed": "activity", "print": "/brief", "disk": "admin", "update": "#/admin/updates", "tba key": "#/admin/settings"}
+
+
+@node
+def test_search_finds_pages_by_the_words_people_use():
+    setup = f"""(async () => {{ CS.platform = true; CS.user = {{id: 1, role: ROLE}}; const R = ['viewer', 'scout', 'strategist', 'admin']; CS.can = r => R.indexOf(ROLE) >= R.indexOf(r);
+        CS.app = async () => [{{key: '{EV}', name: 'Test event'}}]; CS.addDevice = CS.routes.brief = () => 0;
+        for (const k of ['settings', 'machines', 'sources', 'activity', 'words', 'admin']) {{ CS.globalRoutes[k] = () => 0; CS.nav({{key: k, href: () => '#/' + k}}); }}
+        const D = await CS.jump.load('{EV}'); return {json.dumps(list(ASKED))}.map(q => CS.jump.find(q, D).slice(0, 2).map(x => x.href)); }})()"""
+    got = dict(zip(ASKED, run(setup.replace("ROLE", "'admin'"), ("app.js", "setup.js", "jump.js"))))
+    for q, want in ASKED.items():
+        assert any(want in h for h in got[q]), (q, got[q])
+    scout = dict(zip(ASKED, run(setup.replace("ROLE", "'scout'"), ("app.js", "setup.js", "jump.js"))))
+    assert not any("admin" in h or "sources" in h for l in scout.values() for h in l)       # a page this account can't open isn't offered
+
+
+@node
+def test_a_newer_client_is_told_from_the_same_one():
+    a, b = "1f2e3d4c5b6a79880011223344556677889900aa", "9f2e3d4c5b"
+    dl = lambda v, url="http://192.168.1.20:7560/downloads": {"version": v, "url": url}  # noqa: E731
+    cases = [({"build": {"sha": a}}, dl(b), True), ({"build": {"sha": a}}, dl(a[:10]), False), ({"version": f"1.1.0+{a[:7]}"}, dl(b), True), ({"version": f"1.1.0+{a[:7]}"}, dl(a), False),
+             ({"version": "1.1.0+source"}, dl(b), False), ({"version": "1.1.0"}, dl(b), False), ({"build": {"sha": a}}, dl(None), False), ({"build": {"sha": a}}, dl(b, None), False)]
+    got = run(f"{json.dumps([c[:2] for c in cases])}.map(([st, d]) => CS.sync.newerClient(st, d))", ("app.js", "sync.js"))
+    assert got == [c[2] for c in cases]
+
+
+@node
+def test_a_picklist_conflict_says_what_each_button_loses():
+    mine = {"stars": ["frc1"], "dnp": [], "order": [], "weights": {}, "taken": ["frc5"], "tiers": {"frc1": 1}}
+    theirs = {"stars": ["frc1", "frc2"], "dnp": ["frc9"], "order": [], "weights": {}, "taken": ["frc7"], "tiers": {}}
+    it = {"body": {"data": mine, "base_marks": {"taken": [], "tiers": {}}}, "current": {"data": theirs, "updated_by": {"id": 2, "display_name": "Sam"}}}
+    say = " ".join(run(f"CS.sync.conflictText({json.dumps(it)})", ("app.js", "sync.js")))
+    assert "Sam saved the picklist" in say and "star on 2" in say and "do-not-pick on 9" in say
+    assert "marked taken and first or second picks from both lists are kept" in say
+    it["body"]["data"] = theirs
+    assert "Both lists are the same" in " ".join(run(f"CS.sync.conflictText({json.dumps(it)})", ("app.js", "sync.js")))
+
+
+def test_the_page_and_the_worker_agree_when_a_sent_list_is_mine():
+    # a later save is put on top of the server's answer only when that is exactly the list this device sent (else someone's stars go)
+    own = {re.search(r"const plOwn = .*;", (WEB / f).read_text()).group(0) for f in ("sync.js", "sw.js")}
+    assert len(own) == 1
+
+
+def sw(script):
+    r = subprocess.run(["node", str(ROOT / "tests/fixtures/web_sw.cjs"), str(WEB)], capture_output=True, text=True, timeout=30, input=script)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+D, E_ = f"api/{EV}/dashboard.json", f"api/{EV}/event.json"
+COPY = f"put('cs-data', '{D}', '{{\"n\":1}}'); put('cs-data', '{E_}', '{{\"n\":1}}'); const o = {{}};"
+
+
+@node
+def test_on_a_dead_wifi_pages_come_from_the_copy_without_waiting_each_time():
+    o = sw(f"""{COPY} net(() => null); o.a = await ask('{D}'); o.b = await ask('{E_}'); o.c = await ask('api/{EV}/mp/x.json'); o.d = await ask('api/{EV}/mp/y.json');
+        o.s = await ask('app/v1/session'); return o""")
+    assert o["a"]["src"] == o["b"]["src"] == "stale" and o["a"]["ms"] <= 1500 and o["b"]["ms"] == 0
+    assert o["c"]["status"] == o["d"]["status"] == 503 and o["c"]["ms"] <= 3000 and o["d"]["ms"] <= 1000     # not saved here: said soon
+    assert o["s"]["status"] == 503 and o["s"]["ms"] == 1000                                   # the app starts with who it remembers
+
+
+@node
+def test_a_file_that_is_not_here_waits_for_a_slow_server_but_not_for_a_dead_one():
+    dead = sw(f"net(() => null); return await ask('api/{EV}/mp/x.json')")
+    assert dead["status"] == 503 and dead["ms"] <= 6000
+    slow = sw(f"net(p => p.startsWith('api/') ? {{ms: 9000, body: '1'}} : {{ms: 1500}}); return await ask('api/{EV}/mp/x.json')")
+    assert (slow["status"], slow["body"], slow["ms"]) == (200, "1", 9000)
+
+
+@node
+def test_the_page_hears_about_newer_numbers_only_when_they_differ():
+    slow = "net(() => ({ms: 4000, body: '{\"n\":%d}'})); const a = await ask('" + D + "'); await sleep(5000); return [a.src, a.body, said.filter(m => m.type === 'cs-data').length, await ask('" + D + "')]"
+    src, body, told, again = sw(COPY + slow % 2)
+    assert (src, body, told) == ("stale", '{"n":1}', 1) and again["body"] == '{"n":2}'
+    assert sw(COPY + slow % 1)[2] == 0
+    # shown without asking while nobody answered: heard when the connection is back
+    back = sw(f"""{COPY} net(() => null); for (let i = 0; i < 4; i++) await ask(i % 2 ? '{D}' : '{E_}'); const n = said.filter(m => m.type === 'cs-data').length; message({{type: 'online'}}); await sleep(1); return [n, said.filter(m => m.type === 'cs-data').length]""")
+    assert back == [0, 1]
+
+
+@node
+def test_a_new_release_is_kept_only_with_its_files():
+    html = "<script src=\"app.js?v=NEW\"></script><link rel=\"cs-lazy\" data-lazy=\"admin\" href=\"admin.js?v=NEW\">"
+    body = f"""const H = v => {json.dumps(html)}.replaceAll('NEW', v); put('cs-shell-abc', '', H('old'), 'text/html'); put('cs-shell-abc', 'app.js?v=old', 'x', 'text/javascript');
+        net(p => p === '' ? {{ms: 100, body: H('new'), type: 'text/html'}} : null); const a = await ask('', {{nav: true}}); await sleep(1000);
+        net(() => null); const b = await ask('', {{nav: true}}); WITH return [a.body.includes('new'), b.body.includes('old'), b.ms]"""
+    assert sw(body.replace("WITH", "")) == [True, True, 1200]
+    got = sw(body.replace("net(p => p === ''", "put('cs-shell-abc', 'app.js?v=new', 'x', 'text/javascript'); net(p => p === ''").replace("WITH", ""))
+    assert got == [True, False, 1200]                                                           # its files are here: the new one opens offline too
+
+
+@node
+def test_downloads_and_writes_are_left_to_the_browser():
+    assert sw("net(() => ({})); return [await ask('downloads/client.zip', {nav: true}), await ask('app/v1/events', {method: 'POST'}), await ask('media/x.mp4')]") == [{"native": True}] * 3
+
+
+@node
+def test_when_the_page_knows_the_server_is_gone_its_files_come_at_once():
+    o = sw(f"{COPY} net(() => null); message({{type: 'lost'}}); o.a = await ask('{D}'); o.s = await ask('app/v1/session'); return o")
+    assert o["a"]["src"] == "stale" and o["a"]["ms"] == 0 and o["s"]["ms"] == 1000

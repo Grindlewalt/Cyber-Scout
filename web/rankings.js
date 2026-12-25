@@ -1,6 +1,6 @@
 "use strict";
-/* rankings.js: #/<ev>/rankings. Live rankings + RP, projected rank range, district points (now / projected / P(DCMP)) and the
- * season goal, folded above the table (odds, points needed, cutoff projection, value of each remaining match).
+/* rankings.js: #/<ev>/rankings. Where we stand and where we'll finish on top, then the ranking with its projected ranges (our row
+ * always in sight) and district points; the season goal is folded (odds, points needed, cutoff, value of each remaining match).
  * Also the router of #/<ev>/selection/<picklist | compare | odds | defense>.
  * Data: api/<ev>/rankings.json (contract: live/strategy/README.md, "District points, season goals ..."). Missing blocks hide. */
 (function () {
@@ -20,7 +20,7 @@
     if (document.getElementById("rk-css")) return;
     const st = document.createElement("style"); st.id = "rk-css";
     st.textContent = `
-.rk,.rk>*,.rk .card{min-width:0;max-width:100%}.rk .card{overflow:hidden}.rk .tablewrap{max-width:100%;overflow-x:auto}.rk .vrow>*,.rk .detbox>*{min-width:0}
+.rk,.rk>*,.rk .card{min-width:0;max-width:100%}.rk .card{overflow:hidden}.rk .tablewrap{max-width:100%;overflow-x:auto}.rk .vrow>*{min-width:0}
 .rk .dtop{margin-bottom:12px}
 .rk .goalf{margin-bottom:var(--sp-4)}.rk .goalf .goalcard{border:0;padding:0;background:none;box-shadow:none}
 .rk .goalcard{display:grid;grid-template-columns:minmax(190px,240px) 1fr;gap:18px;align-items:start}
@@ -45,19 +45,26 @@
 .rk .evrow .nm{min-width:130px}
 .rk .tag{font-size:11px;padding:0 6px;border-radius:var(--r-tag);border:1px solid var(--line);color:var(--muted)}
 .rk .tag.live{color:var(--good);border-color:currentColor} .rk .tag.future{color:var(--ink);border-style:dashed} .rk .tag.off{opacity:.55}
-.rk .prb{position:relative;height:8px;width:90px;background:var(--surface-3);border-radius:4px;display:inline-block;vertical-align:middle;margin-right:6px}
-.rk .prb .rg{position:absolute;top:1px;bottom:1px;background:var(--line-strong);border-radius:3px}
-.rk .prb .mn{position:absolute;top:-1px;bottom:-1px;width:2px;background:var(--ink)}
-.rk .pcell{display:inline-block;min-width:34px}
-.rk .dp{position:relative;display:inline-block;width:70px;height:8px;background:var(--surface-3);border-radius:4px;vertical-align:middle;margin-right:5px}
-.rk .dp i{position:absolute;top:1px;bottom:1px;background:color-mix(in srgb,var(--good) 55%,transparent);border-radius:3px} .rk .dp b{position:absolute;top:-1px;bottom:-1px;width:2px;background:var(--ink)}
-.rk .note{font-size:var(--fs-foot);color:var(--ink-2);margin-top:var(--sp-3);line-height:1.5}
-.rk th.sorted{color:var(--text)}
+.rkx{container-type:inline-size;display:grid;gap:var(--sp-3);min-width:0}.rkx>*{min-width:0;margin:0}.rkx .qchips{margin:0}.rkx .card{overflow:visible}
+.rkx-us{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 16px;align-items:center;padding:12px 16px;border-radius:var(--r-m);border:1px solid var(--line-strong);border-left:6px solid var(--accent);background:var(--surface)}
+.rkx-us .n{grid-row:1/3;font-family:var(--font-num);font-stretch:var(--num-stretch);font-size:44px;font-weight:700;line-height:1}.rkx-us .n sup{font-size:.45em;vertical-align:.8em;margin-left:1px}.rkx-us b{font-size:var(--fs-callout)}.rkx-us small{grid-column:2;color:var(--ink-2);font-size:var(--fs-foot);line-height:1.45}.rkx-us button{grid-column:3;grid-row:1/3;min-height:40px}
+.rkx-t{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}.rkx-t th,.rkx-t td{padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap;text-align:left}.rkx-t .num{text-align:right}
+.rkx-t thead th{position:sticky;top:var(--tb-h);z-index:3;background:var(--surface);cursor:pointer}.rkx-t thead th.sorted{color:var(--ink)}.rkx-t .rkx-n{font-family:var(--font-num);font-stretch:var(--num-stretch);font-size:var(--fs-t3);font-weight:700;width:64px}.rkx-t th.rkx-n{font:inherit;font-weight:600}.rkx-t th.rkx-tm{max-width:none}
+.rkx-t .rkx-tm{width:34%;max-width:0}.rkx-tm a{display:flex;gap:6px;align-items:baseline;min-width:0}.rkx-tm b{font-family:var(--font-num);font-stretch:var(--num-stretch);font-size:18px}.rkx-tm span{color:var(--ink-2);font-size:var(--fs-foot);overflow:hidden;text-overflow:ellipsis}.rkx-tm small{display:none;color:var(--ink-2)}
+.rkx-t tr.cut td{border-bottom:2px solid var(--accent)}
+.rkx-t tbody tr.usrow td{position:sticky;top:calc(var(--tb-h) + 33px);bottom:0;z-index:2;background:linear-gradient(var(--sel),var(--sel)) var(--surface);font-weight:600}
+.rkx-p{position:relative;display:inline-block;height:10px;width:96px;background:var(--surface-3);border-radius:5px;vertical-align:middle;margin-right:8px}.rkx-p i{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--good) 55%,var(--surface-3));border-radius:5px}.rkx-p b{position:absolute;top:-2px;bottom:-2px;width:3px;margin-left:-1px;background:var(--ink);border-radius:1px}
+.rkx .muted{font-weight:400}
 .rk .pitch-l{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:4px 0 6px}.rk .pitch-l dt{font-size:var(--fs-cap);color:var(--ink-2);font-weight:600;padding-top:2px}.rk .pitch-l dd{margin:0;font-weight:500}
 .rk .pitch-d summary{cursor:pointer;font-size:var(--fs-cap);color:var(--ink-2);min-height:28px;display:flex;align-items:center;gap:6px;list-style:none}.rk .pitch-d summary::-webkit-details-marker{display:none}.rk .pitch-d summary::before{content:"";width:5px;height:5px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg)}.rk .pitch-d[open] summary::before{transform:rotate(45deg)}.rk .pitch-d[open] summary{margin-bottom:4px}.rk .pitch-d ul{margin:4px 0 0;padding-left:18px}
 .rk .sel-empty{text-align:left;display:grid;gap:8px;max-width:70ch}
 .rk th[tabindex]:focus-visible{outline-offset:-2px}
-@media (max-width:900px){.rk .goalcard{grid-template-columns:1fr}.rk .nick{display:none}.rk .vrow{grid-template-columns:62px 1fr 150px}.rk .prb{width:60px}.rk .dp{width:50px}}
+@media (max-width:900px){.rk .goalcard{grid-template-columns:1fr}.rk .nick{display:none}.rk .vrow{grid-template-columns:62px 1fr 150px}}
+@media (max-width:760px){.rkx-t tbody tr.usrow td{bottom:calc(58px + env(safe-area-inset-bottom))}}
+@container (max-width:1000px){.rkx-t .w3{display:none}}
+@container (max-width:640px){.rkx .card{padding:2px 10px 8px}.rkx-t .w2{display:none}.rkx-t th,.rkx-t td{padding:7px 4px}.rkx-t{table-layout:fixed}.rkx-t .rkx-n{width:36px}.rkx-t .rkx-tm{width:auto;max-width:none;overflow:hidden}.rkx-tm small{display:block;font-weight:400;overflow:hidden;text-overflow:ellipsis}.rkx-t .rkx-pr{width:116px}.rkx-t .rkx-8{width:48px}.rkx-p{width:44px;margin-right:6px}.rkx-us{padding:10px 12px;gap:2px 12px}.rkx-us .n{font-size:38px}.rkx-us button{grid-column:1/4;grid-row:auto;margin-top:6px;min-height:44px}}
+@media (pointer:coarse){.rkx-t thead th{height:44px}.rkx-t tbody tr.usrow td{top:calc(var(--tb-h) + 44px)}}
+@media print{.rkx-t th,.rkx-t td{position:static!important}.rkx-us{border-width:1px}.rkx-us button{display:none}}
 `;
     document.head.appendChild(st);
   }
@@ -113,67 +120,78 @@
       </div></section></details>`;
   }
 
+  // ---- the ranking. Each question is a column to sort by; [key, header, value, class, best first = 1 (small) / -1 (big)]
   const COLS = [
-    ["rank", "Rank", r => r.rank, "num"], ["team", "Team", r => r.number, ""], ["rec", "W-L-T", r => r.record ? parseInt(r.record) : null, "num"],
-    ["rp", "RP", r => r.rp, "num"], ["rs", "RS", r => r.rs, "num"], ["pr", "Proj. rank", r => r.projection?.rank_mean, ""],
-    ["t8", "Top 8", r => r.projection?.p_top8, "num"], ["dn", "Dist. pts", r => r.district?.current, "num"],
-    ["dp", "Projected pts", r => r.district?.projected, ""], ["dc", "DCMP", r => r.district?.p_dcmp, "num"]];
+    ["rank", "#", r => r.rank, "rkx-n", 1], ["team", "Team", r => r.number, "rkx-tm", 1], ["rec", "W-L-T", r => r.record ? parseInt(r.record) : null, "num w2", -1],
+    ["rs", "RP a match", r => r.rs, "num w2", -1], ["rp", "RP", r => r.rp, "num w2", -1], ["bl", "Our rating", r => r.blend, "num w2", -1], ["gap", "vs. rating", r => r.gap, "num w3", -1],
+    ["pr", "Will finish", r => r.projection?.rank_mean, "rkx-pr", 1], ["t8", "Top 8", r => r.projection?.p_top8, "num rkx-8", -1],
+    ["dn", "District pts", r => r.district?.current, "num w2", -1], ["dp", "Projected pts", r => r.district?.projected, "w3", -1], ["dc", "DCMP", r => r.district?.p_dcmp, "num w2", -1]];
+  const ASK = { rank: "Now", pr: "Where they'll finish", t8: "Who makes the top 8", rs: "Most ranking points a match", gap: "Better than their rank", dc: "Who makes districts" };
+  const over = d => !!d.quals_total && d.quals_played >= d.quals_total;
+  const ordi = n => { const t = n % 100; return (t > 10 && t < 14 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th"); };
+  // projections say nothing once every qual is played, and district points exist only at district events (MATCH-21, MATCH-36)
+  const colsOf = d => { const t = d.teams || [], has = { bl: r => r.blend != null, gap: r => r.gap != null, dn: r => r.district, dp: r => r.district, dc: r => r.district };
+    return COLS.filter(c => ["pr", "t8"].includes(c[0]) ? !over(d) && t.some(r => r.projection) : !has[c[0]] || t.some(has[c[0]])); };
+  const sorted = d => { const c = COLS.find(x => x[0] === S.sort.k) || COLS[0]; return [...(d.teams || [])].sort((a, b) => { const x = c[2](a), y = c[2](b); return x == null && y == null ? 0 : x == null ? 1 : y == null ? -1 : (x - y) * S.sort.dir || (a.rank || 99) - (b.rank || 99); }); };
 
+  /** us, in one sentence: now, where we'll finish, and what our rating says */
+  function usCard(d) {
+    const r = (d.teams || []).find(x => x.team === d.team); if (!r || !r.rank) return "";
+    const p = r.projection, done = over(d);
+    const now = `${r.record ? H(r.record) + ", " : ""}${n0(r.rs, 2)} ranking points a match`;
+    const next = done ? (r.rank <= 8 ? "We're a captain or a first pick of the top 8." : `${8 - r.rank < 0 ? `${r.rank - 8} place${r.rank === 9 ? "" : "s"} below the top 8` : ""}: other alliances have to pick us.`)
+      : p ? `We'll likely finish <b>${n0(p.rank_mean)}${ordi(Math.round(p.rank_mean))}</b> (${p.rank_p10} to ${p.rank_p90}). Top 8: <b>${P(p.p_top8)}</b>.` : "";
+    return `<section class="rkx-us" aria-label="Us"><span class="n">${r.rank}<sup>${ordi(r.rank)}</sup></span><span><b>${done ? "Our final rank" : "Our rank now"}</b> <span class="muted">${now}</span></span><small>${next}${r.gap != null && Math.abs(r.gap) >= 4 ? ` By our rating we'd be ${r.place}${ordi(r.place)}.` : ""}</small></section>`;
+  }
   function table(d) {
-    const rows = d.teams || [];
-    // district columns only where there are district points (offseason / regional events have none: MATCH-36)
-    const cols = rows.some(r => r.district) ? COLS : COLS.filter(c => !["dn", "dp", "dc"].includes(c[0]));
-    const N = rows.length, key = S.sort.k, col = cols.find(c => c[0] === key) || cols[0];
-    // once every qual is played, top 8 is decided: say so instead of a simulated percentage (MATCH-21)
-    const T8 = v => d.quals_total && d.quals_played >= d.quals_total && (v === 0 || v === 1) ? (v ? "yes" : "no") : P(v);
-    const sorted = [...rows].sort((a, b) => {
-      const x = col[2](a), y = col[2](b); if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1;
-      return (x - y) * S.sort.dir;
-    });
-    const maxDp = Math.max(1, ...rows.map(r => r.district?.p90 || 0));
-    const RPRI = { rank: 1000, team: 990, rs: 800, rp: 700, pr: 600, t8: 500, dc: 450, dn: 400, dp: 350, rec: 300 };
-    // sortable headers are reachable by keyboard and say how the table is sorted (MATCH-27)
-    const th = c => `<th data-k="${c[0]}" data-pri="${RPRI[c[0]] ?? 100}" class="${c[3]}${c[0] === key ? " sorted" : ""}" tabindex="0" aria-sort="${c[0] === key ? (S.sort.dir > 0 ? "ascending" : "descending") : "none"}">${c[1]}${c[0] === key ? (S.sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`;
-    const prbar = r => { const p = r.projection; if (!p) return ""; const L = v => ((v - 1) / Math.max(1, N - 1) * 100).toFixed(1);
-      return `<span class="prb" title="mean ${n0(p.rank_mean, 1)}, 10–90%: ${p.rank_p10}–${p.rank_p90}"><i class="rg" style="left:${L(p.rank_p10)}%;width:${Math.max(2, L(p.rank_p90) - L(p.rank_p10))}%"></i><i class="mn" style="left:${L(p.rank_mean)}%"></i></span><span class="small">${n0(p.rank_mean, 1)} <span class="muted">${p.rank_p10}–${p.rank_p90}</span></span>`; };
-    const dpbar = r => { const q = r.district; if (!q || q.projected == null) return ""; const X = v => (v / maxDp * 100).toFixed(1);
-      return `<span class="dp" title="projected ${n0(q.projected)}, 10–90%: ${n0(q.p10)}–${n0(q.p90)}"><i style="left:${X(q.p10)}%;width:${Math.max(2, X(q.p90) - X(q.p10))}%"></i><b style="left:${X(q.projected)}%"></b></span><span class="small">${n0(q.projected)} <span class="muted">${n0(q.p10)}–${n0(q.p90)}</span></span>`; };
-    return `<section class="card"><h2>Qualification rankings <span class="muted small">${d.quals_played}/${d.quals_total} quals played</span> ${CS.help(`<span class="hl">RS = RP per match. Projection = Monte Carlo of the remaining quals (mean and 10–90% range). Tap a header to sort.</span>${d.district ? `<span class="hl">Current district points count a team's first two district events (all points from finished events: qualification, alliance selection, playoffs, awards) plus rookie bonus. The playing event contributes once it finishes; its projection uses the simulated qualification, alliance selection, playoffs and awards.</span>` : ""}`, "How rankings are projected")}</h2>
-      <div class="tablewrap"><table class="rate rkt"><thead><tr>${cols.map(th).join("")}</tr></thead><tbody>
-      ${sorted.map(r => `<tr class="${r.team === d.team ? "usrow" : ""}">
-        <td class="num">${r.rank ?? "–"}</td><td class="tm"><a href="#/${S.ev}/t/${r.team}"><b>${r.number}</b> <span class="muted nick">${H(r.nickname || "")}</span></a></td>
-        <td class="num">${H(r.record || "–")}</td><td class="num">${n0(r.rp)}</td><td class="num">${n0(r.rs, 2)}</td>
-        <td>${prbar(r)}</td><td class="num">${T8(r.projection?.p_top8)}</td>
-        ${cols === COLS ? `<td class="num">${r.district ? n0(r.district.current) : "–"}</td><td>${dpbar(r)}</td>
-        <td class="num">${r.district ? P(r.district.p_dcmp) : "–"}</td>` : ""}</tr>`).join("")}
-      </tbody></table></div></section>`;
+    const cols = colsOf(d), rows = sorted(d), N = rows.length, key = S.sort.k, byRank = key === "rank" && S.sort.dir > 0, maxDp = Math.max(1, ...rows.map(r => r.district?.p90 || 0));
+    const th = c => `<th data-k="${c[0]}" class="${c[3]}${c[0] === key ? " sorted" : ""}" tabindex="0" aria-sort="${c[0] === key ? (S.sort.dir > 0 ? "ascending" : "descending") : "none"}">${c[1]}${c[0] === key ? (S.sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`;
+    const range = (lo, mid, hi, X, text, tip) => `<span class="rkx-p" title="${tip}"><i style="left:${X(lo).toFixed(1)}%;width:${Math.max(5, X(hi) - X(lo)).toFixed(1)}%"></i><b style="left:${X(mid).toFixed(1)}%"></b></span><span>${text}</span>`;
+    const cell = { rank: r => r.rank ?? "–", team: r => `<a href="#/${S.ev}/t/${r.team}"><b>${r.number}</b><span>${H(r.nickname || "")}</span></a><small>${key === "gap" && r.gap != null ? `${r.gap > 0 ? "+" : ""}${r.gap} places · rating ${n0(r.blend)}` : r.district && ["dn", "dp", "dc"].includes(key) ? `districts ${P(r.district.p_dcmp)} · ${n0(r.district.current)} points` : `${H(r.record || "")}${r.rs != null ? ` · ${n0(r.rs, 2)} RP/match` : ""}`}</small>`,
+      rec: r => H(r.record || "–"), rp: r => n0(r.rp), rs: r => n0(r.rs, 2), bl: r => r.blend == null ? "–" : `${n0(r.blend)} <span class="muted small">±${n0(r.sd)}</span>`,
+      gap: r => r.gap == null ? "–" : `<span class="${r.gap >= 8 ? "pos" : "muted"}">${r.gap > 0 ? "+" : r.gap < 0 ? "−" : ""}${Math.abs(r.gap)}</span>`,
+      pr: r => { const p = r.projection; return p ? range(p.rank_p10, p.rank_mean, p.rank_p90, v => (v - 1) / Math.max(1, N - 1) * 100, `<b>${n0(p.rank_mean)}</b> <span class="muted small">${p.rank_p10}–${p.rank_p90}</span>`, `most likely around ${n0(p.rank_mean)}; 8 of 10 times between ${p.rank_p10} and ${p.rank_p90}`) : "–"; },
+      t8: r => P(r.projection?.p_top8), dn: r => r.district ? n0(r.district.current) : "–", dc: r => r.district ? P(r.district.p_dcmp) : "–",
+      dp: r => { const q = r.district; return q && q.projected != null ? range(q.p10, q.projected, q.p90, v => v / maxDp * 100, `${n0(q.projected)} <span class="muted small">${n0(q.p10)}–${n0(q.p90)}</span>`, `projected ${n0(q.projected)}; 8 of 10 times between ${n0(q.p10)} and ${n0(q.p90)}`) : "–"; } };
+    return `<table class="rkx-t"><thead><tr>${cols.map(th).join("")}</tr></thead><tbody>${rows.map((r, i) => `<tr class="${r.team === d.team ? "usrow" : ""}${byRank && i === 7 && N > 8 ? " cut" : ""}">${cols.map(c => `<td class="${c[3]}">${cell[c[0]](r)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   }
-
-  function wire(d) {
-    document.querySelectorAll("table.rkt th[data-k]").forEach(th => {
-      th.onclick = () => {
-        const k = th.dataset.k; S.sort = S.sort.k === k ? { k, dir: -S.sort.dir } : { k, dir: ["rank", "team", "pr"].includes(k) ? 1 : -1 };
-        document.getElementById("rk-table").innerHTML = table(d); wire(d);
-        const f = document.querySelector(`table.rkt th[data-k="${k}"]`); if (f) f.focus();
-      };
-      th.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); th.onclick(); } };
-    });
-  }
+  const rkText = d => { const r = (d.teams || []).find(x => x.team === d.team), p = r && r.projection; return [`Rankings after ${d.quals_played} of ${d.quals_total} quals`, r ? `${r.number}: rank ${r.rank}${r.record ? `, ${r.record}` : ""}${!over(d) && p ? `, likely finish ${n0(p.rank_mean)} (${p.rank_p10} to ${p.rank_p90}), top 8 ${P(p.p_top8)}` : ""}` : "", "",
+    ...sorted({ teams: d.teams }).slice(0, 12).map((x, i) => `${S.sort.k === "rank" ? x.rank : i + 1}. ${x.number} ${x.nickname || ""}${S.sort.k === "rank" ? "" : ` (rank ${x.rank})`}${x.record ? `, ${x.record}` : ""}`)].filter((x, i) => x || i === 2).join("\n"); };
+  const rkCsv = d => [["Rank", "Team", "Name", "W-L-T", "RP", "RP a match", "Our rating", "±", "Likely finish", "Finish low", "Finish high", "Top 8 chance", "District points", "Projected points", "DCMP chance"],
+    ...sorted(d).map(r => { const p = r.projection || {}, q = r.district || {}, f = (v, n = 0) => v == null ? "" : Number(v).toFixed(n); return [r.rank, r.number, r.nickname || "", r.record || "", f(r.rp), f(r.rs, 2), f(r.blend), f(r.sd), f(p.rank_mean, 1), p.rank_p10 ?? "", p.rank_p90 ?? "", f(p.p_top8, 3), f(q.current), f(q.projected), f(q.p_dcmp, 3)]; })];
 
   CS.route("rankings", async function (ev) {
     css();
     const here = CS.here();
-    S = { ev, sort: S && S.ev === ev ? S.sort : { k: "rank", dir: 1 } };
+    S = { ev, sort: (S && S.ev === ev && S.sort) || { k: "rank", dir: 1 } };
     crumbs([[ev, `#/${ev}`], ["Rankings"]]);             // this page's title even if its data fails to load (MATCH-8)
-    const [d, evj] = await Promise.all([api(`${ev}/rankings.json`), api(`${ev}/event.json`).catch(() => null)]);
+    const [d, evj, sd] = await Promise.all([api(`${ev}/rankings.json`), api(`${ev}/event.json`).catch(() => null), scoutData(ev)]);
     if (!here()) return;
     const name = evj && evj.name || ev;
+    for (const r of d.teams || []) { const x = sd && sd.by[r.team] && sd.by[r.team].rating; if (x && x.blend != null) { r.blend = x.blend; r.sd = x.sd; } }
+    [...(d.teams || [])].filter(r => r.blend != null).sort((a, b) => b.blend - a.blend).forEach((r, i) => { r.place = i + 1; r.gap = r.rank ? r.rank - r.place : null; });
+    if (!colsOf(d).some(c => c[0] === S.sort.k)) S.sort = { k: "rank", dir: 1 };
     // asof: the worker built these with data up to that time (a finished event), not a replay of this page
     crumbs([[name, `#/${ev}`], ["Rankings"]]); $updated.textContent = d.asof ? "data as of " + fmtD(d.asof) : ago(d.generated);
-    $app.innerHTML = `<div class="dash rk"><div class="dtop"><div><h1>Rankings</h1><div class="sub">${H(name)}${d.district ? " · district " + H(d.district) : ""}</div></div></div>
-      ${dataBanner()}${goalPanel(d)}<div id="rk-table">${table(d)}</div></div>`;
+    const sub = `${H(name)} · ${over(d) ? `final, all ${d.quals_total} quals played` : `${d.quals_played} of ${d.quals_total} quals played`}${d.district ? " · district " + H(d.district) : ""}`;
+    $app.innerHTML = `<div class="dash rk"><div class="dtop"><div><h1>Rankings</h1><div class="sub">${sub}</div></div></div>
+      <div class="rkx">${dataBanner()}${usCard(d)}${goalPanel(d)}<nav class="qchips" aria-label="Sort the ranking" id="rkask"></nav><section class="card" id="rktab"><h2 class="vh">Ranking</h2></section>
+      <div class="actrow"><button type="button" data-a="copy">${CS.icon("copy")}Copy</button><button type="button" data-a="share">${CS.icon("share")}Share</button><button type="button" data-a="print">${CS.icon("print")}Print</button><button type="button" data-a="csv">Spreadsheet</button>
+        <span class="small muted">${CS.help(`<span class="hl">The <b>thick line</b> is under rank 8: the top 8 lead the alliances. If one of them picks another, the next in line moves up.</span><span class="hl"><b>RP a match</b> (ranking points a match) decides the official ranking.</span>${over(d) ? "" : `<span class="hl"><b>Will finish</b>: we play the remaining quals thousands of times on the computer. The line is the average; the green band holds 8 of 10 results.</span>`}<span class="hl"><b>vs. rating</b>: places a robot is better (+) or worse than its rank by our rating. Rank also depends on who it played with.</span>${d.district ? `<span class="hl"><b>District points</b> count a team's first two district events plus the rookie bonus; the event being played counts once it's finished.</span>` : ""}`, "How to read the rankings")} How to read this</span></div></div></div>`;
+    const card = $app.querySelector("#rktab"), ask = $app.querySelector("#rkask"), cols = colsOf(d).map(c => c[0]);
+    const draw = focus => {
+      ask.innerHTML = Object.entries(ASK).filter(([k]) => cols.includes(k) && (k !== "gap" || (d.teams || []).some(r => r.gap >= 5))).map(([k, t]) => `<button type="button" class="chip${S.sort.k === k ? " on" : ""}" aria-pressed="${S.sort.k === k}" data-q="${k}">${t}</button>`).join("");
+      card.querySelector("table")?.remove(); card.insertAdjacentHTML("beforeend", table(d));
+      if (focus) { const f = $app.querySelector(focus); if (f) f.focus({ preventScroll: true }); }
+    };
+    const sortBy = (k, sel, chip) => { const dir = COLS.find(c => c[0] === k)[4]; S.sort = { k, dir: !chip && S.sort.k === k ? -S.sort.dir : dir }; draw(sel); };
+    ask.onclick = e => { const b = e.target.closest("[data-q]"); if (b) sortBy(b.dataset.q, `[data-q="${b.dataset.q}"]`, true); };
+    card.onclick = e => { const t = e.target.closest("th[data-k]"); if (t) sortBy(t.dataset.k, `th[data-k="${t.dataset.k}"]`); };
+    card.onkeydown = e => { const t = e.target.closest("th[data-k]"); if (t && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); t.click(); } };
+    $app.querySelectorAll("[data-a]").forEach(b => b.onclick = () => ({ copy: () => CS.copy(rkText(d), b), share: () => CS.share({ title: `Rankings, ${name}`, text: rkText(d), hash: `#/${ev}/rankings` }, b), csv: () => CS.csv(`${ev}-rankings`, rkCsv(d)),
+      print: () => { const x = document.createElement("div"); x.className = "rkx"; x.innerHTML = usCard(d) + table(d); CS.print(x, `Rankings, ${name}, ${d.quals_played} of ${d.quals_total} quals`); } })[b.dataset.a]());
     const gf = $app.querySelector(".goalf"); if (gf) gf.ontoggle = () => lsSet("cs:goalopen", gf.open);
-    wire(d);
+    draw();
     const iv = setInterval(async () => { try { const n = await api(`${ev}/rankings.json`); if (n.generated !== d.generated) route(false); } catch (e) { } }, 90000);
     cleanup.push(() => clearInterval(iv));
   });
@@ -292,7 +310,7 @@
   CS.route("selection", async function (ev, tab, arg) {
     css();
     const here = CS.here();
-    S = { ev, sort: S && S.ev === ev ? S.sort : { k: "rank", dir: 1 } };
+    S = S && S.ev === ev ? S : { ev };             // Rankings keeps its sort while you look at the picklist
     const ts = (tab === "odds" || tab === "picklist") && /^\d{9,12}$/.test(arg || "") ? arg : "", nav = CS.navItems.find(i => i.key === tab);
     crumbs([[ev, `#/${ev}`], [nav.label]]);             // this page's title even if its data fails to load (MATCH-8)
     const evj = await api(`${ev}/event.json`), name = evj && evj.name || ev;
@@ -301,8 +319,8 @@
     $app.innerHTML = `<div class="selx">${tab === "odds" ? "" : `<h1>${TITLE[tab]}</h1>`}
       <div id="selbody"><div class="loading">Loading…</div></div></div>`;
     const host = document.getElementById("selbody");
-    if (tab === "picklist") { host.innerHTML = `<div class="card" id="plhost"></div>`; return picklistPane(document.getElementById("plhost"), evj, ev); }
-    if (tab === "compare") { host.innerHTML = `<div class="card" id="cmphost"></div>`; return comparePane(document.getElementById("cmphost"), evj, ev, arg || ""); }
+    if (tab === "picklist") { return CS.picklistPane(host, evj, ev, ts); }
+    if (tab === "compare") { return CS.comparePane(host, evj, ev, arg || ""); }
     if (tab === "defense") {
       host.innerHTML = `<div id="dxhost"><div class="loading">Loading defense…</div></div>`;
       const dx = document.getElementById("dxhost");

@@ -1,46 +1,34 @@
 "use strict";
-// sources.js: feature plugin (see docs/PLAN_UNIVERSAL.md) -- video sources, broadcast layout box editor and the
-// camera calibration wizard.  Route #/<ev>/sources[/sources|layout|calib][/<source id | target>] (admin).
+// sources.js: Video setup (admins). Loaded when the page is opened (index.html data-lazy="sources").
+//   #/<ev>/sources                           what gets tracked: the event's streams, uploads and recordings, each with its state in words
+//   #/<ev>/sources/calib/<camera>[/<video>]  set a camera up by hand, step by step (camera: overhead | station_red | station_blue;
+//                                            video: a source id, or "uploads")
+//   #/<ev>/sources/layout[/<video>]          the boxes on a video's picture (field, graphics to ignore, station cameras)
+// CS.liveRecorder: the recorder's state in words, for the Dashboard too.
 // Talks only to the API (server/routers/sources.py, /app/v1/events/<ev>/...); heavy steps are jobs it polls.
 (function () {
-  CS.nav({ label: "Video", key: "sources", href: ev => `#/${ev}/sources`, order: 80, group: "manage", icon: "video", roles: ["admin"] });
-
   const KCOL = { field: "#2dd4ee", overhead: "#a78bfa", station_red: "#ff5a5f", station_blue: "#3e8bff", clock: "#51cf66",
                  scoreboard: "#ffd43b", mask: "#ff922b", inset: "#cc5de8" };
   const KSHORT = { field: "Field area", overhead: "Overhead picture", station_red: "Red station cam", station_blue: "Blue station cam",
-                   clock: "Clock", scoreboard: "Score bar", mask: "Mask", inset: "Other inset" };
-  const ROLE_TIP = { wide: "fixed overhead / wide field camera (what the tracker needs)",
-                     dynamic: "switching broadcast program (cuts between cameras; may carry station-cam insets)",
-                     "alliance-side": "fixed driver-station cameras" };
-  // the same names as the video cards' "What it is" (SETUP-7): camera roles are never shown raw
-  const ROLE_NAME = { wide: "Main / wide view", dynamic: "Broadcast", "alliance-side": "Station cam" };
-  const TARGETS = [["overhead", "Overhead camera"], ["station_red", "Red station cam"], ["station_blue", "Blue station cam"]];
+                   clock: "Clock", scoreboard: "Score bar", mask: "Ignore this", inset: "Other inset" };
+  const TARGETS = { overhead: "The camera over the field", station_red: "Red station camera", station_blue: "Blue station camera" };
   const h = s => esc(s);
-  const when = ts => ts ? new Date(ts * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "–";
+  const when = ts => ts ? CS.fmtWhen(ts, { day: true }) : "–";
   // security audit: only http(s) URLs are links; file paths, javascript:, data: etc. are plain escaped text
-  const urlHtml = (u, code) => { const ok = CS.safeHref ? CS.safeHref(u) : (/^https?:\/\//i.test(u || "") ? u : null);
-    return ok ? `<a href="${h(ok)}" target="_blank" rel="noopener noreferrer">${code ? `<code>${h(u)}</code>` : h(u)}</a>` : code ? `<code>${h(u)}</code>` : `<span>${h(u)}</span>`; };
+  const safe = u => CS.safeHref ? CS.safeHref(u) : (/^https?:\/\//i.test(u || "") ? u : null);
+  const urlHtml = u => { const ok = safe(u); return ok ? `<a href="${h(ok)}" target="_blank" rel="noopener noreferrer">${h(u)}</a>` : `<span>${h(u)}</span>`; };
+  const A = (...a) => CS.app(...a);
+  // (a job's own error, or why this role can't: the server's words; anything without an answer: not connected)
+  const errMsg = e => e && !e.job && e.status !== 403 && CS.writeErr ? CS.writeErr(e) : (e && e.message) || String(e);
+  const enc = encodeURIComponent;
 
-  // ---------------------------------------------------------------- API (CS.app from setup.js when present)
-  function cookie(n) { const m = document.cookie.match(new RegExp("(?:^|; )" + n + "=([^;]*)")); return m ? decodeURIComponent(m[1]) : ""; }
-  async function A(method, path, body) {
-    if (CS.app) return CS.app(method, path, body);
-    const opt = { method, headers: {}, credentials: "same-origin" };
-    if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
-    if (method !== "GET") opt.headers["X-CSRF-Token"] = cookie("cs_csrf");
-    const r = await fetch("app/v1/" + path, opt);
-    const j = r.status === 204 ? null : await r.json().catch(() => null);
-    if (!r.ok) { const e = new Error((j && (typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail))) || r.statusText); e.status = r.status; e.data = j; throw e; }
-    return j;
-  }
-  const errMsg = e => (e && (e.message || (e.data && e.data.detail))) || String(e);
   // tool output (yt-dlp, ffmpeg) -> one plain sentence; the raw text stays behind a "Details" disclosure (SETUP-25).
   // First match wins: "could not resolve …: The channel is not currently live" is "not live", not "unreachable".
   const PLAIN = [
     [/not (currently )?live|is offline|is_upcoming|will begin in|premieres in|live event will begin|this live event has ended|stream (is )?over/i,
       "The stream isn't live right now: try again during the event, or use a recording of it."],
     [/\b(404|410)\b|not found|HTTP Error 4\d\d|Server returned 4\d\d|does not exist/i,
-      "Couldn't open the video: its address answers “not found”. Check the link (Replace on its card)."],
+      "Couldn't open the video: its address answers “not found”. Check the link."],
     [/not a bot/i, "YouTube is refusing the server's downloads for now (its bot check): try again later, or update yt-dlp (Admin → Updates)."],
     [/private video|sign in to confirm|members-only|age-restricted|requires (a )?log ?in|HTTP Error 403|Server returned 403/i,
       "The video can't be read without a sign-in (private, members-only or age-restricted): use a public stream or recording."],
@@ -57,7 +45,7 @@
     return TECH.test(raw) ? { text: "Something went wrong reading the video.", raw } : { text: raw, raw: null };
   }
   const errHtml = e => { const p = plainErr(e);
-    return `<span class="vw-et">${h(p.text)}</span>${p.raw ? ` <details class="vw-det"><summary>Details</summary><code>${h(p.raw)}</code></details>` : ""}`; };
+    return `<span>${h(p.text)}</span>${p.raw ? ` <details class="vd-det"><summary>Details</summary><code>${h(p.raw)}</code></details>` : ""}`; };
   // ---- calibration in plain words.  New fits carry their own verdict + reasons (live/calibrate.py report()); these
   // translate the raw texts that still arrive: older wizard states and job errors, the job runner's hints.
   // calib-plain:start (tests/test_calib_robust.py runs this block in node)
@@ -84,7 +72,7 @@
   }
   // calib-plain:end
   const calErrHtml = e => { const raw = typeof e === "string" ? e : errMsg(e), t = calPlain(raw);
-    return t !== raw ? `<span class="vw-et">${h(t)}</span>` : errHtml(raw); };
+    return t !== raw ? `<span>${h(t)}</span>` : errHtml(raw); };
   // the first check of a pasted link, before any request (mirrors live/sources.py _checked / link_problem; the
   // server stays the judge): YouTube / Twitch links, a direct .mp4 / .m3u8 address, or a file on the server
   const LINK_EG = "e.g. youtube.com/@FIRSTWashington/live or twitch.tv/firstwa_red1";
@@ -106,7 +94,7 @@
   }
   /** a form's field error: under the field, in the error colour, the field marked invalid (SETUP-6) */
   function fieldErr(f, t) {
-    const inp = f.querySelector("input[name=u]"), m = f.querySelector(".vw-ferr"); if (!m) return;
+    const inp = f.querySelector("input[name=u]"), m = f.querySelector(".vd-ferr"); if (!m) return;
     m.innerHTML = t ? (typeof t === "string" ? h(t) : t.status && t.status < 500 ? h(errMsg(t)) : errHtml(t)) : ""; m.hidden = !t;
     if (t) { inp.setAttribute("aria-invalid", "true"); inp.focus(); } else inp.removeAttribute("aria-invalid");
   }
@@ -114,11 +102,11 @@
     let j = await start;
     const t0 = Date.now();
     while (j.state === "queued" || j.state === "running") {
-      if (status) status(j.state === "queued" ? (j.hint || "queued…") : `working… ${Math.round((Date.now() - t0) / 1000)} s`);
+      if (status) status(j.state === "queued" ? (j.hint || "Waiting for its turn…") : `Working: ${Math.round((Date.now() - t0) / 1000)} s`);
       await new Promise(r => setTimeout(r, 800));
       j = await A("GET", `events/${ev}/jobs/${j.id}`);
     }
-    if (j.state === "error") throw new Error(j.error || "job failed");
+    if (j.state === "error") throw Object.assign(new Error(j.error || "it didn't finish"), { job: true });
     if (status) status("");
     return j.result;
   }
@@ -127,9 +115,9 @@
     return new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error("no frame yet")); im.src = src; });
   }
 
-  // ---------------------------------------------------------------- livestream recorder status
+  // ---------------------------------------------------------------- the livestream recorder in words
   // GET events/<ev>/livestream (signed in; server/routers/sources.py), else event.json "livestream" (small summary written by the
-  // worker, may be minutes old). Shown as a card on the Sources tab and as one quiet line on the Dashboard (dash.js) while live.
+  // worker, may be minutes old). The Dashboard (dash.js) shows line() while something is going on.
   const LS_LABEL = { recording: "Recording", waiting: "Waiting for the stream", starting: "Starting the recorder", stream_over: "Stream over", idle: "Idle",
                      error: "Error", no_source: "No livestream source", disabled: "Off", stopped: "Stopped", not_running: "Not running" };
   const LS_ACTIVE = ["recording", "waiting", "starting", "error", "not_running"];
@@ -171,51 +159,51 @@
         ${w ? `<span class="ls-warn">${CS.icon("warn", "ico")} ${h(w)}</span>` : st.state === "error" && st.message ? `<span class="ls-err">${h(st.message)}</span>` : ""}
         ${CS.can && CS.can("admin") && ev ? `<a href="#/${ev}/sources">Recorder</a>` : ""}</div>`;
     },
-    /** compact card (Video page, Sources tab) */
-    card(st, ev) {
-      if (!st) return "";
-      const w = liveRec.warn(st), lm = st.last_match, src = st.source || {}, dk = st.disk || {}, an = st.analyser || {}, tr = st.tracking, m = st.matches || {};
-      const errs = (st.errors || []).filter(Boolean);
-      const help = `<span class="hl">The recorder service records the event's livestream and cuts out each match about 20 s after the final buzzer, with teams and score read off the broadcast. Those results show on the site (marked <b>LIVE · stream</b>) until TBA posts.</span>
-        <span class="hl">Robots are tracked from the stream only when it shows a fixed field view: a <b>field</b> box in Layout and a calibration of that camera. Otherwise each match waits for its per-match upload.</span>`;
-      if (st.state === "no_source" || st.state === "disabled") return `<div class="card ls-card"><div class="lsline"><span class="ls-dot" aria-hidden="true"></span><span><b>Livestream recorder</b> ${h((LS_LABEL[st.state] || st.state).toLowerCase())}</span>
-        ${st.message ? `<span>${h(st.message)}</span>` : ""}${CS.help(help, "About the livestream recorder")}</div></div>`;
-      const clip = lm && CS.mediaUrl && CS.mediaUrl(lm.clip);
-      return `<div class="card ls-card"><div class="lsline"><span class="ls-dot ${liveRec.dot(st)}" aria-hidden="true"></span><span><b>Livestream recorder</b> ${h((LS_LABEL[st.state] || st.state).toLowerCase())}</span>
-          ${st.behind_live_s != null && st.state === "recording" && !w ? `<span>${dur(st.behind_live_s)} behind live</span>` : ""}
-          ${an.behind_chunks != null && an.behind_chunks > 2 ? `<span title="the analyser reads the recording in 5 s chunks">analyser ${dur(an.behind_chunks * 5)} behind</span>` : ""}
-          ${st.age_s != null ? `<span class="muted">${st.summary ? "status from the site data, " : ""}updated ${dur(st.age_s)} ago</span>` : ""}
-          ${CS.help(help, "About the livestream recorder")}</div>
-        ${w ? `<div class="ls-alert">${CS.icon("warn", "ico")} ${h(w)}</div>` : st.state === "error" && st.message ? `<div class="ls-alert bad">${h(st.message)}</div>` : st.message ? `<div class="muted small">${h(st.message)}</div>` : ""}
-        <dl class="ls-kv">
-          ${src.label || src.url || st.video_id ? `<div><dt>Stream</dt><dd>${h(src.label || "")}${src.url ? ` ${urlHtml(src.url)}` : ""}${st.video_id ? ` <span class="muted">· video ${h(st.video_id)}${st.live_status ? `, ${h(String(st.live_status).replace(/_/g, " "))}` : ""}</span>` : ""}</dd></div>` : ""}
-          <div><dt>Last match</dt><dd>${lm ? `${lsMatch(lm)}${clip ? ` · <a href="${h(clip)}" target="_blank" rel="noopener">clip</a>` : ""}` : "none detected yet"}${m.n_matches != null ? ` <span class="muted">· ${m.n_matches} match${m.n_matches === 1 ? "" : "es"} cut${m.n > m.n_matches ? `, ${m.n - m.n_matches} skipped` : ""}</span>` : ""}</dd></div>
-          ${tr ? `<div><dt>Tracking</dt><dd>${tr.ok ? "from the stream" : `uploads only <span class="muted">· ${h(tr.note || "")}</span>`}</dd></div>` : ""}
-          ${dk.free_gb != null || dk.seg_gb != null ? `<div><dt>Disk</dt><dd>${dk.free_gb != null ? `${gb(dk.free_gb)} free` : ""}${dk.seg_gb != null ? ` <span class="muted">· this stream ${gb(dk.seg_gb)} + clips ${gb(dk.clips_gb)}${dk.budget_gb != null ? ` (budget ${gb(dk.budget_gb)})` : ""}</span>` : ""}
-            ${dk.free_gb != null && dk.min_free_gb != null && dk.free_gb < dk.min_free_gb ? ` <span class="ls-warn">low: old segments are being deleted</span>` : ""}</dd></div>` : ""}
-        </dl>
-        ${errs.length ? `<details class="ls-errs"><summary>${errs.length} recent error${errs.length === 1 ? "" : "s"}</summary><ul>${errs.map(e => `<li><code>${h(e)}</code></li>`).join("")}</ul></details>` : ""}</div>`;
-    },
   };
   CS.liveRecorder = liveRec;
 
-  // ---------------------------------------------------------------- page
-  CS.route("sources", async (ev, tab, id) => {
-    crumbs([[ev, `#/${ev}`], ["Video setup", `#/${ev}/sources`]]); $updated.textContent = "";
-    if (CS.platform && !CS.can("admin")) { $app.innerHTML = `<div class="empty">Video setup is for admins.</div>`; return; }
-    $app.innerHTML = `<style>${CSS}</style><h1>Video setup ${CS.help("The event's videos and streams: what each one is, what was found on it, and its field setup (a field box and a camera calibration, once per camera). The pipeline reads it for every match.", "What video setup is for")}</h1>
-      <div id="vs"></div>`;
-    const el = document.getElementById("vs");
+  /** everything else the recorder reports, folded under its stream */
+  function recDetails(st) {
+    const lm = st.last_match, src = st.source || {}, dk = st.disk || {}, an = st.analyser || {}, m = st.matches || {}, errs = (st.errors || []).filter(Boolean);
+    const clip = lm && CS.mediaUrl && CS.mediaUrl(lm.clip), low = dk.free_gb != null && dk.min_free_gb != null && dk.free_gb < dk.min_free_gb;
+    const row = (t, v) => v ? `<div><dt>${t}</dt><dd>${v}</dd></div>` : "";
+    return `<dl class="vd-kv">
+      ${row("Reported", st.age_s != null ? `${dur(st.age_s)} ago${st.summary ? " (from the site data)" : ""}` : "")}
+      ${row("Stream", (src.url ? urlHtml(src.url) : h(src.label || "")) + (st.video_id ? ` <span class="muted">· video ${h(st.video_id)}${st.live_status ? `, ${h(String(st.live_status).replace(/_/g, " "))}` : ""}</span>` : ""))}
+      ${row("Reading it", an.behind_chunks > 2 ? `${dur(an.behind_chunks * 5)} behind the recording` : "")}
+      ${row("Last match", `${lm ? `${lsMatch(lm)}${clip ? ` · <a href="${h(clip)}" target="_blank" rel="noopener">clip</a>` : ""}` : "none found yet"}${m.n > m.n_matches ? ` <span class="muted">· ${m.n - m.n_matches} skipped</span>` : ""}`)}
+      ${row("Disk", dk.free_gb != null || dk.seg_gb != null ? `${dk.free_gb != null ? `${gb(dk.free_gb)} free` : ""}${dk.seg_gb != null ? ` <span class="muted">· this stream ${gb(dk.seg_gb)}, clips ${gb(dk.clips_gb)}${dk.budget_gb != null ? ` of ${gb(dk.budget_gb)}` : ""}</span>` : ""}${low ? ` <b class="vd-warn">Low: the oldest recordings are being deleted</b>` : ""}` : "")}
+    </dl>${errs.length ? `<p class="vd-lab">Recent errors</p><ul class="vd-errs">${errs.map(e => `<li><code>${h(e)}</code></li>`).join("")}</ul>` : ""}`;
+  }
+
+  // ---------------------------------------------------------------- the page
+  let begin = null;                 // the video whose "Adjust" / "Set it up by hand" was just pressed: the tool starts reading at once
+  CS.route("sources", async (ev, tab, id, vid) => {
+    const here = CS.here(), tool = tab === "calib" ? "Set up a camera" : tab === "layout" ? "Boxes on the picture" : null;
+    crumbs([[ev, `#/${ev}`], [tool || "Video setup"]]); $updated.textContent = "";
+    if (CS.platform && !CS.can("admin")) {
+      $app.innerHTML = `<div class="empty"><b>Video setup is for admins</b>Ask an admin of your team if a match's video is missing.<div class="acts"><a class="cmp-btn" href="#/${ev}">Open the dashboard</a></div></div>`;
+      return;
+    }
+    $app.innerHTML = `<style>${CSS}</style><div class="vd${tool ? " vd-tool" : ""}">${tool ? `<a class="vd-back" href="#/${ev}/sources">${CS.icon("chevR")}Video setup</a><h1>${tool}</h1><div id="vd"><div class="loading">Loading…</div></div>`
+      : `<h1 class="vd-h1">Video setup ${CS.help("The videos Cyber-Scout tracks robots from: which ones there are, whether they are recorded, and whether the camera is known. Most of it sets itself up.", "What video setup is for")}</h1><div id="vdready"></div><div id="vd"><div class="loading">Loading the videos…</div></div>`}</div>`;
+    const el = document.getElementById("vd");
     try {
-      await sourcesTab(ev, el, { tab, id: id && decodeURIComponent(id) });      // old tab links (layout / calib) open that video's Field setup
+      if (tab === "calib") await cameraPage(ev, el, id, vid && decodeURIComponent(vid), here);
+      else if (tab === "layout") await boxesPage(ev, el, id && decodeURIComponent(id), here);
+      else await listPage(ev, el, here);
     } catch (e) {
-      el.innerHTML = `<div class="empty">${e.status === 503 ? h(errMsg(e)) : e.status === 404 ? "No video-setup API on this server (static site)." : "Couldn't load: " + h(errMsg(e))}</div>`;
+      if (!here()) return;
+      if (e.status !== 503 && e.status !== 404) throw e;                 // not connected, signed out, a bug: the router says it
+      el.innerHTML = `<div class="empty">${e.status === 503 ? h(errMsg(e)) : "This server has no video setup."}</div>`;
     }
   });
+  /** something the readiness line looks at changed */
+  const changed = ev => { CS.readyChanged(ev); CS.comps(true).catch(() => { }); };
 
-  // ---------------------------------------------------------------- 1. videos: the per-match plan (live/videoplan.py)
+  // ---------------------------------------------------------------- which upload each match uses (live/videoplan.py)
   // Every candidate upload of a match is checked once (a few low-res frames) and classified wide / broadcast / station cams;
-  // the worker picks per match. This tab shows the coverage, explains each choice and takes the rare override.
+  // the worker picks per match. More options shows the coverage, explains each choice and takes the rare override.
   const TYPES = [["wide", "Main / wide", "Wide"], ["broadcast", "Broadcast", "Bcast"], ["stations", "Station cams", "Stn"]];
   const TYPE_L = { wide: "Main / wide", broadcast: "Broadcast", stations: "Station cams" };
   const TYPE_TIP = { wide: "fixed overhead camera, no cuts: what the tracker needs",
@@ -239,7 +227,7 @@
       pending: keys.reduce((a, k) => a + (M[k].pending || 0), 0),
     };
   }
-  const FILTERS = [["all", "All"], ["nowide", "Missing wide"], ["limited", "Limited tracking"], ["problems", "Problems"], ["over", "Overridden"]];
+  const FILTERS = [["all", "All"], ["nowide", "Missing wide"], ["limited", "Limited tracking"], ["problems", "Problems"], ["over", "Changed by hand"]];
   const keep = (f, e, ov) => f === "all" || (f === "nowide" ? !(e.candidates || []).some(c => c.type === "wide" && !c.excluded)
     : f === "limited" ? !!e.limited : f === "problems" ? (e.problems || []).length > 0 : f === "over" ? !!ov : true);
 
@@ -266,48 +254,24 @@
     return e.pending ? `<span class="muted">checking…</span>` : `<span class="vp-use none">none</span>`;
   }
 
-  // ---------------------------------------------------------------- match video mode (sources.json video_mode)
-  // auto = per-match uploads + the livestream clip when trackable; livestream = offseason, no uploads: TBA gives the match
-  // list and every match is tracked from the recorded livestream (GET/PUT events/<ev>/video-mode, with a readiness checklist).
-  // The server suggests one (suggested / suggested_why): livestream only for an offseason event with no match videos on TBA.
-  const VM_HELP = `<span class="hl"><b>Uploads + livestream</b> (normal events): each match is tracked from its per-match YouTube upload (a wide camera upload first). The livestream gives fast results and is tracked only when its camera is calibrated.</span>
-    <span class="hl"><b>Livestream only</b> (offseason events without uploads): TBA only gives the match list, lineups and results. Every match is tracked from the recorded livestream, which has to show a fixed, wide view of the field: add the stream, then its field box and calibration (Field setup on the stream's card). No upload is ever looked up.</span>
-    <span class="hl">A match the stream analyser can't read off the broadcast overlay is cut from the recording by TBA's match start time instead.</span>`;
-  const VM_ICON = { ok: ["check", "ok", "done"], warn: ["warn", "lim", "check this"], bad: ["ban", "bad", "missing"] };
-  const VM_NAME = { auto: "Uploads + livestream", livestream: "Livestream only" };
-  function vmBar(V) {
-    if (!V) return "";
-    const sug = !V.chosen && V.suggested ? V.suggested : null;
-    const b = m => `<button type="button" class="chip ${V.video_mode === m ? "on" : ""}" data-vm="${m}" aria-pressed="${V.video_mode === m}">${VM_NAME[m]}${sug === m ? ` <span class="vw-sug">suggested</span>` : ""}</button>`;
-    return `<div class="vw-mode"><span class="vw-ml">Match video</span><div class="vm-seg" role="group" aria-label="Match video mode">${b("livestream")}${b("auto")}</div>
-      ${CS.help(VM_HELP, "About the match video mode")}<span id="vmst" class="muted small" role="status"></span>
-      ${V.video_mode === "livestream" ? (() => { const bad = (V.checks || []).filter(c => c.state === "bad");
-        return `<span class="vw-sugw small">${bad.length ? `<b>${bad.length} step${bad.length > 1 ? "s" : ""} left</b> before matches are tracked from the stream: ${h(bad.map(c => c.label.replace(/^Layout: /, "")).join(", ").toLowerCase())}`
-          : "<b>Ready:</b> each match is tracked from its livestream clip as it is cut"} · <span class="muted">uploads are not looked up</span></span>`; })() : ""}
-      ${sug && V.video_mode !== "livestream" ? `<span class="vw-sugw small">${sug !== V.video_mode ? `Suggested: <b>${VM_NAME[sug]}</b> · ${h(V.suggested_why || "")}` : `${h(V.suggested_why || "")}`}${V.chosen ? "" : " · <span class=\"muted\">not chosen yet</span>"}</span>` : ""}</div>`;
-  }
-
-  // ---------------------------------------------------------------- the event's videos, in plain words
-  // One card per source: what it is (main / broadcast / station cam), its link, the recorder state, the matches found on it,
-  // Replace / Remove, and a collapsed "Field setup" holding the layout editor + calibration wizard for that video.
-  const WHAT = [["main", "Main / wide view"], ["broadcast", "Broadcast (cuts between cameras)"], ["red", "Red station cam"], ["blue", "Blue station cam"]];
-  const WHAT_SHORT = { main: "Main / wide", broadcast: "Broadcast", red: "Red station", blue: "Blue station", stations: "Station cams" };
-  const WHAT_TIP = { main: "the fixed, wide view of the whole field: what robots are tracked from",
-                     broadcast: "the program feed that cuts between cameras: results and clips, tracking only while the wide camera is on air",
-                     red: "fixed camera on the red driver stations", blue: "fixed camera on the blue driver stations" };
+  // ---------------------------------------------------------------- one video in words
+  const WHAT = [["main", "The whole field, one fixed camera"], ["broadcast", "The broadcast (cuts between cameras)"], ["red", "Red station camera"], ["blue", "Blue station camera"]];
   const whatOf = s => s.role === "alliance-side" ? (s.station === "red" || s.station === "blue" ? s.station : "stations") : s.role === "wide" ? "main" : "broadcast";
   const whatBody = w => w === "main" ? { role: "wide", primary: true, station: "" } : w === "red" || w === "blue" ? { role: "alliance-side", station: w, primary: false }
     : { role: "dynamic", primary: false, station: "" };
-  const whatOpts = cur => WHAT.concat(cur === "stations" ? [["stations", "Station cams (both)"]] : []).map(([k, t]) => `<option value="${k}" ${k === cur ? "selected" : ""}>${t}</option>`).join("");
-  const KIND_W = { livestream: "Live stream", video: "Recording", per_match: "Per-match uploads", file: "File" };
+  const whatOpts = cur => WHAT.concat(cur === "stations" ? [["stations", "Both station cameras"]] : []).map(([k, t]) => `<option value="${k}" ${k === cur ? "selected" : ""}>${t}</option>`).join("");
   const ytVideo = u => /(?:youtu\.be\/|[?&]v=|\/live\/|\/shorts\/)[A-Za-z0-9_-]{11}/.test(u || "") || /^[A-Za-z0-9_-]{11}$/.test((u || "").trim());
+  /** "Event webcast · Twitch firstwa_red1, 2026-10-24" -> "Twitch firstwa_red1" (as live/liveingest.py stream_name) */
+  const nameOf = s => String(s.label || s.id).replace(/^Event webcast · /, "").replace(/, \d{4}-\d{2}-\d{2}$/, "");
+  const dayOf = s => { const m = /^\d{4}-\d{2}-\d{2}/.exec(String((s.webcast || {}).date || "")); return m ? m[0] : null; };
+  const dayName = k => new Date(k + "T12:00:00").toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
   const fitQ = c => c ? [c.tag_rms_px != null ? `tags ${c.tag_rms_px} px` : "", c.point_rms_px != null ? `points ${c.point_rms_px} px` : "",
                          c.line_med_px != null ? `centre line ${c.line_med_px} px` : ""].filter(Boolean).join(", ") : "";
   /** recorder status -> {c: on | warn | bad | "", t: plain state, why}; evj (event.json) for "Q1 is scheduled for …" */
   function recPlain(st, evj) {
     if (!st) return { c: "", t: "No recorder status", why: "the recorder hasn't reported for this event yet" };
     if (st.stale && LS_ACTIVE.includes(st.state)) return { c: "bad", t: "Recorder not reporting", why: `no update for ${dur(st.age_s)}: is the recorder service running?` };
-    const nx = st.next_check_in_s ? ` · checks again in ${dur(st.next_check_in_s)}` : "";
+    const nx = st.next_check_in_s ? `checks again in ${dur(st.next_check_in_s)}` : "";
     switch (st.state) {
       case "starting": return { c: "warn start", t: "Starting the recorder", why: st.message || "" };
       case "recording": {
@@ -316,26 +280,25 @@
         return { c: "on", t: "Recording", why: [st.behind_live_s != null ? `${dur(st.behind_live_s)} behind live` : "",
           nq ? `no match on the stream yet; ${nq.short} is scheduled for ${CS.fmtWhen(nq.time)}` : ""].filter(Boolean).join(" · ") };
       }
-      case "waiting": return { c: "warn", t: "Waiting for the stream to go live", why: (st.message || "not live yet") + nx };
-      case "stream_over": return { c: "warn", t: "Not live", why: (st.message || "the stream ended") + nx };
-      case "error": return { c: "bad", t: "Problem", why: st.message || "the recorder failed" };
+      case "waiting": return { c: "warn", t: "Waiting for the stream to go live", why: [/^not live/i.test(st.message || "not live") ? "" : plainErr(st.message).text, nx].filter(Boolean).join(" · ") };
+      case "stream_over": return { c: "warn", t: "Not live", why: ["the stream ended", nx].filter(Boolean).join(" · ") };
+      case "error": return { c: "bad", t: "Recording has a problem", why: st.message ? plainErr(st.message).text : "the recorder failed" };
       case "not_running": return { c: "bad", t: "Recorder not running", why: st.message || "" };
       case "no_source": return { c: "", t: "Nothing to record", why: "add a live stream link" };
+      case "idle": return { c: "", t: "Not recording now", why: (st.message || "").replace(/\(event dates (\S+)\.\.(\S+)\)/, "($1 to $2)") };
       default: return { c: "", t: LS_LABEL[st.state] || st.state, why: st.message || "" };
     }
   }
-  /** the matches the recorder found on a stream: processed (site match done) / cut (clip) / found */
-  function foundHtml(st, site) {
-    const M = st.matches || {}, R = (M.recent || []).filter(r => r.key || r.name), n = M.n_matches != null ? M.n_matches : R.length;
-    if (!R.length) return `<div class="vw-found muted small">No match found on this stream yet${st.state === "recording" ? ": each match is cut about 20 s after its final buzzer" : ""}.</div>`;
-    const stOf = r => site[r.key] === "done" ? ["done", "processed"] : r.clip ? ["cut", "cut, waiting to be processed"] : r.usable === false ? ["bad", "found, not usable"] : ["found", "found, no clip yet"];
-    const chips = R.map(r => { const [c, t] = stOf(r);
-      return `<span class="vw-m ${c}" title="${h(t)}">${h(r.key ? shortKey(r.key) : r.name)}${c === "done" ? CS.icon("check", "ico") : ""}<span class="vh"> ${h(t)}</span></span>`; }).join("");
-    const nd = R.filter(r => site[r.key] === "done").length, nc = R.filter(r => r.clip && site[r.key] !== "done").length;
-    return `<div class="vw-found"><div class="small"><b>${n} match${n === 1 ? "" : "es"} found on this stream</b>${nd ? ` · ${nd} processed` : ""}${nc ? ` · ${nc} cut, waiting to be processed` : ""}${M.n > n ? ` · ${M.n - n} skipped` : ""}
-      ${R.length < n ? ` <span class="muted">(latest ${R.length})</span>` : ""}</div><div class="vw-ms" aria-label="Matches found">${chips}</div>
-      <div class="vw-leg muted small"><span class="vw-m done">${CS.icon("check", "ico")}</span> processed · <span class="vw-m cut"></span> cut, waiting · <span class="vw-m found"></span> found, no clip</div></div>`;
+  /** the matches the recorder found on a stream -> {n, done, wait, skipped, chips} */
+  function foundOn(st, site) {
+    const M = st.matches || {}, R = (M.recent || []).filter(r => r.key || r.name);
+    const of = r => site[r.key] === "done" ? ["done", "tracked"] : r.clip ? ["cut", "waiting to be tracked"] : r.usable === false ? ["bad", "not usable"] : ["", "no clip yet"];
+    return { n: M.n_matches != null ? M.n_matches : R.length, done: R.filter(r => site[r.key] === "done").length, wait: R.filter(r => r.clip && site[r.key] !== "done").length, shown: R.length, skipped: M.n > M.n_matches ? M.n - M.n_matches : 0,
+      chips: R.map(r => { const [c, t] = of(r); return `<span class="vd-m ${c}" title="${h(t)}">${h(r.key ? shortKey(r.key) : r.name)}${c === "done" ? CS.icon("check") : ""}<span class="vh"> ${h(t)}</span></span>`; }).join("") };
   }
+  // the field from the stands: what every camera has to match. Dashed until the camera is known
+  const glyph = k => `<svg class="vd-g ${k}" viewBox="0 0 96 54" aria-hidden="true"><path class="e" d="M25 14h46l19 28H6z"/><path class="l" d="M48 14v28M38.5 14L30 42M57.500 14L66 42"/><rect class="r" x="31" y="17" width="9" height="11" rx="1.500"/><rect class="b" x="56" y="17" width="9" height="11" rx="1.500"/></svg>`;
+
   /** overlay lines of a camera fit (job result "overlay") on a frame canvas */
   function paintOverlay(ctx, overlay, s, show) {
     if (!overlay) return;
@@ -357,24 +320,32 @@
   // a report without a verdict (saved before the verdict existed): warnings make it "check"
   const verdictOf = r => !r ? null : r.verdict || ((r.warnings || []).length ? "check" : "good");
   const shortBad = r => { const x = (r.verdict_reasons || []).find(y => y.level === "bad"); return x ? BAD_SHORT[x.code] || x.text : "the checks failed"; };
-  /** verdict box: the bad / check / note reasons as a list, the passed checks in one muted line */
-  function verdictHtml(r) {
+  /** the camera of a video: run | auto (in use, unchecked) | set | box | due | found | bad | none | again | wait */
+  function camOf(s) {
+    const a = s.auto_setup || {}, c = s.camera, u = s.setup || {};
+    if (a.running) return "run";
+    if (c) return u.state === "bad" ? "box" : c.auto && !c.checked_at ? "auto" : "set";
+    if (a.status === "ok") return u.state === "waiting" ? "due" : verdictOf(a.fixed || {}) === "bad" ? "bad" : "found";
+    return a.status ? (u.state === "waiting" ? "again" : "none") : u.state === "bad" ? "none" : "wait";
+  }
+  /** the verdict in a box: what is wrong or worth a look; `all`: the passed checks too, in one quiet line */
+  function verdictHtml(r, all) {
     const v = verdictOf(r);
     if (!v) return "";
     const R = r.verdict_reasons || (r.warnings || []).map(w => ({ level: "check", text: calPlain(w) }));
     const top = R.filter(x => x.level !== "ok"), ok = R.filter(x => x.level === "ok");
-    return `<div class="vc-v ${v}"><b class="vc-vt">${CS.icon(v === "good" ? "check" : "warn", "ico")} ${VLABEL[v]}</b>
-      ${top.length ? `<ul class="vc-why">${top.map(x => `<li class="${h(x.level)}">${h(x.text)}</li>`).join("")}</ul>` : ""}
-      ${ok.length ? `<p class="vc-ok">${ok.map(x => h(x.text)).join(" ")}</p>` : ""}</div>`;
+    return `<div class="vd-v ${v}"><b class="vd-vt">${CS.icon(v === "good" ? "check" : "warn")} ${VLABEL[v]}</b>
+      ${top.length ? `<ul>${top.map(x => `<li class="${h(x.level)}">${h(x.text)}</li>`).join("")}</ul>` : ""}
+      ${all && ok.length ? `<p>${ok.map(x => h(x.text)).join(" ")}</p>` : ""}</div>`;
   }
   /** each AprilTag's distance from where the fit puts it; a tag the fit left out says so */
   function tagErrs(items) {
     const T = (items || []).filter(i => i.kind === "tag" || i.kind == null).sort((a, b) => (!!a.dropped - !!b.dropped) || a.id - b.id);
     if (!T.length) return "";
     const c = e => e == null ? "" : e > 3 ? "bad" : e > 1.5 ? "warn" : "good";
-    return `<div class="vc-tags small" role="list" aria-label="How far each AprilTag is from the fit">${T.map(i => i.dropped
-      ? `<span role="listitem" class="vc-t out" title="Left out of the fit: it is ${h(i.err_px)} px from where the other tags put it">AprilTag ${h(i.id)} · left out, ${h(i.err_px)} px off</span>`
-      : `<span role="listitem" class="vc-t ${c(i.err_px)}">AprilTag ${h(i.id)} · ${h(i.err_px)} px</span>`).join("")}</div>`;
+    return `<div class="vd-tags" role="list" aria-label="How far each AprilTag is from where the fit puts it">${T.map(i => i.dropped
+      ? `<span role="listitem" class="out" title="Left out of the fit: it is ${h(i.err_px)} px from where the other tags put it">${h(i.id)} · left out, ${h(i.err_px)} px off</span>`
+      : `<span role="listitem" class="${c(i.err_px)}">${h(i.id)} · ${h(i.err_px)} px</span>`).join("")}</div>`;
   }
   /** a left-out tag on the frame: where it was seen (red ring) and where the other tags put it (dashed) */
   function paintDropped(ctx, items, s) {
@@ -411,659 +382,397 @@
     return `${n} frame${n === 1 ? "" : "s"} ${from}${R.cutaways ? ` (${R.cutaways} cut-away frame${R.cutaways === 1 ? "" : "s"} skipped)` : ""}${got ? `: ${got}` : ""}.`;
   }
   /** what to do when the frames had too few AprilTags, by where they came from */
-  const noTagsNext = R => `If the frame below isn't the whole field (a break, a results screen, a close-up), ${R && R.kind === "live" ? "try again while a match is on"
-    : R && R.kind === "recording" ? "try again once a match has been recorded" : "this video may not show the field from a fixed camera"}. If it is the field, the AprilTags are too small or blurry to read: calibrate by hand by clicking 2 or more points along a few field lines.`;
+  const noTagsNext = R => `If the picture isn't the whole field (a break, a results screen, a close-up), ${R && R.kind === "live" ? "try again while a match is on"
+    : R && R.kind === "recording" ? "read another moment, best while a match is on" : "this video may not show the field from a fixed camera"}. If it is the field, show where its lines are: that works without AprilTags.`;
+  const ASK = "Are the yellow lines on the edges of the carpet, and the boxes on the hubs?";
+  const LEGEND = `<span class="vd-k y">edge of the carpet</span><span class="vd-k hb">hubs</span><span class="vd-k w">lines and grid</span>`;
 
-  /** Auto-calibrate the overhead camera of a video: detect tags -> fit (robust, with a verdict) -> the admin checks the
-   * overlay -> accept, then the layout's field box from the fitted camera's field_roi (only when the video has none).
-   * A fit that can't be trusted makes "Calibrate by hand" the main button.  done(saved, message). */
-  async function autoCal(ev, box, sid, done, when = "latest") {
-    const shell = inner => { box.innerHTML = `<div class="vw-ac">${inner}</div>`; };
-    // which part of a recorded stream to read (live/sources.py recorded_media): the field can change during the day
-    // (2026wamil: a raised bar moved AprilTag 1 during set-up), so the latest minutes by default, or an earlier time
-    const WHEN = [["latest", "the latest 3 minutes"], ["ago:10", "10 minutes ago"], ["ago:20", "20 minutes ago"], ["ago:30", "30 minutes ago"], ["ago:60", "an hour ago"]];
-    const whenSel = () => `<label class="small vw-when">Read <select id="acwhen" aria-label="Which part of the recording to read">${WHEN.map(([v, t]) => `<option value="${v}" ${v === when ? "selected" : ""}>${h(t)}</option>`).join("")}</select></label>`;
-    const showFrame = async (sel, W, H, draw) => {
-      const FV = FrameView(box.querySelector(sel), { bin: box._bin });
-      FV.draw = ctx => draw && draw(ctx, FV.s); FV.empty = "frame not available";
-      try { FV.setImage(await loadImg(imgUrl(`events/${ev}/calibration/overhead/frame.jpg`)), W, H); } catch (e) { FV.W = W || 1920; FV.H = H || 1080; FV.size(); }
+  // ================================================================ 1. what gets tracked
+  let optOpen = false;                                      // More options stays open while you work in it
+  async function listPage(ev, el, here) {
+    let act = () => { };
+    const strip = document.getElementById("vdready"); CS.readyStrip(strip, ev, { full: true, act: k => act(k) });
+    strip.addEventListener("click", e => { const a = e.target.closest('a[href*="/sources/calib/"]'); if (a) begin = a.getAttribute("href"); });      // (its "Set up by hand" starts reading too)
+    let [d, P, cal, evj, ls] = await Promise.all([A("GET", `events/${ev}/sources`), A("GET", `events/${ev}/video-plan`).catch(e => ({ error: e })),
+      A("GET", `events/${ev}/calibration`).catch(() => null), api(`${ev}/event.json`).catch(() => null), liveRec.load(ev).catch(() => null)]);
+    if (!here()) return;
+    const url = `events/${ev}/sources`, today = new Date().toLocaleDateString("en-CA"), comp = CS.compInfo(ev) || {};
+    const live = () => (d.sources || []).filter(s => !s.dismissed), get = id => (d.sources || []).find(s => s.id === id);
+    const onNow = (!comp.start_date || comp.start_date <= today) && (!comp.end_date || comp.end_date >= today);
+    const site = {}; ((evj && evj.matches) || []).forEach(m => { if (m && m.key) site[m.key] = m.state; });
+    const recFor = s => !!(ls && ls.source && (ls.source.id === s.id || (s.url && ls.source.url === s.url)));
+    let days = [], show = null;                             // days without a link yet; the row whose picture is open
+    const toast = (t, kind) => CS.toast(t, kind ? { kind } : {});
+
+    // ---- one row per video, in the order people look for them
+    const ORD = ["now", "spare", "later", "past", "rec", "station"];
+    const slot = s => s.role === "alliance-side" ? "station" : s.kind !== "livestream" ? "rec" : s.id === d.stream_source ? "now"
+      : dayOf(s) && dayOf(s) < today ? "past" : dayOf(s) > today ? "later" : "spare";
+    const title = (s, k) => k === "now" ? (!dayOf(s) || dayOf(s) === today ? (onNow ? "Today's stream" : "Livestream") : dayName(dayOf(s)))
+      : k === "later" || k === "past" ? dayName(dayOf(s)) : k === "spare" ? "Another stream" : k === "rec" ? "Recording"
+      : s.station === "red" ? "Red station camera" : s.station === "blue" ? "Blue station camera" : "Station cameras";
+    const picUrl = s => `app/v1/${url}/${enc(s.id)}/auto-setup/overlay.jpg?v=${Math.round((s.auto_setup || {}).at || 0)}`;
+    const btn = (k, t, cls) => `<button type="button" data-do="${k}"${cls ? ` class="${cls}"` : ""}>${t}</button>`;
+    const byHand = (s, t, cls) => `<a class="cmp-btn${cls ? " " + cls : ""}" data-hand href="#/${ev}/sources/calib/overhead/${enc(s.id)}">${t}</a>`;
+    /** what is known about the camera and what to press: the one part of a row that can ask for something */
+    function camHtml(s, k) {
+      const c = camOf(s), a = s.auto_setup || {}, fx = a.fixed || {}, u = s.setup || {}, cam = s.camera || {};
+      const big = a.has_overlay && ["auto", "found", "due", "bad"].includes(c), open = k === "now" || show === s.id;
+      const later = u.needed === false && u.state === "bad" ? ` <span class="muted">This can wait: its matches are tracked from another video.</span>` : "";
+      const say = (t, i, tone) => `<p class="vd-say ${tone || ""}">${i ? CS.icon(i) : ""}<span>${t}</span></p>`;
+      const why = ["check", "bad"].includes(verdictOf(fx)) ? verdictHtml(fx) : "";
+      const pic = big ? `<figure class="vd-pic"><a href="${h(picUrl(s))}" target="_blank" rel="noopener" title="Open it full size"><img src="${h(picUrl(s))}" alt="The recorded picture with the found field drawn on top" width="${h(a.W || 1920)}" height="${h(a.H || 1080)}" decoding="async"></a><figcaption>${LEGEND}</figcaption></figure>` : "";
+      const look = (head, tone, q, acts) => { const t = say(head, tone === "ok" ? "check" : "warn", tone);
+        return open ? `<div class="vd-look${pic ? "" : " no"}">${t}${pic}${why}<p class="vd-q">${q}</p><div class="actrow">${acts}</div></div>` : `${t}<div class="actrow">${btn("show", "Look at the picture")}</div>`; };
+      switch (c) {
+        case "run": { const q = a.job && a.job.state === "queued", t = a.job && (q ? a.job.created : a.job.started || a.job.created);
+          return `<p class="vd-say"><span class="vd-spin" aria-hidden="true"></span><span>${q ? `Waiting to look at the recording. ${h(CS.workerLine())}` : `Setting the camera up from the recording${t ? `, started ${dur(Date.now() / 1000 - t)} ago` : ""}. This takes a few minutes.`}</span></p>`; }
+        case "auto": return look(`<b>Set up automatically, not checked by a person yet.</b>${a.clip_try ? " A later look at a match didn't confirm it." : ""}`, "warn", big ? ASK : "There is no picture to compare.",
+          btn("confirm", "Looks right", "primary") + byHand(s, "Adjust") + (cam.can_undo ? btn("undo", "Undo") : ""));
+        case "due": return look(`The camera was found by itself.`, "ok", ASK, btn("accept", "Looks right, use it now", "primary") + byHand(s, "Adjust"));
+        case "found": return look(a.undone_at ? "<b>Taken back.</b> This stream isn't tracked until you say its picture is right, or set the camera up by hand." : "<b>The camera was found, but a person has to check it</b> before robots are tracked.", "bad", ASK,
+          btn("accept", "Looks right, use it", "primary") + byHand(s, "Adjust") + btn("run", "Look again"));
+        case "bad": return look("<b>The camera was found, but the result can't be trusted.</b>" + later, "bad", "Robots and shots would land in the wrong places.", byHand(s, "Set it up by hand", "primary") + btn("run", "Look again") + btn("accept", "Use it anyway"));
+        case "none": return say(`${h(String(u.detail || (a.message ? `The camera wasn't found: ${a.message}.` : "The camera isn't set up yet.")).replace(a.message || "\n", () => calPlain(plainErr(a.message).text).replace(/\.$/, "")))}${later}`, "warn", "bad") + `<div class="actrow">${byHand(s, "Set it up by hand", later ? "" : "primary")}${a.status || (s.auto_ready || {}).media ? btn("run", a.status ? "Look again" : "Set it up now") : ""}</div>`;
+        case "box": return say(h(u.detail) + later, "warn", "bad") + (/^#\//.test(u.href || "") ? `<div class="actrow"><a class="cmp-btn primary" href="${h(u.href)}">${h(u.action || "Open")}</a></div>` : "");
+        case "set": return say(`${s.setup ? "Robots are tracked from it. " : ""}${cam.checked_at ? `Camera checked by ${h(cam.checked_by || "an admin")}` : `Camera set by ${h(cam.accepted_by || "an admin")}`}${cam.checked_at || cam.accepted_at ? `, ${h(when(cam.checked_at || cam.accepted_at))}` : ""}.`, "check", "ok");
+        default: { const t = u.detail || ((s.auto_ready || {}).why ? `Not set up yet: ${s.auto_ready.why}.` : ""); return (t ? say(h(t), "") : "") + (s.auto_setup_ok && !s.setup && (s.auto_ready || {}).media ? `<div class="actrow">${btn("run", "Set it up now", "primary")}</div>` : ""); }
+      }
+    }
+    const ytile = (n, t) => `<span class="vd-th num"><b>${n}</b><small>${t}</small></span>`;
+    function rowHtml(s) {
+      const k = slot(s), c = camOf(s), mine = k !== "rec" && k !== "station" && recFor(s), nm = nameOf(s), off = s.enabled === false;
+      const small = !off && (s.auto_setup || {}).has_overlay && ["set", "auto"].includes(c) && !(c === "auto" && k === "now");
+      const tile = small ? `<a class="vd-th" href="${h(picUrl(s))}" target="_blank" rel="noopener"><img src="${h(picUrl(s))}" alt="The recorded picture with the field drawn on top" width="96" height="54"></a>`
+        : `<span class="vd-th">${glyph(k === "station" || k === "rec" ? "st" : ["set", "auto", "due"].includes(c) ? "ok" : ["wait", "run", "again"].includes(c) ? "" : "bad")}</span>`;
+      const r = k === "now" || mine ? (mine || !(ls && ls.source) ? recPlain(ls, evj) : { c: "", t: "Not being recorded", why: `${nameOf(get(ls.source.id) || ls.source)} is recorded first` }) : null;
+      const f = mine ? foundOn(ls, site) : null;
+      const body = off ? `<p class="vd-say">Switched off: it isn't recorded or used.</p>`
+        : k === "station" ? stationHtml(s) : k === "rec" && !s.auto_setup_ok ? `<p class="vd-say"><span>For setting the camera up by hand when there is no livestream to look at. Matches come from livestreams and match uploads.</span></p>`
+        : camHtml(s, k);
+      return `<div class="vd-hd">${tile}<div class="vd-ti"><h2>${title(s, k)}</h2><p>${s.url && safe(s.url) ? `<a href="${h(safe(s.url))}" target="_blank" rel="noopener noreferrer">${h(nm)}</a>` : h(nm)}${s.origin === "tba" ? `<span class="muted"> · from The Blue Alliance</span>` : ""}</p>
+          ${r && !off ? `<p class="vd-rec"><i class="vd-dot ${r.c}" aria-hidden="true"></i><span><b>${h(r.t)}</b>${r.why ? ` <span class="muted">${h(r.why)}</span>` : ""}</span></p>` : k === "spare" && !off ? `<p class="muted">Tried when today's stream isn't live.</p>` : ""}
+          ${f && f.n ? `<p><b>${f.n} match${f.n === 1 ? "" : "es"} found</b><span class="muted">${f.done ? ` · ${f.done} tracked` : ""}${f.wait ? ` · ${f.wait} waiting to be tracked` : ""}</span></p>` : ""}</div></div>
+        <div class="vd-cam">${body}</div>`;
+    }
+    function stationHtml(s) {
+      const t = s.station === "blue" ? "station_blue" : "station_red", saved = (((cal && cal.targets) || []).find(x => x.target === t) || {}).saved;
+      return !s.has_layout ? `<p class="vd-say bad">${CS.icon("warn")}<span>Show where the station camera is in the picture, then set the camera up.</span></p><div class="actrow"><a class="cmp-btn primary" href="#/${ev}/sources/layout/${enc(s.id)}">Draw its box</a></div>`
+        : saved ? `<p class="vd-say ok">${CS.icon("check")}<span>Its box and camera are set.</span></p>`
+        : `<p class="vd-say bad">${CS.icon("warn")}<span>Its box is drawn. The camera isn't set up yet.</span></p><div class="actrow"><a class="cmp-btn primary" href="#/${ev}/sources/calib/${t}/${enc(s.id)}">Set the camera up</a></div>`;
+    }
+    // ---- the match uploads: all title families together, one row
+    const upCam = () => { const o = ((cal && cal.targets) || []).find(t => t.target === "overhead") || {};
+      return (o.saved || !!(evj && evj.calibrated)) && !(d.sources || []).some(s => s.kind === "livestream" && s.camera && s.camera.file === "camera.json"); };
+    function upHtml() {
+      const fams = live().filter(s => s.kind === "per_match"), c = planCounts(P), got = c.n - c.missing, any = fams.some(s => s.n_videos) || c.wide + c.broadcast + c.stations > 0;
+      const S = live().filter(s => s.kind === "livestream" && s.enabled !== false).map(camOf), tracked = S.some(c => c === "set" || c === "auto"), soon = S.some(c => ["run", "due", "wait", "again"].includes(c)), wait = tracked || soon;
+      const cams = !any ? "" : upCam() ? `<p class="vd-say ok">${CS.icon("check")}<span>Their camera is set.</span></p>`
+        : `<p class="vd-say ${wait ? "" : "bad"}">${CS.icon("warn")}<span>${tracked ? "Matches are tracked from the livestream. Set up the uploads' camera to track from them too: they are often sharper."
+          : `Their camera isn't set, so no match can be tracked from them.${soon ? " It can wait: the livestream's camera sets itself up." : ""}`}</span></p><div class="actrow"><a class="cmp-btn ${wait ? "" : "primary"}" data-hand href="#/${ev}/sources/calib/overhead/uploads">Set the camera up</a></div>`;
+      return `<div class="vd-hd">${ytile(any && P.plan ? got : any ? fams.reduce((n, s) => n + (s.n_videos || 0), 0) : 0, "videos")}<div class="vd-ti"><h2>Match uploads</h2>
+          <p>${any ? P.plan ? `<b>${got} of ${c.n} matches</b> have a video to track from.${c.limited ? ` <span class="vd-warn">${c.limited} only partly</span> (it cuts between cameras).` : ""}` : `${h(fams[0].channel || "YouTube")}. Which match uses which video is worked out next.` : `No match videos yet. They are found by themselves once they are on YouTube and linked on The Blue Alliance.`}</p>
+          ${any ? `<p><button type="button" class="vd-link" data-do="plan">See or change the video of each match</button></p>` : ""}</div></div><div class="vd-cam">${cams}</div>`;
+    }
+
+    el.innerHTML = `<section id="vdlist" aria-label="What gets tracked"></section>
+      <form class="card vd-add" id="vdadd" novalidate></form>
+      <details class="card fold" id="vdopt"${optOpen ? " open" : ""}><summary><b>More options</b><span class="fold-s">uploads, the video of each match, boxes and cameras by hand</span></summary><div id="vdoptb"></div></details>`;
+    const list = el.querySelector("#vdlist"), more = el.querySelector("#vdopt"), form = el.querySelector("#vdadd");
+
+    // ---- draw: a row is only touched when its text changed, so buttons keep focus and open folds stay open
+    const put = (box, html) => {
+      if (box._h === html) return;
+      const f = box.contains(document.activeElement) && document.activeElement.dataset.do; box._h = html; box.innerHTML = html;
+      if (f) { const n = box.querySelector(`[data-do="${f}"]`) || box.querySelector(".actrow > *"); if (n) n.focus(); }
     };
-    const wire = () => {
-      const no = box.querySelector("#acno"), re = box.querySelector("#acre"), ws = box.querySelector("#acwhen");
-      if (no) no.onclick = () => done(false);
-      if (re) re.onclick = () => autoCal(ev, box, sid, done, ws ? ws.value : when);
-    };
-    // a failure: what happened, what was read and the frame itself (when there is one), and the next step
-    const fail = (t, r, next) => {
-      const down = /worker isn't running/.test(calPlain(t));          // by hand needs the worker too: Try again first
-      shell(`<p class="small">${CS.icon("warn", "ico")} <b>Couldn't calibrate automatically.</b> ${calErrHtml(t)}</p>
-        ${r && r.read ? `<p class="small muted">${h(readLine(r))}</p>` : ""}${next ? `<p class="small">${h(next)}</p>` : ""}
-        ${r && r.frame ? `<figure class="vc-fig"><div class="vs-wrap" id="acfv"></div><figcaption class="muted small">A frame that was read${Object.keys(r.tags || {}).length ? " (green: the AprilTags found)" : ""}.</figcaption></figure>` : ""}
-        <div class="vs-row">${down ? `<button type="button" class="primary" id="acre">Try again</button><button type="button" data-sub="calib">Calibrate by hand</button>`
-          : `<button type="button" class="primary" data-sub="calib">Calibrate by hand</button><button type="button" id="acre">Try again</button>`}${whenSel()}<button type="button" id="acno">Close</button></div>`);
-      wire();
-      if (r && r.frame) showFrame("#acfv", r.W, r.H, (ctx, s) => paintTags(ctx, r.tags, s));
-    };
-    shell(`<p class="small" role="status"><b>Auto-calibrate</b> <span id="acst">reading frames and AprilTags from the video (about a minute)…</span></p>`);
-    const say = t => { const s = box.querySelector("#acst"); if (s) s.textContent = t; };
-    let r = null;
-    try {
-      r = await job(ev, A("POST", `events/${ev}/calibration/overhead/detect`, { source: sid, when }), t => t && say("reading frames and AprilTags: " + calPlain(t)));
-      const ids = Object.keys(r.tags || {}), n = ids.length;
-      if (n < 2) return fail(n ? `Only AprilTag ${ids[0]} was seen in enough frames: an automatic fit needs at least 2.` : "No AprilTags were found in the frames read.", r, noTagsNext(r.read));
-      say(`${n} AprilTags found; fitting the camera…`);
-      const f = await job(ev, A("POST", `events/${ev}/calibration/overhead/fit`, { points: {}, line_clicks: {}, drop_tags: [], auto_lines: true, more_tags: true }), t => t && say("fitting: " + calPlain(t)));
-      if (f.error) return fail(f.error, r);
-      const rp = f.report || {}, bad = verdictOf(rp) === "bad";
-      shell(`<p class="small"><b>${bad ? "This fit can't be trusted." : "Check the fit."}</b> ${bad ? "Robots and shots would land in the wrong places. The reasons are below; the grid on the frame shows the problem." : "Does the yellow outline sit on the carpet edges, the grid on the field and the hub boxes on the hubs?"} <span class="muted">${h(fitQ(rp))}${rp.n_tags ? ` · ${rp.n_tags} tags` : ""}</span></p>
-        ${verdictHtml(rp)}${tagErrs(rp.items)}${r.read ? `<p class="muted small">${h(readLine(r))}</p>` : ""}
-        <div class="vs-wrap" id="accv"></div>
-        <div class="vs-row vw-acb">${bad ? `<button type="button" class="primary" data-sub="calib">Calibrate by hand</button><button type="button" id="acok" aria-describedby="acwhy">Save anyway</button><span id="acwhy" class="vc-whyshort small">not recommended: ${h(shortBad(rp))}</span>`
-          : `<button type="button" class="primary" id="acok">Looks right: save</button><button type="button" data-sub="calib">Fix it by hand</button>`}<button type="button" id="acre">Read another time</button>${whenSel()}<button type="button" id="acno">Cancel</button><span id="acst" class="muted small" role="status"></span></div>`);
-      wire();
-      showFrame("#accv", f.W, f.H, (ctx, s) => { paintOverlay(ctx, f.overlay, s, { grid: true, lines: true, tags: true }); paintDropped(ctx, rp.items, s); });
-      box.querySelector("#acok").onclick = async e => {
-        if (bad && !confirm(`This fit can't be trusted: ${shortBad(rp)}. Robots and shots would be placed wrongly on the field. Save it anyway?`)) return;
-        e.target.disabled = true; say("saving…");
-        try {
-          await A("POST", `events/${ev}/calibration/overhead/accept`, bad ? { force: true } : undefined);
-          let note = "";
-          if (f.field_roi) {
-            const L = await A("GET", `events/${ev}/layout`), cur = ((L.layout || {}).sources || {})[sid];
-            if (!cur || !(cur.regions || []).some(r => r.kind === "field" || r.kind === "overhead")) {
-              await A("PUT", `events/${ev}/layout/${encodeURIComponent(sid)}`, { W: cur ? cur.W : f.W, H: cur ? cur.H : f.H,
-                regions: [...((cur && cur.regions) || []), { kind: "field", label: "Field area", box: f.field_roi.map(Math.round) }] });
-              note = " The field box was set from it.";
-            } else note = " Your field box is kept.";
-          }
-          done(true, "Calibration saved." + note);
-        } catch (x) { say(calPlain(errMsg(x))); e.target.disabled = false; }
+    function paint() {
+      const S = live().filter(s => s.kind !== "per_match").sort((a, b) => ORD.indexOf(slot(a)) - ORD.indexOf(slot(b)) || String(dayOf(a) || "").localeCompare(dayOf(b) || ""));
+      const rows = S.map(s => [s.id, slot(s), rowHtml(s)]);
+      const at = rows.findIndex(r => ["past", "rec", "station"].includes(r[1])), wait = days.map(c => ["day:" + c.key, "later quiet", `<div class="vd-hd"><span class="vd-th">${glyph("")}</span><div class="vd-ti"><h2>${h(dayName(c.key.slice(4)))}</h2><p class="muted">${h(c.detail)}</p></div></div>`]);
+      rows.splice(at < 0 ? rows.length : at, 0, ...wait);
+      if (d.video_mode !== "livestream") rows.push(["__uploads", "up", upHtml()]);
+      const ids = rows.map(r => r[0]).join("|");
+      if (list._ids !== ids) {
+        const old = Object.fromEntries([...list.children].map(x => [x.dataset.id, x])); list._ids = ids;
+        list.replaceChildren(...rows.map(([id]) => old[id] || Object.assign(document.createElement("article"), { innerHTML: `<div class="vd-main"></div>${id === "__uploads" || id.startsWith("day:") ? "" : `<details class="vd-more"><summary>Details and changes</summary><div class="vd-moreb"></div></details>`}` })));
+      }
+      rows.forEach(([id, k, html], i) => { const a = list.children[i]; a.dataset.id = id; a.className = `card vd-row ${k}`; put(a.firstElementChild, html); });
+      const n = live().filter(s => s.kind !== "per_match").length;
+      if (form._n !== n) { form._n = n; drawAdd(n); }
+    }
+
+    // ---- the fold of a row: everything that can be changed, and what was found
+    function moreHtml(s) {
+      const w = whatOf(s), a = s.auto_setup || {}, fx = a.fixed || {}, vs = a.vs_saved, sb = a.scoreboard || {}, fd = a.feed || {}, mine = recFor(s), f = mine && foundOn(ls, site), k = slot(s);
+      const pf = s.program_feed != null ? s.program_feed : a.program_feed, dyn = s.dynamic === true ? "on" : s.dynamic === false ? "off" : "auto";
+      const row = (t, v) => v ? `<div><dt>${t}</dt><dd>${v}</dd></div>` : "";
+      return `${f && f.shown ? `<p class="vd-lab">Matches found${f.shown < f.n ? ` (the last ${f.shown})` : ""}</p><div class="vd-ms">${f.chips}</div><p class="vd-ml muted"><span class="vd-m done">${CS.icon("check")}</span> tracked <span class="vd-m cut"></span> waiting <span class="vd-m"></span> no clip${f.skipped ? ` · ${f.skipped} skipped` : ""}</p>` : ""}
+        <div class="vd-set">
+          <label><span>Name</span><input data-f="label" value="${h(s.label || "")}" maxlength="200" autocomplete="off"></label>
+          <label><span>What it shows</span><select data-f="what">${whatOpts(w)}</select></label>
+          ${s.role === "alliance-side" ? "" : `<label><span>Track robots from ${CS.help(`<span class="hl"><b>Every camera</b>: each frame gets its own camera position from the field's AprilTags, so robots are followed through close-ups too. <b>The fixed camera only</b>: other shots are gaps.</span><span class="hl"><b>Automatic</b> follows what the set-up saw. Fuel and shots are measured only while the fixed camera is on air.</span>`, "About tracking from every camera")}</span>
+            <select data-f="dyn"><option value="auto"${dyn === "auto" ? " selected" : ""}>Automatic${pf === true ? ": every camera" : pf === false ? ": the fixed camera" : ""}</option><option value="on"${dyn === "on" ? " selected" : ""}>Every camera</option><option value="off"${dyn === "off" ? " selected" : ""}>The fixed camera only</option></select></label>`}
+          <label class="vd-chk"><input type="checkbox" data-f="enabled"${s.enabled === false ? "" : " checked"}><span>Use this video</span></label></div>
+        <form class="vd-rep" novalidate><label><span>${s.origin === "tba" ? "Use another link instead" : "New link (keeps the boxes and the camera)"}</span><input name="u" placeholder="Paste a YouTube or Twitch link" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="url"></label>${recBox()}<button>Replace</button><p class="vd-ferr" role="alert" hidden></p></form>
+        <div class="actrow">${k === "station" ? `<a class="cmp-btn" href="#/${ev}/sources/calib/${s.station === "blue" ? "station_blue" : "station_red"}/${enc(s.id)}">Set the camera up by hand</a>` : byHand(s, "Set the camera up by hand")}<a class="cmp-btn" href="#/${ev}/sources/layout/${enc(s.id)}">Boxes on the picture</a>
+          ${s.auto_setup_ok && !a.running && (a.status || (s.auto_ready || {}).media) ? btn("run", "Run the automatic set-up again") : ""}${btn("remove", "Remove", "danger")}</div>
+        ${a.status ? `<details class="vd-sub"><summary>What the automatic set-up found</summary>${a.status === "ok" ? verdictHtml(fx, true) : `<p class="muted">${calErrHtml(a.message || "")}</p>`}
+          <dl class="vd-kv">${a.status === "ok" ? row("Fixed camera", `on air ${fx.on_air == null ? "–" : Math.round(fx.on_air * 100) + "%"} of the time · ${h(fitQ(fx))}`) + row("AprilTags", tagErrs(fx.items) || h(fx.tags)) : ""}
+            ${row("Kind of stream", pf == null ? `<span class="muted">not decided${fd.why ? `: ${h(fd.why)}` : ""}</span>` : `${pf ? "Cuts between cameras" : "One fixed camera"} <span class="muted">· ${h(fd.why || s.program_feed_why || "")}</span>`)}
+            ${row("Scoreboard", sb.layout ? `2026 FIRST, at the ${sb.layout === "bottom" ? "bottom" : "top"}${a.clock ? ", clock found" : ""}` : a.clock ? "clock found, layout not recognised" : `<span class="muted">not recognised: both 2026 FIRST layouts are tried</span>`)}
+            ${row("Compared with the camera saved before", vs && vs.median_px != null ? `${h(vs.median_px)} px in the middle, ${h(vs.max_px)} px at most (${h(vs.file)})${vs.reaimed_median_px != null ? `, ${h(vs.reaimed_median_px)} px once re-aimed` : ""}` : "")}
+            ${row("Read from", `${a.media_kind === "clip" ? "a recorded match" : a.media_kind === "sample" ? "the last minutes recorded" : "the file"} · ${h(when(a.at))}`)}</dl>
+          ${a.has_overlay ? `<figure class="vd-pic"><img src="${h(picUrl(s))}" alt="The recorded picture with what was found drawn on top" width="${h(a.W || 1920)}" height="${h(a.H || 1080)}" loading="lazy"><figcaption>${a.status === "ok" ? LEGEND : ""}<span class="vd-k o">graphics (ignored)</span>${a.clock ? `<span class="vd-k g">clock</span>` : ""}${a.field ? `<span class="vd-k c">field box</span>` : ""}</figcaption></figure>` : ""}</details>` : ""}
+        ${mine ? `<details class="vd-sub"><summary>Recorder details</summary>${recDetails(ls)}</details>` : ""}`;
+    }
+    const recBox = () => `<label class="vd-chk" data-rec hidden><input type="checkbox" name="rec"><span>It's a finished recording, not a live stream</span></label>`;
+    const wireLink = f => f.u.addEventListener("input", () => { const r = f.querySelector("[data-rec]"); if (r) r.hidden = !ytVideo(f.u.value); if (f.u.getAttribute("aria-invalid")) fieldErr(f, ""); });
+    const isLive = f => ytVideo(f.u.value) ? !f.rec.checked : null;
+    list.addEventListener("toggle", e => {
+      const dt = e.target, s = dt.matches(".vd-more") && dt.open && get(dt.closest(".vd-row").dataset.id); if (!s) return;
+      const b = dt.querySelector(".vd-moreb"); b.innerHTML = moreHtml(s); wireLink(b.querySelector(".vd-rep"));
+    }, true);
+    list.addEventListener("change", async e => {
+      const f = e.target.dataset.f, a = e.target.closest(".vd-row"), s = f && a && get(a.dataset.id); if (!s) return;
+      const v = e.target.value, body = f === "what" ? whatBody(v) : f === "dyn" ? { dynamic: { auto: null, on: true, off: false }[v] } : f === "enabled" ? { enabled: e.target.checked } : { label: v.trim() };
+      try { await A("PATCH", `${url}/${enc(s.id)}`, body); toast("Saved."); await refresh(); changed(ev); }
+      catch (x) { toast(`Not saved: ${errMsg(x)}`, "bad"); }
+    });
+    list.addEventListener("submit", async e => {
+      e.preventDefault(); const f = e.target, s = get(f.closest(".vd-row").dataset.id), u = f.u.value.trim(), bad = linkProblem(u);
+      if (bad) return fieldErr(f, bad);
+      const b = f.querySelector("button"); b.disabled = true;
+      try {
+        if (s.origin === "admin") await A("PATCH", `${url}/${enc(s.id)}`, { url: u, live: isLive(f) });
+        else { const w = whatBody(whatOf(s) === "stations" ? "red" : whatOf(s)); await A("POST", url, { url: u, role: w.role, primary: !!w.primary, station: w.station || null, live: isLive(f) }); await A("DELETE", `${url}/${enc(s.id)}`); }
+        f.closest("details").open = false; toast("Link replaced."); await refresh(); changed(ev);
+      } catch (x) { b.disabled = false; fieldErr(f, x); }
+    });
+    list.addEventListener("click", async e => {
+      const hand = e.target.closest("[data-hand]"); if (hand) { begin = hand.getAttribute("href"); return; }
+      const b = e.target.closest("[data-do]"); if (!b) return;
+      if (b.dataset.do === "plan") return openOpt("vdplan");
+      const s = get(b.closest(".vd-row").dataset.id), go = `${url}/${enc(s.id)}/auto-setup`, bad = verdictOf((s.auto_setup || {}).fixed) === "bad";
+      const DO = {
+        show: () => { show = s.id; paint(); },
+        confirm: async () => { await A("POST", go + "/confirm"); return "Marked as checked."; },
+        undo: async () => { const r = await A("POST", go + "/undo"); return r && r.in_use ? "Taken back. The camera from before is used again." : "Taken back. This stream isn't tracked until its camera is set."; },
+        accept: async () => { if (bad && !await CS.ask({ title: "Use it anyway?", html: `<p>This result can't be trusted: ${h(shortBad(s.auto_setup.fixed))}. Robots and shots would land in the wrong places on the field.</p>`, ok: "Use it anyway", danger: true })) return null;
+          await A("POST", go + "/accept"); return "In use. Robots are tracked from this stream now."; },
+        run: async () => { await A("POST", go).catch(x => { if (x.status !== 409 || !/already running/.test(x.message)) throw x; }); return "Looking at the recording. This takes a few minutes."; },
+        remove: async () => { if (!await CS.ask({ title: `Remove ${h(nameOf(s))}?`, html: `<p>${s.origin === "admin" ? "Its boxes and camera are kept, in case you add the link again." : "It stays away, also when The Blue Alliance lists it again. You can bring it back under More options."}</p>`, ok: "Remove", danger: true })) return null;
+          await A("DELETE", `${url}/${enc(s.id)}`); return `Removed ${nameOf(s)}.`; },
       };
-    } catch (x) { fail(errMsg(x), r); }
+      b.disabled = true;
+      try { const t = await DO[b.dataset.do](); if (t) { toast(t); await refresh(); changed(ev); } }
+      catch (x) { toast(errMsg(x), "bad"); }
+      if (b.isConnected) b.disabled = false;
+    });
+
+    // ---- add a video: one field. What it shows is a guess that is right for a stream, and can be changed in its row
+    let offers = [];
+    const drawOffers = () => { const b = form.querySelector(".vd-off"); if (!b) return; b.hidden = !offers.length;
+      b.innerHTML = offers.length ? `<p>The Blue Alliance lists ${offers.length === 1 ? "this stream" : "these streams"} for the event:</p>${offers.map(w => `<button type="button" data-${w.dismissed ? "res" : "add"}="${h(w.dismissed ? w.source : w.url)}">${CS.icon("plus")}${h(w.label.replace(/^Event webcast · /, ""))}${w.dismissed ? " (removed before)" : ""}</button>`).join("")}` : ""; };
+    function drawAdd(n) {
+      const v = form.u ? form.u.value : "";
+      form.innerHTML = `<h2>${n ? "Add another video" : "Add the event's livestream"}</h2><div class="vd-off" hidden></div>
+        <div class="vd-addr"><input name="u" aria-label="Video or stream link" aria-describedby="vderr" placeholder="Paste a YouTube or Twitch link" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="url"><button class="${n ? "" : "primary"}">Add</button></div>
+        ${recBox()}<p class="vd-ferr" id="vderr" role="alert" hidden></p><p class="vd-st muted" role="status" hidden></p>
+        <p class="muted vd-tip">A channel link (twitch.tv/<i>channel</i> or youtube.com/@<i>channel</i>/live) works for every day of the event.</p>`;
+      form.u.value = v; wireLink(form); drawOffers();
+    }
+    async function addLink(u, lv, st) {
+      const w = whatBody(live().some(s => s.kind !== "per_match" && whatOf(s) === "main") ? "broadcast" : "main");
+      const s = await A("POST", url, { url: u, role: w.role, primary: !!w.primary, station: null, live: lv });
+      if (s.job) { st("Reading the playlist…"); await job(ev, Promise.resolve(s.job), st); }
+      if (!here()) return;
+      form.reset(); form.querySelector("[data-rec]").hidden = true; st("");
+      toast(s.kind === "livestream" ? "Added. It is recorded by itself when it goes live, and the camera sets itself up." : s.kind === "per_match" ? "Added. Its videos are matched to the schedule." : "Added.");
+      offers = offers.filter(o => o.url !== u); await refresh(); changed(ev);
+    }
+    const addSt = t => { const p = form.querySelector(".vd-st"); p.textContent = t; p.hidden = !t; };
+    form.addEventListener("submit", async e => {
+      e.preventDefault(); const u = form.u.value.trim(), bad = linkProblem(u); if (bad) return fieldErr(form, bad);
+      const b = form.querySelector(".vd-addr button"); fieldErr(form, ""); b.disabled = true; addSt("Adding…");
+      try { await addLink(u, isLive(form), addSt); } catch (x) { addSt(""); fieldErr(form, x); }
+      if (b.isConnected) b.disabled = false;
+    });
+    form.addEventListener("click", async e => {
+      const b = e.target.closest("[data-add], [data-res]"); if (!b) return;
+      b.disabled = true;
+      try { if (b.dataset.add) await addLink(b.dataset.add, null, addSt);
+        else { await A("PATCH", `${url}/${enc(b.dataset.res)}`, { dismissed: false, enabled: true }); offers = offers.filter(o => o.source !== b.dataset.res); drawOffers(); toast("Back in the list."); await refresh(); changed(ev); } }
+      catch (x) { b.disabled = false; addSt(""); fieldErr(form, x); }
+    });
+
+    // ---- kept fresh while the page is open: every 4 s while a camera is being set up, else every 15 s
+    let tm = 0, n = 0;
+    async function refresh() {
+      clearTimeout(tm); const me = ++n;
+      const [a, b] = await Promise.all([A("GET", url).catch(() => null), liveRec.load(ev, evj).catch(() => null)]);
+      if (!here() || me !== n) return;
+      if (a) d = a; if (b) ls = b;
+      paint(); arm();
+    }
+    const arm = () => { clearTimeout(tm); tm = setTimeout(() => document.hidden ? arm() : refresh(), live().some(s => (s.auto_setup || {}).running) ? 4000 : 15000); };
+    cleanup.push(() => clearTimeout(tm));
+    paint(); arm();
+    CS.readiness(ev).then(r => { if (!r || !here()) return; const have = new Set(live().map(dayOf)); days = r.checks.filter(c => /^day:\d{4}-\d{2}-\d{2}$/.test(c.key) && !have.has(c.key.slice(4))); if (days.length) paint(); }).catch(() => { });
+    A("GET", `${url}/webcasts`).then(r => { if (!here()) return; offers = ((r && r.webcasts) || []).filter(w => !w.source || w.dismissed); drawOffers(); }).catch(() => { });
+
+    // the readiness line's button while you are here already: go to the thing it means
+    const to = n => { if (!n) return; n.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); n.focus({ preventScroll: true }); };
+    act = k => {
+      const now = list.querySelector(".vd-row.now");
+      if (k === "source" || !now) return to(form.u);
+      const p = now.querySelector(".vd-cam .primary"); if (!p) return to(now.querySelector(".vd-more > summary"));
+      if (p.matches("[data-hand]")) p.click(); else to(p);
+    };
+
+    // ---- More options
+    let drawn = false;
+    const drawOpt = () => { if (!drawn) { drawn = true; options(ev, el.querySelector("#vdoptb"), { d: () => d, P, here, refresh, list: live }); } };
+    more.addEventListener("toggle", e => { if (e.target !== more) return; optOpen = more.open; if (more.open) drawOpt(); });
+    const openOpt = id => { more.open = true; drawOpt(); const n = el.querySelector("#" + id); if (n) n.scrollIntoView({ block: "start" }); };
+    if (optOpen) drawOpt();
   }
 
-  async function sourcesTab(ev, el, focus) {
-    const [P, d, V0, cal, evj, LS0] = await Promise.all([A("GET", `events/${ev}/video-plan`).catch(e => ({ error: e })), A("GET", `events/${ev}/sources`),
-      A("GET", `events/${ev}/video-mode`).catch(() => null), A("GET", `events/${ev}/calibration`).catch(() => null), api(`${ev}/event.json`).catch(() => null), liveRec.load(ev).catch(() => null)]);
-    let V = V0;
-    const liveOnly = !!V && V.video_mode === "livestream";
-    const S = d.sources || [];
-    const M = (P.plan && P.plan.matches) || {};
-    let filt = "all", st0 = null;
-    try { filt = sessionStorage.getItem("cs:vpfilt") || "all"; } catch (e) { }
-    if (!FILTERS.some(f => f[0] === filt)) filt = "all";
-    const help = `<span class="hl">Every upload linked to a match is checked once: a few small frames, no download. It is classified as <b>wide</b> (fixed overhead camera), <b>broadcast</b> (cuts between cameras) or <b>station cams</b> (overhead view with the two driver-station cameras inset).</span>
-      <span class="hl">Per match the tracker uses the best wide video, else a station-cam or broadcast video (<b>limited tracking</b>: insets hide the near corners, or cuts hide the field). Station cams feed the driver-station pass. Identical uploads count once; a title naming another match is never used.</span>
-      <span class="hl">Open a match to see its videos and, rarely, pin or exclude one. The worker rebuilds this every poll; <b>Check videos</b> checks everything now.</span>`;
-    el.innerHTML = `<div id="vmode">${vmBar(V)}</div>
-      <div id="vwflash" role="status"></div>
-      <section class="vw-list" id="vwlist" aria-label="Videos and streams"></section>
-      <section class="card vp-sum" aria-labelledby="vpsumh" ${liveOnly ? "hidden" : ""}><h2 class="vw-h2" id="vpsumh">Match uploads</h2><div id="vpsum"></div>
-        <div class="vs-row vp-acts0"><button id="vpcheck" type="button">Check videos</button><button id="disc" type="button">Discover from TBA</button>
-          ${CS.help(help, "How match videos are chosen")}<span id="dst" class="muted small" role="status"></span></div>
-        <details class="vw-fs" data-sid="__uploads"><summary><span>Field setup for uploads</span> <span class="muted small">field boxes per video type · overhead calibration</span></summary><div class="vw-fsb">
-          <div class="vw-sub" role="group" aria-label="Field setup step"><button type="button" class="chip" data-sub="layout">Field boxes</button><button type="button" class="chip" data-sub="calib">Calibration</button></div>
-          <div class="vw-mount"></div></div></details></section>
-      <section class="card vp-cov" aria-labelledby="vpcovh" ${liveOnly ? "hidden" : ""}><div class="vp-covh"><h2 id="vpcovh">Matches</h2><div class="vp-filt" role="group" aria-label="Show matches" id="vpfilt"></div></div>
-        <div id="vpgrid"></div>
-        <p class="vp-legend muted small">${ico("starOn", "on")} chosen · ${ico("check", "ok")} available · ${ico("warn", "lim")} limited tracking · <span class="vp-n">2<i>dup 1</i></span> uploads, duplicates · <span class="vp-pend">…</span> being checked</p></section>
-      <details class="card vp-adv" id="vpadv"><summary>Advanced: sources <span class="muted small">${S.length} · title families, webcasts, pasted URLs</span></summary><div id="vpadvb"></div></details>
-      <dialog class="vp-sheet" id="vpsheet" aria-labelledby="vpsh"></dialog>`;
-    // ---- summary line (+ livestream state)
-    let lsSt = LS0;
-    const drawSum = () => {
-      const c = planCounts(P), box = document.getElementById("vpsum"); if (!box) return;
-      if (P.error) { box.innerHTML = `<div class="muted">${P.error.status === 503 ? h(errMsg(P.error)) : "Couldn't load the video plan: " + h(errMsg(P.error))}</div>`; return; }
-      if (!P.plan) { box.innerHTML = `<div class="vp-line"><b>No video plan yet.</b> <span class="muted">The worker builds it on its next poll, or press <b>Check videos</b>.</span></div>`; return; }
-      const of = n => `${n}<span class="muted">/${c.n}</span>`;
-      const ls = lsSt && lsSt.state ? `${(LS_LABEL[lsSt.state] || lsSt.state).toLowerCase()}${lsSt.state === "recording" && lsSt.behind_live_s != null ? ` (${dur(lsSt.behind_live_s)} behind)` : ""}` : "–";
-      box.innerHTML = `<div class="vp-line"><span title="${h(TYPE_TIP.wide)}"><b>Wide</b> ${of(c.wide)}</span><span class="vp-dot" aria-hidden="true">·</span>
-          <span title="${h(TYPE_TIP.broadcast)}"><b>Broadcast</b> ${of(c.broadcast)}</span><span class="vp-dot" aria-hidden="true">·</span>
-          <span title="${h(TYPE_TIP.stations)}"><b>Station cams</b> ${of(c.stations)}</span><span class="vp-dot" aria-hidden="true">·</span>
-          <span><b>Livestream</b> ${h(ls)}</span></div>
-        <div class="vp-subl muted small">Tracker: ${c.n - c.missing - c.limited} wide${c.limited ? ` · <span class="vp-lim">${c.limited} limited</span>` : ""}${c.missing ? ` · ${c.missing} without a usable video` : ""}
-          ${c.dups ? ` · ${c.dups} duplicate upload${c.dups > 1 ? "s" : ""} ignored` : ""}${c.pending ? ` · ${c.pending} video${c.pending > 1 ? "s" : ""} not checked yet` : ""}
-          · built ${h(when(P.plan.built_at))}</div>`;
+  // ================================================================ 2. More options
+  const MODE = { auto: ["Look for a video of every match", "The normal way: every match is tracked from its YouTube upload, and from the livestream when its camera is set up."],
+    livestream: ["Only use the livestream", "For off-season events whose matches are never uploaded. Uploads are not looked for."] };
+  function options(ev, el, o) {
+    const { P, here } = o, M = (P.plan && P.plan.matches) || {}, fams = o.list().filter(s => s.kind === "per_match"), gone = (o.d().sources || []).filter(s => s.dismissed);
+    const c0 = planCounts(P);                               // first shown: the matches that need a look
+    let filt; try { filt = sessionStorage.getItem("cs:vpfilt"); } catch (e) { }
+    if (!FILTERS.some(f => f[0] === filt)) filt = c0.problems ? "problems" : c0.limited ? "limited" : "all";
+    const vids = o.list().filter(s => s.kind !== "per_match"), groups = P.groups || [];
+    const tool = (nm, lay, cam) => `<li><span>${h(nm)}</span><a href="#/${ev}/sources/layout${lay ? "/" + enc(lay) : ""}">Boxes</a>${cam ? `<a data-hand href="#/${ev}/sources/calib/${cam}">Camera</a>` : ""}</li>`;
+    const camFor = s => s.role === "alliance-side" ? `${s.station === "blue" ? "station_blue" : "station_red"}/${enc(s.id)}` : `overhead/${enc(s.id)}`;
+    el.innerHTML = `<section><h3>Match uploads</h3><div class="vd-mode" id="vdmode" role="radiogroup" aria-label="Match uploads"></div>
+        <div class="actrow"><button type="button" id="vpcheck">Check the videos again</button><button type="button" id="disc">Look on The Blue Alliance now</button>
+          ${CS.help(`<span class="hl">Every upload linked to a match is looked at once: a few small pictures, no download. It is sorted into <b>wide</b> (a fixed camera over the field), <b>broadcast</b> (cuts between cameras) or <b>station cams</b> (the field with the two driver-station cameras in the corners).</span>
+            <span class="hl">Each match uses its best wide video, else a station-cam or broadcast video (<b>limited tracking</b>). Identical uploads count once; a title that names another match is never used.</span>`, "How the video of a match is chosen")}</div><p class="vd-st muted" id="dst" role="status" hidden></p></section>
+      <section><h3>Boxes and cameras by hand</h3><p class="muted">For anything the automatic set-up can't do: a picture inside the picture, graphics to ignore, station cameras.</p>
+        <ul class="vd-tools">${vids.map(s => tool(nameOf(s), s.id, camFor(s))).join("")}${fams.length || groups.length ? tool("Match uploads", groups.length ? groups[0].id : fams[0].id, "overhead/uploads") : ""}${tool("Red station camera", null, "station_red")}${tool("Blue station camera", null, "station_blue")}</ul></section>
+      ${fams.length ? `<section><h3>Series of uploads</h3><p class="muted">Videos with the same kind of title. Switch one off and none of its videos is used.</p><ul class="vd-fam">${fams.map(s => `<li data-id="${h(s.id)}"><label class="vd-chk"><input type="checkbox"${s.enabled === false ? "" : " checked"}><span><b>${h(s.label || s.id)}</b> <span class="muted">${s.n_videos || 0} video${s.n_videos === 1 ? "" : "s"}${s.channel ? ` · ${h(s.channel)}` : ""}${s.example_title ? ` · like “${h(s.example_title)}”` : ""}</span></span></label><button type="button" class="danger" data-rm>Remove</button></li>`).join("")}</ul>
+        <p class="muted">Matches that aren't checked yet use titles that fit <code>${h((o.d().video_config || {}).prefer || "^Wide Match (default)")}</code>${(o.d().video_config || {}).reject ? `, never <code>${h(o.d().video_config.reject)}</code>` : ""}${o.d().station_pattern ? `; station cameras: <code>${h(o.d().station_pattern)}</code>` : ""}.</p></section>` : ""}
+      ${gone.length ? `<section><h3>Removed</h3><p class="muted">From The Blue Alliance, kept away.</p><ul class="vd-fam">${gone.map(s => `<li data-id="${h(s.id)}"><span>${h(nameOf(s))}</span><button type="button" data-back>Bring back</button></li>`).join("")}</ul></section>` : ""}
+      <section id="vdplan"${o.d().video_mode === "livestream" ? " hidden" : ""}><h3>The video of each match</h3><div id="vpsum"></div><div class="vp-filt" role="group" aria-label="Show matches" id="vpfilt"></div><div id="vpgrid"></div></section>
+      ${o.d().jobs_inline ? "" : `<p class="muted">${h(CS.workerLine())} It reads the pictures for the boxes and the cameras.</p>`}`;
+    el.onclick = async e => {
+      const a = e.target.closest("[data-hand]"); if (a) { begin = a.getAttribute("href"); return; }
+      const b = e.target.closest("[data-rm], [data-back]"); if (!b) return;
+      const id = b.closest("[data-id]").dataset.id, rm = "rm" in b.dataset;
+      if (rm && !await CS.ask({ title: "Remove these uploads?", html: "<p>None of their videos is used any more. You can bring them back here.</p>", ok: "Remove", danger: true })) return;
+      try { await A(rm ? "DELETE" : "PATCH", `events/${ev}/sources/${enc(id)}`, rm ? undefined : { dismissed: false, enabled: true }); changed(ev); if (here()) route(false); }
+      catch (x) { CS.toast(errMsg(x), { kind: "bad" }); }
     };
-    drawSum();
-    // ---- coverage grid
+    el.querySelectorAll(".vd-fam input").forEach(i => i.onchange = async () => {
+      try { await A("PATCH", `events/${ev}/sources/${enc(i.closest("[data-id]").dataset.id)}`, { enabled: i.checked }); CS.toast("Saved."); o.refresh(); changed(ev); }
+      catch (x) { i.checked = !i.checked; CS.toast(`Not saved: ${errMsg(x)}`, { kind: "bad" }); }
+    });
+    // ---- are uploads looked for? (sources.json video_mode; the server suggests one from the kind of event)
+    const mode = V => { const b = el.querySelector("#vdmode"), cur = V ? V.video_mode : o.d().video_mode || "auto", sug = V && !V.chosen && V.suggested;
+      b.innerHTML = Object.entries(MODE).map(([k, [t, x]]) => `<label class="vd-chk"><input type="radio" name="vm" value="${k}"${k === cur ? " checked" : ""}><span><b>${t}</b>${sug === k ? ` <span class="pill">suggested</span>` : ""}<br><span class="muted">${x}${sug === k && V.suggested_why ? ` ${h(V.suggested_why)}.` : ""}</span></span></label>`).join("");
+      b.onchange = async e => { try { await A("PUT", `events/${ev}/video-mode`, { video_mode: e.target.value }); CS.toast("Saved."); changed(ev); if (here()) route(false); } catch (x) { CS.toast(`Not saved: ${errMsg(x)}`, { kind: "bad" }); mode(V); } }; };
+    mode(null); A("GET", `events/${ev}/video-mode`).then(V => { if (here()) mode(V); }).catch(() => { });
+    // ---- check / discover
+    const dst = t => { const s = el.querySelector("#dst"); if (s) { s.innerHTML = t; s.hidden = !t; } };
+    const run = (id, first, start, end) => el.querySelector(id).onclick = async e => {
+      const b = e.currentTarget; b.disabled = true; dst(first);
+      try { const r = await job(ev, start(), t => dst(h(t))); if (!here()) return; CS.toast(end(r)); changed(ev); route(false); } catch (x) { dst(errHtml(x)); b.disabled = false; }
+    };
+    run("#vpcheck", "Looking at the videos…", () => A("POST", `events/${ev}/video-plan/check`, {}), r => `${r.checked} video${r.checked === 1 ? "" : "s"} checked.`);
+    run("#disc", "Asking The Blue Alliance…", () => A("POST", `events/${ev}/sources/discover`), () => "Up to date with The Blue Alliance.");
+    // ---- the grid
+    const drawSum = () => {
+      const c = planCounts(P), of = n => `${n}<span class="muted">/${c.n}</span>`, box = el.querySelector("#vpsum");
+      box.innerHTML = P.error ? `<p class="muted">${h(errMsg(P.error))}</p>` : !P.plan ? `<p class="muted">Not worked out yet. It happens by itself with the first uploads. ${h(CS.workerLine())}</p>`
+        : `<div class="vp-line"><span title="${h(TYPE_TIP.wide)}"><b>Wide</b> ${of(c.wide)}</span><span class="vp-dot" aria-hidden="true">·</span><span title="${h(TYPE_TIP.broadcast)}"><b>Broadcast</b> ${of(c.broadcast)}</span><span class="vp-dot" aria-hidden="true">·</span><span title="${h(TYPE_TIP.stations)}"><b>Station cams</b> ${of(c.stations)}</span></div>
+          <p class="muted">${c.n - c.missing - c.limited} tracked in full${c.limited ? ` · <span class="vd-warn">${c.limited} limited</span>` : ""}${c.missing ? ` · ${c.missing} without a video` : ""}${c.dups ? ` · ${c.dups} copies ignored` : ""}${c.pending ? ` · ${c.pending} not looked at yet` : ""} · worked out ${h(when(P.plan.built_at))}</p>`;
+    };
     const drawGrid = () => {
-      const c = planCounts(P), g = document.getElementById("vpgrid"), fb = document.getElementById("vpfilt"); if (!g) return;
-      const cnt = { all: c.n, nowide: c.nowide, limited: c.limited, problems: c.problems, over: c.over };
+      const c = planCounts(P), g = el.querySelector("#vpgrid"), fb = el.querySelector("#vpfilt"), cnt = { all: c.n, nowide: c.nowide, limited: c.limited, problems: c.problems, over: c.over }, ov = P.overrides || {};
+      fb.hidden = !c.n; if (!c.n) { g.innerHTML = ""; return; }
       fb.innerHTML = FILTERS.map(([k, t]) => `<button type="button" class="chip ${k === filt ? "on" : ""}" data-f="${k}" aria-pressed="${k === filt}">${t} <span class="muted">${cnt[k]}</span></button>`).join("");
-      if (!P.plan) { g.innerHTML = `<div class="empty small">Nothing yet.</div>`; return; }
-      const ov = P.overrides || {};
       const ks = c.keys.filter(k => keep(filt, M[k], ov[k]));
       const row = k => { const e = M[k];
-        return `<tr data-k="${h(k)}" class="${(e.problems || []).length ? "prob" : ""}"><th scope="row"><button type="button" class="vp-mk" data-k="${h(k)}" aria-haspopup="dialog">${h(e.label || k)}</button>${ov[k] ? ico("admin", "ov", "overridden by an admin") : ""}</th>
+        return `<tr data-k="${h(k)}" class="${(e.problems || []).length ? "prob" : ""}"><th scope="row"><button type="button" class="vp-mk" aria-haspopup="dialog">${h(e.label || k)}</button>${ov[k] ? ico("admin", "ov", "changed by an admin") : ""}</th>
           ${TYPES.map(([t, l]) => `<td data-l="${l}">${cellHtml(e, t)}</td>`).join("")}<td data-l="Live clip">${liveCell(e)}</td><td class="vp-uc">${usesHtml(e)}</td></tr>`; };
       const qs = ks.filter(k => /_qm\d+$/.test(k)), po = ks.filter(k => !/_qm\d+$/.test(k));
       const sec = (t, L) => L.length ? `<tbody><tr class="vp-sec"><th colspan="6" scope="rowgroup">${t} <span class="muted">${L.length}</span></th></tr>${L.map(row).join("")}</tbody>` : "";
       g.innerHTML = ks.length ? `<div class="vp-gw"><table class="vp-grid"><thead><tr><th scope="col">Match</th>${TYPES.map(([t, l, s]) => `<th scope="col" title="${h(TYPE_TIP[t])}"><span class="vp-hl">${l}</span><span class="vp-hs" aria-hidden="true">${s}</span></th>`).join("")}
-          <th scope="col"><span class="vp-hl">Live clip</span><span class="vp-hs" aria-hidden="true">Live</span></th><th scope="col" class="vp-uc">Tracker uses</th></tr></thead>${sec("Qualifications", qs)}${sec("Playoffs", po)}</table></div>`
-        : `<div class="empty small">No matches ${filt === "all" ? "with videos yet" : "in this filter"}.</div>`;
+          <th scope="col"><span class="vp-hl">Live clip</span><span class="vp-hs" aria-hidden="true">Live</span></th><th scope="col" class="vp-uc">Tracked from</th></tr></thead>${sec("Qualifications", qs)}${sec("Playoffs", po)}</table></div>
+          <p class="vp-legend muted small">${ico("starOn", "on")} used · ${ico("check", "ok")} there · ${ico("warn", "lim")} limited tracking · <span class="vp-n">2</span> several videos · <span class="vp-n"><i>dup 1</i></span> copies · <span class="vp-pend">…</span> being checked</p>`
+        : `<div class="empty small">No match here.</div>`;
     };
-    drawGrid();
-    document.getElementById("vpfilt").onclick = e => { const b = e.target.closest("[data-f]"); if (!b) return; filt = b.dataset.f; try { sessionStorage.setItem("cs:vpfilt", filt); } catch (x) { } drawGrid(); };
-    document.getElementById("vpgrid").onclick = e => { const tr = e.target.closest("tr[data-k]"); if (tr) openSheet(tr.dataset.k, e.target.closest("button")); };
-    // ---- the videos: one card each (what it is, link, recorder, matches found, Replace / Remove, Field setup)
-    const listEl = document.getElementById("vwlist"), vmEl = document.getElementById("vmode");
-    const site = {}; ((evj && evj.matches) || []).forEach(m => { if (m && m.key) site[m.key] = m.state; });
-    const calT = k => ((cal && cal.targets) || []).find(t => t.target === k) || {};
-    const chk = () => Object.fromEntries(((V && V.checks) || []).map(c => [c.key, c]));
-    const ORD = ["main", "red", "blue", "stations", "broadcast"], rank = s => [s.kind === "per_match", s.origin === "tba", ORD.indexOf(whatOf(s))];
-    const shown = S.filter(s => !s.dismissed).sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; }), gone = S.filter(s => s.dismissed);
-    const mainSrc = shown.find(s => s.id === (V && V.stream_source)) || shown.find(s => s.kind !== "per_match" && whatOf(s) === "main");
-    const recFor = s => !!(lsSt && lsSt.source && (lsSt.source.id === s.id || (s.url && lsSt.source.url === s.url)));
-    // the recorder reports its source as it read it (an old TBA webcast name has no channel): this page's name for it
-    const recName = src => { const m = S.find(x => x.id === src.id || (x.url && x.url === src.url));
-      return (m && m.label) || src.url || src.label || "another stream"; };
-    function fsOf(s) {                      // field setup of a video: field (or station) box + its camera calibration
-      const w = whatOf(s), stream = V && s.id === V.stream_source, c = chk();
-      // a broadcast stream can carry a fixed wide camera too (program feed: tracked from every camera): optional setup
-      const optional = w === "broadcast" && s.kind !== "per_match";
-      const target = w === "main" || optional ? "overhead" : w === "red" ? "station_red" : w === "blue" ? "station_blue" : null;
-      const box = stream && c.layout ? c.layout.state === "ok" : !!s.has_layout;
-      const calOk = !target ? null : target === "overhead" && s.calibration !== undefined ? !!s.calibration
-        : stream && target === "overhead" && c.calibration ? c.calibration.state === "ok" : !!calT(target).saved;
-      return { w, target, box, calOk, optional, need: [!box && (target && target !== "overhead" ? "station box" : "field box"), calOk === false && "calibration"].filter(Boolean) };
-    }
-    const fsNote = fs => fs.optional ? `For tracking from this broadcast: the field box and the calibration of its fixed wide camera (the automatic set-up above does both). <b>Auto-calibrate</b> finds the AprilTags itself; you check the result before it's saved.`
-      : fs.w === "main" ? `So robots can be tracked from this video: a field box and a camera calibration, once per camera. <b>Auto-calibrate</b> finds the AprilTags itself and sets the field box too; you check the result before it's saved.`
-      : fs.target ? `Draw the ${fs.w} station box on a frame of this video, then calibrate that camera.`
-      : "Optional: boxes for the clock, score bar and picture-in-picture insets of this feed.";
-    const liveChoice = () => `<span class="vw-live" hidden role="radiogroup" aria-label="Live stream or recording"><label class="small"><input type="radio" name="live" value="1" checked> Live / upcoming stream</label>
-      <label class="small"><input type="radio" name="live" value="0"> Recording (VOD)</label></span>`;
-    function dynHtml(s) {                  // the parts the 15 s refresh redraws: recorder state + matches found
-      const live = s.kind === "livestream", mine = live && recFor(s);
-      let out = "";
-      if (live) {
-        const r = mine || !(lsSt && lsSt.source) ? recPlain(lsSt, evj) : { c: "", t: "Not being recorded", why: `the recorder records ${recName(lsSt.source)} first` };
-        out += `<div class="vw-rec"><span class="ls-dot ${r.c}" aria-hidden="true"></span><span><b>${h(r.t)}</b>${r.why ? ` <span class="muted">· ${h(r.why)}</span>` : ""}</span></div>`;
-        const tr = mine && lsSt.tracking;
-        if (tr) out += `<div class="vw-tr small">${tr.ok ? `${CS.icon("check", "ico")} Robots are tracked from this stream` : `Robots aren't tracked from this stream yet <span class="muted">· ${h(tr.note || "")}</span>`}</div>`;
-        if (mine) out += foundHtml(lsSt, site) + `<details class="vw-recd"><summary class="small">Recorder details</summary>${liveRec.card(lsSt, ev)}</details>`;
-      } else if (s.kind === "per_match") {
-        out += `<div class="vw-found small">${s.n_videos ? `<b>${s.n_videos} match upload${s.n_videos === 1 ? "" : "s"} linked</b> <span class="muted">· the per-match plan below picks one per match</span>` : `<span class="muted">No match uploads found yet</span>`}</div>`;
-      } else {
-        out += `<div class="vw-found muted small">A recording: used for frame grabs, the field box and calibration. Matches are cut from live streams and found in per-match uploads.</div>`;
-      }
-      return out;
-    }
-    // ---- automatic set-up of a stream (GET/POST events/<ev>/sources/<sid>/auto-setup[/accept], live/sources.py):
-    // the worker runs dynpose.auto_setup on the recording; the card shows the projected field and one-click Accept
-    const AS_HELP = `<span class="hl">Once a stream is recorded, Cyber-Scout looks at a few minutes of it: the broadcast graphics (the tracker ignores them), the match clock, and the <b>fixed wide camera</b> if the broadcast has one. That camera is found from the field's AprilTags and fitted like the calibration wizard.</span>
-      <span class="hl">Nothing is used until you <b>Accept</b>: check that the yellow outline sits on the carpet edges and the hub squares on the hubs.</span>
-      <span class="hl">A <b>program feed</b> (cuts between cameras) is tracked from every camera: each frame gets its own camera position from the AprilTags. Fuel and shots are measured only while the fixed camera is on air.</span>`;
-    const pct = x => x == null ? "–" : `${Math.round(x * 100)}%`;
-    const LAYOUT_W = { top: "2026 FIRST scoreboard (top)", bottom: "2026 FIRST score bar (bottom)" };
-    function feedLine(a, s) {
-      const f = (a && a.feed) || {}, pf = s.program_feed != null ? s.program_feed : a && a.program_feed;
-      if (pf == null) return f.why ? `<span class="muted">Feed: not decided · ${h(f.why)}</span>` : "";
-      return pf ? `<b>Program feed</b> <span class="muted">· ${h(f.why || s.program_feed_why || "cuts between cameras")}</span>`
-        : `<b>One fixed camera</b> <span class="muted">· ${h(f.why || s.program_feed_why || "")}</span>`;
-    }
-    function autoHtml(s) {
-      const a = s.auto_setup, rd = s.auto_ready || {}, sid = encodeURIComponent(s.id);
-      const btn = (act, t, cls) => `<button type="button" class="small ${cls || ""}" data-as-act="${act}">${t}</button>`;
-      const hand = btn("hand", "Calibrate by hand");
-      const head = t => `<div class="vw-ash"><span class="vw-asi" aria-hidden="true">${CS.icon("starOn")}</span><b>Automatic set-up</b> ${t || ""}${CS.help(AS_HELP, "About the automatic set-up")}</div>`;
-      if (a && a.running) {
-        const q = a.job && a.job.state === "queued", t0 = (a.job && (q ? a.job.created : a.job.started || a.job.created)) || a.at;
-        return head(`<span class="muted small" role="status">· ${q ? "queued" : "working"}${t0 ? ` ${dur(Date.now() / 1000 - t0)} ago` : ""}${q ? ", waiting for the worker to pick it up (is it running?)" : ""}</span>`) +
-          `<p class="small vw-asn"><span class="vw-spin" aria-hidden="true"></span>Looking at the recording: graphics, clock, the cameras and their AprilTags. This takes a few minutes.</p>`;
-      }
-      if (!a || !a.status) {
-        return head() + `<p class="small vw-asn muted">${rd.media ? "Ready to run on the recording: it starts on its own within a minute." : h(rd.why ? `Waiting: ${rd.why}.` : "Waiting for the first minutes of the recording.")} It sets itself up once the recorder has a match (or a few minutes) of this stream.</p>
-          <div class="vs-row vw-asb">${rd.media ? btn("run", "Set up now", "primary") : ""}${hand}</div>`;
-      }
-      const isrc = `app/v1/events/${h(ev)}/sources/${h(sid)}/auto-setup/overlay.jpg?v=${h(Math.round(a.at || 0))}`;
-      const img = a.has_overlay ? `<figure class="vw-asf"><a href="${isrc}" target="_blank" rel="noopener" title="Open full size"><img src="${isrc}" alt="${h(`The ${a.status === "ok" ? "found camera's view with the projected field" : "recorded frame with the graphics found"} (${s.label || s.id})`)}" width="${h(a.W || 1920)}" height="${h(a.H || 1080)}" loading="lazy" decoding="async"></a>
-        <figcaption class="muted small">${a.status === "ok" ? `<span class="vw-k y">carpet edge</span> <span class="vw-k w">grid · lines</span> <span class="vw-k r">hubs</span> ` : ""}<span class="vw-k o">graphics (ignored)</span>${a.clock ? ` <span class="vw-k g">clock</span>` : ""}${a.field ? ` <span class="vw-k c">field box</span>` : ""}</figcaption></figure>` : "";
-      const fx = a.fixed || {}, vs = a.vs_saved, sb = a.scoreboard || {};
-      // the fixed camera's fit judged like the wizard's (verdict + reasons, per-tag errors; older states: warnings)
-      const fv = a.status === "ok" ? verdictOf(fx) : null, fbad = fv === "bad";
-      const facts = `<dl class="vw-askv small">
-          ${a.status === "ok" ? `<div><dt>Fixed camera</dt><dd>on air ${pct(fx.on_air)} of the clip · ${h(fx.tags)} AprilTags · fit ${h(fx.tag_rms_px)} px${fx.line_med_px != null ? ` · centre line ${h(fx.line_med_px)} px` : ""}${tagErrs(fx.items)}</dd></div>` : ""}
-          <div><dt>Feed</dt><dd>${feedLine(a, s) || "–"}</dd></div>
-          <div><dt>Scoreboard</dt><dd>${sb.layout ? h(LAYOUT_W[sb.layout] || sb.layout) + (a.clock ? " · clock found" : "") : a.clock ? "clock found (layout not recognised)" : "<span class=\"muted\">not recognised: the stream analyser still tries both 2026 FIRST layouts</span>"}</dd></div>
-          ${vs && vs.median_px != null ? `<div><dt>vs saved</dt><dd>${h(vs.median_px)} px median, ${h(vs.max_px)} px max from ${h(vs.file)}${vs.reaimed_median_px != null ? ` <span class="muted">(${h(vs.reaimed_median_px)} px once re-aimed: the lens fits differ)</span>` : ""}</dd></div>` : ""}
-          <div><dt>From</dt><dd class="muted">${a.media_kind === "clip" ? "a recorded match" : a.media_kind === "sample" ? "the last minutes recorded" : "the file"} · ${h(when(a.at))}${a.seconds ? ` · ${dur(a.seconds)}` : ""}</dd></div></dl>`;
-      if (a.status === "ok" && a.accepted_at) {
-        return head(`<span class="pill vw-ok">${CS.icon("check", "ico")} accepted</span>`) +
-          `<p class="small vw-asn muted">Accepted by ${h(a.accepted_by || "an admin")} ${h(when(a.accepted_at))}${a.accepted_file ? ` → ${h(a.accepted_file)}` : ""}.</p>
-          ${fbad ? verdictHtml(fx) : ""}<details class="vw-asd"><summary class="small">What was found</summary>${fbad ? "" : verdictHtml(fx)}${img}${facts}</details>
-          <div class="vs-row vw-asb">${btn("run", "Run again")}${hand}</div>`;
-      }
-      if (a.status === "ok" && fbad) {         // found the camera, but its fit can't be trusted: by hand comes first
-        return head(`<span class="pill vw-need">can't be trusted</span>`) +
-          `<p class="small vw-asn">Found the fixed wide camera, but its fit can't be trusted: robots and shots would land in the wrong places.</p>${verdictHtml(fx)}${img}${facts}
-          <div class="vs-row vw-asb">${btn("hand", "Calibrate by hand", "primary")}${btn("accept", "Accept anyway")}<span class="vc-whyshort small">not recommended: ${h(shortBad(fx))}</span>${btn("run", "Run again")}<span class="muted small" data-as-st role="status"></span></div>`;
-      }
-      if (a.status === "ok") {
-        return head(`<span class="pill vw-ready">ready to accept</span>`) +
-          `<p class="small vw-asn">Found the fixed wide camera. Does the yellow outline sit on the carpet edges and the hub squares on the hubs?</p>${verdictHtml(fx)}${img}${facts}
-          <div class="vs-row vw-asb">${btn("accept", "Looks right: accept", "primary")}${btn("run", "Run again")}${hand}<span class="muted small" data-as-st role="status"></span></div>`;
-      }
-      const bad = a.status === "error", msg = calPlain(a.message || "");
-      return head(`<span class="pill vw-need">${bad ? "failed" : "no fixed camera"}</span>`) +
-        `<p class="small vw-asn">${CS.icon("warn", "ico")} ${bad ? `The automatic set-up failed: ${calErrHtml(a.message || "")}` : `Couldn't find the fixed wide camera: <span class="muted">${h(msg)}</span>`}</p>
-        <p class="small vw-asn muted">${bad ? "" : "Robots can still be located from every camera, but fuel and shots need the fixed camera: "}Calibrate the camera by hand (pick frames where it is on air), or run it again on a later match.</p>
-        ${a.has_overlay ? `<details class="vw-asd"><summary class="small">What was found</summary>${img}${facts}</details>` : ""}
-        <div class="vs-row vw-asb">${hand}${btn("run", "Run again")}<span class="muted small" data-as-st role="status"></span></div>`;
-    }
-    const DYN_OPTS = [["auto", null], ["on", true], ["off", false]];
-    function dynSelect(s) {
-      if (s.kind === "per_match" || s.role === "alliance-side") return "";
-      const cur = s.dynamic === true ? "on" : s.dynamic === false ? "off" : "auto", pf = s.program_feed;
-      const autoT = pf === true ? "Automatic: every camera (program feed)" : pf === false ? "Automatic: the fixed camera (one camera)" : "Automatic (decided by the set-up)";
-      const t = { auto: autoT, on: "Every camera", off: "The fixed camera only" };
-      return `<label class="vw-wl small">Track robots from <select data-dyn aria-label="Which cameras robots are tracked from (${h(s.label || s.id)})">${DYN_OPTS.map(([k]) => `<option value="${k}" ${k === cur ? "selected" : ""}>${t[k]}</option>`).join("")}</select>
-        ${CS.help(`<span class="hl"><b>Every camera</b>: each frame gets its own camera position from the field's AprilTags, so robots are tracked through the close-ups too (a program feed). <b>The fixed camera only</b>: robots are tracked while the calibrated wide camera is on air; other shots are gaps.</span><span class="hl"><b>Automatic</b> follows what the set-up detected: a program feed (cuts between cameras) is tracked from every camera.</span>`, "About tracking from every camera")}</label>`;
-    }
-    function card(s) {
-      const fs = fsOf(s), w = fs.w, tba = s.origin === "tba", per = s.kind === "per_match", nm = h(s.label || s.id);
-      const pill = !fs.target || (fs.optional && fs.need.length) ? `<span class="pill">optional</span>` : fs.need.length ? `<span class="pill vw-need">needs ${h(fs.need.join(" + "))}</span>`
-        : `<span class="pill vw-ok">${CS.icon("check", "ico")} done</span>`;
-      return `<article class="card vw-card ${w}${s.enabled === false ? " off" : ""}" data-id="${h(s.id)}">
-        <div class="vw-hd"><span class="vw-ic ${w}" aria-hidden="true">${CS.icon("video")}</span>
-          <div class="vw-ti"><h2>${nm}</h2>
-            <div class="vw-meta"><span class="pill vw-what ${w}" title="${h(WHAT_TIP[w] || "")}">${h(WHAT_SHORT[w] || w)}</span><span class="pill">${h(KIND_W[s.kind] || s.kind)}</span>
-              ${tba ? `<span class="pill vw-tba" title="Listed on The Blue Alliance for this event: Cyber-Scout added it on its own. Remove it if it's wrong; it won't come back.">from TBA</span>` : ""}
-              ${s.enabled === false ? `<span class="pill">off</span>` : ""}</div>
-            <div class="vw-url small">${s.url ? urlHtml(s.url) : s.title_pattern ? `title ~ <code>${h(s.title_pattern)}</code>${s.example_title ? ` · e.g. “${h(s.example_title)}”` : ""}` : ""}</div></div>
-          <div class="vw-acts">${tba && per ? "" : `<button type="button" class="small" data-rep aria-label="Replace the link of ${nm}">Replace</button>`}<button type="button" class="small" data-rm aria-label="Remove ${nm}">Remove</button></div></div>
-        <form class="vw-repf vs-form" hidden novalidate><input name="u" required aria-label="New link for ${nm}" aria-describedby="vwrerr-${h(s.id)}" placeholder="New YouTube / Twitch link…" autocomplete="off" autocapitalize="none" spellcheck="false">
-          ${liveChoice()}<button class="primary">Save link</button><button type="button" data-cancel>Cancel</button>
-          <p class="vw-ferr" id="vwrerr-${h(s.id)}" role="alert" hidden></p>
-          <span class="muted small vw-repn">${tba ? "Adds your link and removes the TBA one." : "Keeps this video's field box and calibration: redo them if the camera moved."}</span></form>
-        <div class="vw-body"><div class="vw-sets"><label class="vw-wl small">What it is <select data-what aria-label="What ${nm} is">${whatOpts(w)}</select></label>${dynSelect(s)}</div>
-          <div class="vw-dyn">${dynHtml(s)}</div>
-          ${s.auto_setup_ok && s.enabled !== false ? `<section class="vw-as" data-as aria-label="Automatic set-up of ${nm}">${autoHtml(s)}</section>` : ""}</div>
-        ${per ? "" : `<details class="vw-fs" data-sid="${h(s.id)}"><summary><span>Field setup</span> ${pill}</summary><div class="vw-fsb">
-          <div class="vw-sub" role="group" aria-label="Field setup step">${fs.target === "overhead" ? `<button type="button" class="chip vw-auto" data-sub="auto">Auto-calibrate</button>` : ""}
-            <button type="button" class="chip" data-sub="layout">${fs.target && fs.target !== "overhead" ? "Station box" : "Field box"}${fs.box ? " ✓" : ""}</button>${fs.target ? `<button type="button" class="chip" data-sub="calib">Calibration${fs.calOk ? " ✓" : ""}</button>` : ""}</div>
-          <p class="vw-fsn muted small">${fsNote(fs)}</p><div class="vw-mount"></div></div></details>`}
-      </article>`;
-    }
-    // the first video is the main (wide) one; every later link is a Broadcast until the admin says otherwise: a
-    // station cam is never picked for them (SETUP-7)
-    const used = new Set(shown.filter(s => s.kind !== "per_match").map(whatOf));
-    const nextWhat = used.has("main") ? "broadcast" : "main";
-    listEl.innerHTML = shown.map(card).join("") + `
-      <form class="card vw-add vs-form" id="vwadd" novalidate><h2 class="vw-h2">${shown.length ? "Add another video or stream" : "Add the event's video or stream"}</h2>
-        <div class="vw-tbaw" id="vwtba" hidden></div>
-        <input name="u" required aria-label="Video or stream link" aria-describedby="vwerr" placeholder="Paste a YouTube or Twitch link: live stream or recording" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="url">
-        <label class="small">What it is <select name="what">${whatOpts(nextWhat)}</select></label>${liveChoice()}
-        <button class="primary">Add</button><span id="vwst" class="muted small" role="status"></span>
-        <p class="vw-ferr" id="vwerr" role="alert" hidden></p>
-        <p class="muted small vw-tip">A channel's live link (youtube.com/@channel/live or twitch.tv/channel) follows each day's new stream; a watch link is one stream or one recording.</p></form>
-      ${gone.length ? `<p class="vw-gone small muted">Removed from TBA's list (kept off): ${gone.map(s => `<span>${h(s.label || s.id)} <button type="button" class="small" data-restore="${h(s.id)}">Restore</button></span>`).join(" · ")}</p>` : ""}`;
-    try { const f = sessionStorage.getItem("cs:vwflash"); if (f) { sessionStorage.removeItem("cs:vwflash"); document.getElementById("vwflash").innerHTML = `<div class="vw-flash">${CS.icon("check", "ico")} ${h(f)}</div>`; } } catch (e) { }
-    const flash = t => { try { sessionStorage.setItem("cs:vwflash", t); } catch (e) { } };
-    const say = t => { const s = document.getElementById("vwst"); if (s) s.textContent = t; };
-    const live = f => { const r = f.querySelector("input[name=live]:checked"); return ytVideo(f.u.value) && r ? r.value === "1" : null; };
-    listEl.querySelectorAll("form").forEach(f => { const lv = f.querySelector(".vw-live"); if (lv) f.u.addEventListener("input", () => { lv.hidden = !ytVideo(f.u.value); }); });
-    const addBody = (url, w, lv) => { const b = whatBody(w); return { url, role: b.role, primary: !!b.primary, station: b.station || null, live: lv }; };
-    // the match video mode never changes as a side effect of adding a link (SETUP-6): after the first main live
-    // stream the flash only points at the suggestion, which stays a choice at the top
-    const modeHint = (w, s) => w === "main" && s.kind === "livestream" && V && !V.chosen && V.suggested && V.suggested !== V.video_mode
-      ? ` Suggested match video: ${VM_NAME[V.suggested]} (${V.suggested_why}): choose it at the top if that's right.` : "";
-    const addForm = document.getElementById("vwadd");
-    addForm.u.addEventListener("input", () => { if (addForm.u.getAttribute("aria-invalid")) fieldErr(addForm, ""); });
-    async function addLink(url, w, lv) {
-      const s = await A("POST", `events/${ev}/sources`, addBody(url, w, lv));
-      if (s.job) { say("listing the playlist…"); await job(ev, Promise.resolve(s.job), say); }
-      flash(`Added ${s.label || s.url}.` + modeHint(w, s) + (w === "main" ? " Next: Field setup on its card." : "")); route(false);
-    }
-    addForm.onsubmit = async e => {
-      e.preventDefault(); const f = e.target, w = f.what.value, u = f.u.value.trim(), bad = linkProblem(u);
-      if (bad) { fieldErr(f, bad); return; }
-      fieldErr(f, ""); say("adding…");
-      try { await addLink(u, w, live(f)); }
-      catch (x) { say(""); fieldErr(f, x); }
-    };
-    // TBA's webcasts for this event, offered above the paste box in every match video mode (SETUP-12)
-    A("GET", `events/${ev}/sources/webcasts`).then(r => {
-      const box = document.getElementById("vwtba"), L = ((r && r.webcasts) || []).filter(w => !w.source || w.dismissed);
-      if (!box || !L.length) return;
-      box.innerHTML = `<p class="small"><b>The Blue Alliance lists ${L.length === 1 ? "a stream" : L.length + " streams"} for this event.</b>
-          <span class="muted">Add uses your “What it is” choice below.</span></p>
-        <ul class="vw-tbal">${L.map(w => `<li><b>${h(w.label.replace(/^Event webcast · /, ""))}</b> <span class="muted small">${urlHtml(w.url)}</span>
-          ${w.dismissed ? `<button type="button" class="small" data-tbares="${h(w.source)}">Restore</button>` : `<button type="button" class="small" data-tbaadd="${h(w.url)}">Add</button>`}</li>`).join("")}</ul>`;
-      box.hidden = false;
-      box.onclick = async e => {
-        const b = e.target.closest("button[data-tbaadd], button[data-tbares]"); if (!b) return;
-        b.disabled = true; fieldErr(addForm, ""); say("adding…");
-        try {
-          if (b.dataset.tbares) { await A("PATCH", `events/${ev}/sources/${encodeURIComponent(b.dataset.tbares)}`, { dismissed: false, enabled: true }); flash("Restored."); route(false); }
-          else await addLink(b.dataset.tbaadd, addForm.what.value, null);
-        } catch (x) { b.disabled = false; say(""); fieldErr(addForm, x); }
-      };
-    }).catch(() => { });
-    listEl.querySelectorAll("[data-restore]").forEach(b => b.onclick = async () => {
-      try { await A("PATCH", `events/${ev}/sources/${encodeURIComponent(b.dataset.restore)}`, { dismissed: false, enabled: true }); route(false); } catch (x) { say(errMsg(x)); }
-    });
-    listEl.querySelectorAll(".vw-card").forEach(c => {
-      const s = S.find(x => x.id === c.dataset.id), sid = encodeURIComponent(s.id), rf = c.querySelector(".vw-repf");
-      const csay = t => { let m = c.querySelector(".vw-err"); if (!m) { m = document.createElement("div"); m.className = "vw-err small"; m.setAttribute("role", "status"); c.querySelector(".vw-body").prepend(m); } m.textContent = t; };
-      c.querySelector("[data-what]").onchange = async e => {
-        try { await A("PATCH", `events/${ev}/sources/${sid}`, whatBody(e.target.value)); route(false); } catch (x) { csay(errMsg(x)); }
-      };
-      c.querySelector("[data-rm]").onclick = async () => {
-        if (s.origin === "admin" && !confirm(`Remove ${s.label || s.url}? (its field box and calibration files are kept)`)) return;
-        try { await A("DELETE", `events/${ev}/sources/${sid}`); flash(s.origin === "admin" ? `Removed ${s.label || s.id}.` : `Removed ${s.label || s.id}: TBA discovery keeps it off (Restore below).`); route(false); }
-        catch (x) { csay(errMsg(x)); }
-      };
-      const dy = c.querySelector("[data-dyn]");
-      if (dy) dy.onchange = async e => {
-        const v = { auto: null, on: true, off: false }[e.target.value];
-        try { const r = await A("PATCH", `events/${ev}/sources/${sid}`, { dynamic: v }); s.dynamic = r.dynamic; s.dynamic_on = r.dynamic_on; csay(""); }
-        catch (x) { csay(errMsg(x)); }
-      };
-      wireAuto(c, s);
-      const rb = c.querySelector("[data-rep]");
-      if (rb) rb.onclick = () => { rf.hidden = !rf.hidden; if (!rf.hidden) rf.u.focus(); };
-      rf.querySelector("[data-cancel]").onclick = () => { rf.hidden = true; fieldErr(rf, ""); };
-      rf.u.addEventListener("input", () => { if (rf.u.getAttribute("aria-invalid")) fieldErr(rf, ""); });
-      rf.onsubmit = async e => {
-        e.preventDefault();
-        const u = rf.u.value.trim(), bad = linkProblem(u);
-        if (bad) { fieldErr(rf, bad); return; }
-        fieldErr(rf, ""); csay("saving…");
-        try {
-          if (s.origin === "admin") await A("PATCH", `events/${ev}/sources/${sid}`, { url: u, live: live(rf) });
-          else { await A("POST", `events/${ev}/sources`, addBody(u, whatOf(s) === "stations" ? "red" : whatOf(s), live(rf))); await A("DELETE", `events/${ev}/sources/${sid}`); }
-          flash("Link replaced."); route(false);
-        } catch (x) { csay(""); fieldErr(rf, x); }
-      };
-    });
-    // ---- automatic set-up: actions + a poll while one runs
-    function drawAuto(c, s) {
-      const box = c.querySelector("[data-as]"); if (!box) return;
-      const op = [...box.querySelectorAll("details")].map(d => d.open);
-      box.innerHTML = autoHtml(s);
-      box.querySelectorAll("details").forEach((d, i) => { if (op[i]) d.open = true; });
-      const ds = c.querySelector("[data-dyn]");
-      if (ds && !ds.matches(":focus")) { const o = document.createElement("div"); o.innerHTML = dynSelect(s); const n = o.querySelector("[data-dyn]"); if (n) ds.querySelector("option[value=auto]").textContent = n.querySelector("option[value=auto]").textContent; }
-    }
-    function wireAuto(c, s) {
-      const box = c.querySelector("[data-as]"); if (!box) return;
-      box.addEventListener("click", async e => {
-        const b = e.target.closest("[data-as-act]"); if (!b || !box.contains(b)) return;
-        const st = t => { const x = box.querySelector("[data-as-st]"); if (x) x.textContent = t; };
-        const act = b.dataset.asAct, sid = encodeURIComponent(s.id);
-        if (act === "hand") {
-          const det = dets.find(x => x.dataset.sid === s.id);
-          if (det) { det.open = true; mount(det, "calib"); requestAnimationFrame(() => det.scrollIntoView({ block: "start", behavior: "smooth" })); }
-          return;
-        }
-        b.disabled = true;
-        try {
-          if (act === "run") {
-            const j = await A("POST", `events/${ev}/sources/${sid}/auto-setup`);
-            s.auto_setup = Object.assign({}, s.auto_setup || {}, { running: true, job: { id: j.id, state: j.state, created: j.created } });
-            drawAuto(c, s); pollAuto();
-          } else if (act === "accept") {
-            const fx = (s.auto_setup && s.auto_setup.fixed) || {};
-            if (verdictOf(fx) === "bad" && !confirm(`This fit can't be trusted: ${shortBad(fx)}. Robots and shots would be placed wrongly on the field. Accept it anyway?`)) { b.disabled = false; return; }
-            st("saving…");
-            const r = await A("POST", `events/${ev}/sources/${sid}/auto-setup/accept`);
-            flash(`Automatic set-up of ${s.label || s.id} accepted: camera saved to ${r.camera}${r.layout ? ", field box, graphics and clock boxes set" : ""}.`);
-            route(false);
-          }
-        } catch (x) {
-          if (act === "run" && x.status === 409 && /already running/.test(errMsg(x))) {      // started elsewhere: follow it
-            s.auto_setup = Object.assign({}, s.auto_setup || {}, { running: true }); drawAuto(c, s); pollAuto(); return;
-          }
-          b.disabled = false; st(errMsg(x)); if (!box.querySelector("[data-as-st]")) csayIn(c, errMsg(x));
-        }
-      });
-    }
-    const csayIn = (c, t) => { let m = c.querySelector(".vw-err"); if (!m) { m = document.createElement("div"); m.className = "vw-err small"; m.setAttribute("role", "status"); c.querySelector(".vw-body").prepend(m); } m.textContent = t; };
-    let asIv = null;
-    function pollAuto() {
-      if (asIv) return;
-      asIv = setInterval(async () => {
-        const run = S.filter(s => s.auto_setup && s.auto_setup.running);
-        if (!run.length || !listEl.isConnected) { clearInterval(asIv); asIv = null; return; }
-        for (const s of run) {
-          try {
-            const r = await A("GET", `events/${ev}/sources/${encodeURIComponent(s.id)}/auto-setup`);
-            s.auto_setup = r.auto_setup; s.auto_ready = r.ready;
-            if (r.auto_setup && !r.auto_setup.running && r.auto_setup.program_feed != null) s.program_feed = r.auto_setup.program_feed;
-            const c = listEl.querySelector(`.vw-card[data-id="${window.CSS.escape(s.id)}"]`); if (c) drawAuto(c, s);
-          } catch (x) { }
-        }
-      }, 4000);
-      cleanup.push(() => { if (asIv) { clearInterval(asIv); asIv = null; } });
-    }
-    if (S.some(s => s.auto_setup && s.auto_setup.running)) pollAuto();
-    // ---- match video mode (top)
-    const vmWire = () => vmEl.querySelectorAll("[data-vm]").forEach(b => b.onclick = async () => {
-      if (b.dataset.vm === V.video_mode && V.chosen) return;
-      const s = vmEl.querySelector("#vmst"); if (s) s.textContent = "saving…";
-      try { await A("PUT", `events/${ev}/video-mode`, { video_mode: b.dataset.vm }); route(false); } catch (x) { if (s) s.textContent = errMsg(x); }
-    });
-    vmWire();
-    // ---- Field setup dropdowns: one editor mounted at a time (layoutTab / calibTab / autoCal into the open <details>);
-    // each mount gets its own cleanup bin, emptied when it closes or the route changes
-    let cur = null;
-    const unmount = () => { if (!cur) return; cur.bin.dead = true; cur.bin.fns.forEach(f => { try { f(); } catch (e) { } }); cur.box.innerHTML = ""; cur = null; };
-    cleanup.push(unmount);
-    const dets = [...el.querySelectorAll("details.vw-fs")];
-    async function mount(det, sub, arg) {
-      const sid = det.dataset.sid, box = det.querySelector(".vw-mount"), s = S.find(x => x.id === sid);
-      dets.forEach(o => { if (o !== det && o.open) o.open = false; });
-      unmount();
-      det.querySelectorAll("[data-sub]").forEach(b => { b.classList.toggle("on", b.dataset.sub === sub); b.setAttribute("aria-pressed", String(b.dataset.sub === sub)); });
-      if (!sub) return;
-      const target = arg && sub === "calib" ? arg : sid === "__uploads" ? "overhead" : fsOf(s).target || "overhead";
-      const hash = sub === "calib" ? `#/${ev}/sources/calib/${target}` : sub === "layout" ? `#/${ev}/sources/layout${sid === "__uploads" ? (arg ? "/" + encodeURIComponent(arg) : "") : "/" + encodeURIComponent(sid)}` : null;
-      if (hash) try { history.replaceState(null, "", hash); } catch (e) { }
-      const bin = box._bin = { fns: [], dead: false, push(f) { if (this.dead) f(); else this.fns.push(f); } };
-      cur = { box, bin, det };
-      box.innerHTML = `<div class="loading small">Loading…</div>`;
-      try {
-        if (sub === "auto") await autoCal(ev, box, sid, (saved, msg) => {
-          if (saved) { flash(msg); try { history.replaceState(null, "", `#/${ev}/sources/calib/overhead`); } catch (e) { } route(false); } else mount(det, "calib");
-        });
-        else if (sub === "calib") await calibTab(ev, box, target, sid !== "__uploads" ? sid : null);
-        else await layoutTab(ev, box, sid === "__uploads" ? arg : sid);
-      } catch (e) { if (!bin.dead) box.innerHTML = `<div class="empty small">Couldn't load: ${h(errMsg(e))}</div>`; }
-    }
-    dets.forEach(det => {
-      det.addEventListener("click", e => { const b = e.target.closest("[data-sub]"); if (b && det.contains(b)) { e.preventDefault(); mount(det, b.dataset.sub); } });
-      det.addEventListener("toggle", () => {
-        const box = det.querySelector(".vw-mount");
-        if (det.open) { if (cur && cur.box === box) return;
-          const s = S.find(x => x.id === det.dataset.sid), fs = s ? fsOf(s) : null;
-          mount(det, !fs ? null : fs.w === "main" && !fs.box && !fs.calOk ? null : !fs.box ? "layout" : fs.calOk === false ? "calib" : "layout"); }
-        else if (cur && cur.box === box) { unmount(); try { history.replaceState(null, "", `#/${ev}/sources`); } catch (e) { } }
-      });
-    });
-    // the old tab routes: #/<ev>/sources/layout[/<sid>] and /calib[/<target>] open that video's Field setup
-    if (focus && (focus.tab === "layout" || focus.tab === "calib")) {
-      const byId = sid => dets.find(x => x.dataset.sid === sid), up = byId("__uploads"), mainDet = mainSrc && byId(mainSrc.id);
-      let det = null, arg = null;
-      if (focus.tab === "layout") {
-        det = focus.id ? byId(focus.id) : mainDet;
-        if (!det) { det = up; arg = focus.id || null; }
-      } else {
-        const tg = TARGETS.some(t => t[0] === focus.id) ? focus.id : "overhead", side = tg.replace("station_", "");
-        const st = tg === "overhead" ? mainSrc : shown.find(x => x.kind !== "per_match" && whatOf(x) === side);
-        det = st ? byId(st.id) : null;
-        if (!det) { det = tg === "overhead" ? up : mainDet || up; }
-        arg = tg;
-      }
-      if (det) {
-        if (det === up && up.closest("[hidden]")) up.closest("section").hidden = false;
-        det.open = true; mount(det, focus.tab, arg);
-        requestAnimationFrame(() => det.scrollIntoView({ block: "start" }));
-      }
-    }
-    // ---- refreshed while the page is open: recorder state, matches found, mode checks
-    const redrawDyn = () => listEl.querySelectorAll(".vw-card").forEach(c => { const s = S.find(x => x.id === c.dataset.id), dy = c.querySelector(".vw-dyn");
-      if (s && dy && !dy.contains(document.activeElement)) { const o = dy.querySelector(".vw-recd"); const was = o && o.open; dy.innerHTML = dynHtml(s); const n = dy.querySelector(".vw-recd"); if (n && was) n.open = true; } });
-    const lsDraw = async () => { lsSt = await liveRec.load(ev, evj); if (listEl.isConnected) { redrawDyn(); drawSum(); } };
-    lsDraw(); const lsIv = setInterval(lsDraw, 15000); cleanup.push(() => clearInterval(lsIv));
-    // ---- actions
-    const dst = t => { const s = document.getElementById("dst"); if (s) s.textContent = t; }, dstE = e => { const s = document.getElementById("dst"); if (s) s.innerHTML = errHtml(e); };
-    document.getElementById("vpcheck").onclick = async e => {
-      e.target.disabled = true;
-      try { dst("checking videos…"); const r = await job(ev, A("POST", `events/${ev}/video-plan/check`, {}), dst); dst(`${r.checked} video${r.checked === 1 ? "" : "s"} checked`); route(false); }
-      catch (x) { dstE(x); e.target.disabled = false; }
-    };
-    document.getElementById("disc").onclick = async () => {
-      try { dst("asking TBA…"); await job(ev, A("POST", `events/${ev}/sources/discover`), dst); route(false); }
-      catch (x) { dstE(x); }
-    };
-    // ---- the per-match sheet: candidates, why, pin / exclude
-    const dlg = document.getElementById("vpsheet");
-    let opener = null;
-    function openSheet(k, from) {
-      opener = from || null; drawSheet(k);
-      try { dlg.showModal(); } catch (x) { dlg.setAttribute("open", ""); }
-      const f = dlg.querySelector(".vp-x"); if (f) f.focus();
-    }
-    dlg.addEventListener("close", () => { if (opener && opener.isConnected) opener.focus(); });
-    dlg.addEventListener("click", e => { if (e.target === dlg) dlg.close(); });
-    function drawSheet(k) {
-      const e = M[k] || { candidates: [] }, ov = (P.overrides || {})[k] || null, L = e.live;
-      const cs = (e.candidates || []).slice().sort((a, b) => (b.id === e.track) - (a.id === e.track) || (b.id === e.stations) - (a.id === e.stations)
-        || ["wide", "stations", "broadcast", undefined, null].indexOf(a.type) - ["wide", "stations", "broadcast", undefined, null].indexOf(b.type));
-      const tr = cs.find(c => c.id === e.track);
-      const head = tr ? `Tracker uses <b>${h(tr.title || tr.id)}</b> <span class="muted">(${h(TYPE_L[tr.type] || "?")}${e.pinned ? ", pinned" : ", chosen automatically"})</span>${e.limited ? `<div class="vp-limn">${ico("warn", "lim")} Limited tracking: ${h(e.limited)}.</div>` : ""}`
-        : L && L.trackable ? "Tracked from the livestream clip." : e.pending ? "Videos are still being checked." : "No usable video for the tracker yet.";
-      const card = c => {
-        const flags = [];
-        if (c.id === e.track) flags.push(`<span class="vp-f on">${ico("starOn", "on")} tracking${e.pinned ? " (pinned)" : ""}</span>`);
-        if (c.id === e.stations) flags.push(`<span class="vp-f on">${ico("starOn", "on")} station cams${e.pinned_stations ? " (pinned)" : ""}</span>`);
-        if (c.dup_of) flags.push(`<span class="vp-f">duplicate of ${h(c.dup_of)}</span>`);
-        if (c.excluded) flags.push(`<span class="vp-f bad">${ico("ban")} ${h(c.excluded)}</span>`);
-        if (c.title_ok === false && !c.excluded) flags.push(`<span class="vp-f bad">title names another match</span>`);
-        if (c.pending) flags.push(`<span class="vp-f">not checked yet</span>`);
-        const excl = ov && (ov.exclude || []).includes(c.id), url = `https://youtu.be/${encodeURIComponent(c.id)}`;
-        return `<article class="vp-cand ${c.id === e.track ? "chosen" : ""} ${c.excluded ? "excl" : ""}">
-          <a class="vp-th" href="${h(url)}" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true"><img src="https://i.ytimg.com/vi/${h(c.id)}/mqdefault.jpg" alt="" loading="lazy" width="160" height="90"></a>
-          <div class="vp-ci"><div class="vp-ct"><a href="${h(url)}" target="_blank" rel="noopener noreferrer">${h(c.title || c.id)}<span class="vh"> (opens YouTube)</span></a></div>
-            <div class="muted small">${h(c.channel || "?")} · ${mmss(c.duration)}${c.height ? ` · ${h(c.height)}p` : ""} · ${(c.via || []).includes("tba") ? "linked on TBA" : (c.via || []).includes("admin") ? "added by an admin" : "from a channel / playlist"}</div>
-            ${c.type ? `<div class="vp-ty"><span class="pill vp-p ${h(c.type)}" title="${h(TYPE_TIP[c.type] || "")}">${h(TYPE_L[c.type] || c.type)}</span> <span class="muted small">${c.conf != null ? Math.round(c.conf * 100) + "% · " : ""}${h(c.why || "")}</span></div>` : ""}
-            ${flags.length ? `<div class="vp-fl">${flags.join("")}</div>` : ""}
-            <div class="vp-ab">${c.id !== e.track ? `<button type="button" class="small" data-act="pin" data-v="${h(c.id)}">Use for tracking</button>` : ""}
-              ${c.type === "stations" && c.id !== e.stations ? `<button type="button" class="small" data-act="pst" data-v="${h(c.id)}">Use for station cams</button>` : ""}
-              <button type="button" class="small" data-act="${excl ? "inc" : "exc"}" data-v="${h(c.id)}">${excl ? "Include again" : "Exclude"}</button></div></div></article>`;
-      };
-      dlg.innerHTML = `<div class="vp-shh"><h2 id="vpsh">${h(e.label || k)} <span class="muted">videos</span></h2><button type="button" class="tb-btn vp-x" aria-label="Close">${CS.icon("close")}</button></div>
-        <div class="vp-shb"><div class="vp-head">${head}</div>
+    drawSum(); drawGrid();
+    el.querySelector("#vpfilt").onclick = e => { const b = e.target.closest("[data-f]"); if (!b) return; filt = b.dataset.f; try { sessionStorage.setItem("cs:vpfilt", filt); } catch (x) { } drawGrid(); };
+    el.querySelector("#vpgrid").onclick = e => { const tr = e.target.closest("tr[data-k]"); if (tr) matchSheet(tr.dataset.k); };
+    // ---- one match: its videos, why this one, and the choice
+    function matchSheet(k) {
+      const sh = CS.sheet({ title: `${h((M[k] || {}).label || k)}: videos`, wide: true });
+      const RANK = ["wide", "stations", "broadcast", undefined, null];
+      function draw() {
+        const e = M[k] || { candidates: [] }, ov = (P.overrides || {})[k] || null, L = e.live, tr = (e.candidates || []).find(c => c.id === e.track);
+        const cs = (e.candidates || []).slice().sort((a, b) => (b.id === e.track) - (a.id === e.track) || (b.id === e.stations) - (a.id === e.stations) || RANK.indexOf(a.type) - RANK.indexOf(b.type));
+        const card = c => {
+          const fl = [c.id === e.track && `<span class="vp-f on">${ico("starOn", "on")} used for tracking${e.pinned ? " (chosen by hand)" : ""}</span>`, c.id === e.stations && `<span class="vp-f on">${ico("starOn", "on")} used for the station cameras${e.pinned_stations ? " (chosen by hand)" : ""}</span>`,
+            c.dup_of && `<span class="vp-f">copy of ${h(c.dup_of)}</span>`, c.excluded && `<span class="vp-f bad">${ico("ban")} ${h(c.excluded)}</span>`, c.title_ok === false && !c.excluded && `<span class="vp-f bad">title names another match</span>`, c.pending && `<span class="vp-f">not looked at yet</span>`].filter(Boolean);
+          const excl = ov && (ov.exclude || []).includes(c.id), yt = `https://youtu.be/${enc(c.id)}`;
+          return `<article class="vp-cand ${c.id === e.track ? "chosen" : ""} ${c.excluded ? "excl" : ""}">
+            <a class="vp-th" href="${h(yt)}" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true"><img src="https://i.ytimg.com/vi/${h(c.id)}/mqdefault.jpg" alt="" loading="lazy" width="160" height="90"></a>
+            <div class="vp-ci"><div class="vp-ct"><a href="${h(yt)}" target="_blank" rel="noopener noreferrer">${h(c.title || c.id)}<span class="vh"> (opens YouTube)</span></a></div>
+              <div class="muted small">${h(c.channel || "?")} · ${mmss(c.duration)}${c.height ? ` · ${h(c.height)}p` : ""} · ${(c.via || []).includes("tba") ? "linked on The Blue Alliance" : (c.via || []).includes("admin") ? "added by an admin" : "from a channel or playlist"}</div>
+              ${c.type ? `<div class="vp-ty"><span class="pill vp-p ${h(c.type)}" title="${h(TYPE_TIP[c.type] || "")}">${h(TYPE_L[c.type] || c.type)}</span> <span class="muted small">${c.conf != null ? Math.round(c.conf * 100) + "% sure · " : ""}${h(c.why || "")}</span></div>` : ""}
+              ${fl.length ? `<div class="vp-fl">${fl.join("")}</div>` : ""}
+              <div class="vp-ab">${c.id !== e.track ? `<button type="button" data-act="pin" data-v="${h(c.id)}">Use this one</button>` : ""}
+                ${c.type === "stations" && c.id !== e.stations ? `<button type="button" data-act="pst" data-v="${h(c.id)}">Use for the station cameras</button>` : ""}
+                <button type="button" data-act="${excl ? "inc" : "exc"}" data-v="${h(c.id)}">${excl ? "Allow again" : "Never use"}</button></div></div></article>`;
+        };
+        sh.body.innerHTML = `<div class="vd vd-ms1"><div class="vp-head">${tr ? `Tracked from <b>${h(tr.title || tr.id)}</b> <span class="muted">(${h(TYPE_L[tr.type] || "?")}, ${e.pinned ? "chosen by hand" : "chosen automatically"})</span>${e.limited ? `<div class="vp-limn">${ico("warn", "lim")} Limited tracking: ${h(e.limited)}.</div>` : ""}`
+            : L && L.trackable ? "Tracked from the livestream clip." : e.pending ? "Its videos are still being looked at." : "No video to track from yet."}</div>
           ${(e.problems || []).length ? `<div class="vp-prob">${e.problems.map(p => `<div>${ico("warn", "lim")} ${h(p)}</div>`).join("")}</div>` : ""}
-          ${L ? `<div class="vp-live small"><b>Livestream</b> ${L.clip && CS.mediaUrl && CS.mediaUrl(L.clip) ? `<a href="${h(CS.mediaUrl(L.clip))}" target="_blank" rel="noopener">clip</a>` : "match found, no clip"} · ${L.trackable ? "trackable (the stream camera is calibrated)" : h(L.note || "not trackable")}</div>` : ""}
-          ${cs.length ? cs.map(card).join("") : `<div class="empty small">No video linked to this match yet.</div>`}
-          <form class="vp-add vs-form" id="vpadd"><input name="u" placeholder="Add a YouTube link for this match…" aria-label="YouTube link to add" required><button>Add</button></form>
-          <div class="vs-row vp-shf">${ov ? `<button type="button" id="vpauto">Back to automatic</button>` : ""}<button type="button" id="vprck">Check these videos again</button><span id="vpst" class="muted small" role="status"></span></div>
-          ${ov ? `<p class="muted small">Overridden by ${h(ov.by || "an admin")} ${h(when(ov.at))}.</p>` : ""}</div>`;
-      const say = t => { const s = document.getElementById("vpst"); if (s) s.textContent = t; };
-      const put = async next => {
-        say("saving…");
-        try {
-          const r = await A("PUT", `events/${ev}/video-plan/matches/${encodeURIComponent(k)}`, next);
-          P.overrides = P.overrides || {}; if (r.override) P.overrides[k] = r.override; else delete P.overrides[k];
-          if (r.entry) M[k] = Object.assign(r.entry, { label: (M[k] || {}).label || r.entry.label, played: (M[k] || {}).played });
-          drawSheet(k); drawGrid(); drawSum();
-          const f = dlg.querySelector(".vp-x"); if (f) f.focus();
-        } catch (x) { say(errMsg(x)); }
-      };
-      const cur = () => ({ pin: (ov && ov.pin) || null, pin_stations: (ov && ov.pin_stations) || null, exclude: ((ov && ov.exclude) || []).slice(), add: ((ov && ov.add) || []).slice() });
-      dlg.querySelector(".vp-x").onclick = () => dlg.close();
-      dlg.querySelectorAll("[data-act]").forEach(b => b.onclick = () => {
-        const n = cur(), v = b.dataset.v;
-        if (b.dataset.act === "pin") { n.pin = v; n.exclude = n.exclude.filter(x => x !== v); }
-        if (b.dataset.act === "pst") n.pin_stations = v;
-        if (b.dataset.act === "exc") { n.exclude.push(v); if (n.pin === v) n.pin = null; if (n.pin_stations === v) n.pin_stations = null; }
-        if (b.dataset.act === "inc") n.exclude = n.exclude.filter(x => x !== v);
-        put(n);
-      });
-      const au = document.getElementById("vpauto"); if (au) au.onclick = () => put({ pin: null, pin_stations: null, exclude: [], add: [] });
-      document.getElementById("vpadd").onsubmit = ev2 => { ev2.preventDefault(); const n = cur(); n.add.push(ev2.target.u.value.trim()); put(n); };
-      document.getElementById("vprck").onclick = async () => {
-        const ids = (e.candidates || []).map(c => c.id).filter(ytId);
-        if (!ids.length) return;
-        try { say("checking…"); await job(ev, A("POST", `events/${ev}/video-plan/check`, { only: ids }), say); route(false); } catch (x) { say(errMsg(x)); }
-      };
+          ${L ? `<div class="vp-live small"><b>Livestream</b> ${L.clip && CS.mediaUrl && CS.mediaUrl(L.clip) ? `<a href="${h(CS.mediaUrl(L.clip))}" target="_blank" rel="noopener">clip</a>` : "match found, no clip"} · ${L.trackable ? "can be tracked" : h(L.note || "can't be tracked")}</div>` : ""}
+          ${cs.map(card).join("")}
+          <form class="vd-addr"><input name="u" placeholder="Add a YouTube link for this match" aria-label="YouTube link for this match" required autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="url"><button>Add</button></form>
+          <div class="actrow">${ov ? `<button type="button" data-act="auto">Choose automatically again</button>` : ""}${(e.candidates || []).some(c => ytId(c.id)) ? `<button type="button" data-act="chk">Look at these videos again</button>` : ""}<span class="muted" id="vpst" role="status"></span></div>
+          ${ov ? `<p class="muted small">Changed by ${h(ov.by || "an admin")}, ${h(when(ov.at))}.</p>` : ""}</div>`;
+        const say = t => { const s = sh.body.querySelector("#vpst"); if (s) s.textContent = t; };
+        const put = async n => {
+          say("Saving…");
+          try {
+            const r = await A("PUT", `events/${ev}/video-plan/matches/${enc(k)}`, n);
+            P.overrides = P.overrides || {}; if (r.override) P.overrides[k] = r.override; else delete P.overrides[k];
+            if (r.entry) M[k] = Object.assign(r.entry, { label: (M[k] || {}).label || r.entry.label, played: (M[k] || {}).played });
+            draw(); drawGrid(); drawSum();
+          } catch (x) { say(errMsg(x)); }
+        };
+        const cur = () => ({ pin: (ov && ov.pin) || null, pin_stations: (ov && ov.pin_stations) || null, exclude: ((ov && ov.exclude) || []).slice(), add: ((ov && ov.add) || []).slice() });
+        sh.body.querySelectorAll("[data-act]").forEach(b => b.onclick = async () => {
+          const n = cur(), v = b.dataset.v, a = b.dataset.act;
+          if (a === "auto") return put({ pin: null, pin_stations: null, exclude: [], add: [] });
+          if (a === "chk") {
+            try { say("Looking…"); await job(ev, A("POST", `events/${ev}/video-plan/check`, { only: (e.candidates || []).map(c => c.id).filter(ytId) }), say); sh.close(); if (here()) route(false); } catch (x) { say(plainErr(x).text); }
+            return;
+          }
+          if (a === "pin") { n.pin = v; n.exclude = n.exclude.filter(x => x !== v); }
+          if (a === "pst") n.pin_stations = v;
+          if (a === "exc") { n.exclude.push(v); if (n.pin === v) n.pin = null; if (n.pin_stations === v) n.pin_stations = null; }
+          if (a === "inc") n.exclude = n.exclude.filter(x => x !== v);
+          put(n);
+        });
+        sh.body.querySelector("form").onsubmit = x => { x.preventDefault(); const n = cur(); n.add.push(x.target.u.value.trim()); put(n); };
+      }
+      draw();
     }
-    // ---- advanced: the raw sources (title families, webcasts, pasted URLs) -- the old Sources tab
-    advancedSources(ev, document.getElementById("vpadvb"), d);
   }
 
-  function advancedSources(ev, el, d) {
-    const S = d.sources || [];
-    const cov = s => {
-      const c = s.coverage || {};
-      if (s.kind === "per_match") return `${s.n_videos || 0} match video${s.n_videos === 1 ? "" : "s"}`;
-      if (c.mode === "range") return `${h(c.from || "start")} – ${h(c.to || "end")}`;
-      if (c.mode === "matches" && (c.matches || []).length) return `${c.matches.length} matches`;
-      return "whole event";
-    };
-    el.innerHTML = `
-      <p class="muted small vp-advn">Where candidate videos come from: TBA webcasts (recorded automatically on their day), upload families TBA links (grouped by title) and anything pasted below.
-        Switching a family <b>off</b> excludes its videos from every match. The per-match choice above does not need roles; <i>Tracked</i> only matters for matches the plan has not checked yet.</p>
-      <div class="vs-tw">
-        <table class="mini vs-src"><thead><tr><th>Source</th><th>Type</th><th title="${h(Object.entries(ROLE_TIP).map(([k, v]) => ROLE_NAME[k] + ": " + v).join("\n"))}">What it is</th>
-          <th title="the overhead video the tracker processes">Tracked</th><th>Covers</th><th>Field box</th><th>On</th><th></th></tr></thead>
-        <tbody>${S.length ? S.map(s => `<tr data-id="${h(s.id)}">
-          <td><b>${h(s.label || s.id)}</b><div class="muted small vs-url">${s.url ? urlHtml(s.url) :
-            s.title_pattern ? `title ~ <code>${h(s.title_pattern)}</code>${s.example_title ? ` · e.g. “${h(s.example_title)}”` : ""}` : ""}</div></td>
-          <td data-l="Type"><span><span class="pill">${h(KIND_W[s.kind] || s.kind)}</span> <span class="muted small">${h(s.provider || "")}${s.origin === "tba" ? " · TBA" : ""}</span></span></td>
-          <td data-l="What it is"><select data-f="role" aria-label="What ${h(s.label || s.id)} is">${d.roles.map(r => `<option value="${h(r)}" ${r === s.role ? "selected" : ""} title="${h(ROLE_TIP[r])}">${h(ROLE_NAME[r] || r)}</option>`).join("")}</select></td>
-          <td data-l="Tracked" class="vs-c"><input type="radio" name="prim" data-f="primary" aria-label="Track ${h(s.label || s.id)}" ${s.primary ? "checked" : ""}></td>
-          <td data-l="Covers" class="small">${cov(s)}</td>
-          <td data-l="Field box"><a href="#/${ev}/sources/layout/${encodeURIComponent(s.id)}">${s.has_layout ? "edit" : "draw"}</a></td>
-          <td data-l="On" class="vs-c"><input type="checkbox" data-f="enabled" aria-label="Use ${h(s.label || s.id)}" ${s.enabled !== false ? "checked" : ""}></td>
-          <td class="vs-x"><button class="small" data-del>Remove</button></td></tr>`).join("") :
-          `<tr><td colspan="8" class="muted">No sources yet: discover them from TBA or paste a URL below.</td></tr>`}</tbody></table>
-      </div>
-      <div style="margin-top:12px">
-        <h3 style="margin:0 0 8px">Add a source</h3>
-        <form id="add" class="vs-form">
-          <input name="url" required placeholder="YouTube / Twitch URL (livestream, video, playlist, channel), .m3u8/.mp4 URL, or /media/… file" style="flex:3 1 380px">
-          <select name="role" aria-label="What it is">${d.roles.map(r => `<option value="${h(r)}" title="${h(ROLE_TIP[r])}">${h(ROLE_NAME[r] || r)}</option>`).join("")}</select>
-          <input name="label" placeholder="Label (optional)…" style="flex:1 1 160px">
-          <label class="small"><input type="checkbox" name="primary"> tracked video</label>
-          <button>Add</button>${CS.help("Alternate angles (e.g. a team's own overhead recording) can be added the same way; mark the one the tracker should use as <i>tracked</i>.", "About alternate angles")}<span id="ast" class="muted small" role="status"></span>
-        </form>
-      </div>
-      <div class="muted small" style="margin-top:12px">
-        Fallback (matches not checked yet): prefer <code>${h((d.video_config || {}).prefer || "^Wide Match (default)")}</code>${(d.video_config || {}).reject ? `, skip <code>${h(d.video_config.reject)}</code>` : ""}${d.station_pattern ? ` · station-cam uploads <code>${h(d.station_pattern)}</code>` : ""}${d.livestream ? ` · livestream ${urlHtml(d.livestream, true)}` : ""}.
-        ${d.jobs_inline ? "" : "Frame grabs and calibration run in the worker (its video job runner must be on)."}
-        Next: <a href="#/${ev}/sources/layout">draw the field box</a>, then <a href="#/${ev}/sources/calib">calibrate the cameras</a>.
-      </div>`;
-    el.querySelectorAll("tr[data-id]").forEach(tr => {
-      const id = tr.dataset.id;
-      tr.querySelectorAll("[data-f]").forEach(inp => inp.onchange = async () => {
-        const f = inp.dataset.f, v = inp.type === "checkbox" || inp.type === "radio" ? inp.checked : inp.value;
-        try { await A("PATCH", `events/${ev}/sources/${encodeURIComponent(id)}`, { [f]: v }); if (f === "primary") route(false); }
-        catch (e) { document.getElementById("ast").innerHTML = errHtml(e); }
-      });
-      tr.querySelector("[data-del]").onclick = async () => {
-        if (!confirm("Remove this source? (its field box is kept)")) return;
-        try { await A("DELETE", `events/${ev}/sources/${encodeURIComponent(id)}`); route(false); } catch (e) { document.getElementById("ast").innerHTML = errHtml(e); }
-      };
-    });
-    document.getElementById("add").onsubmit = async e => {
-      e.preventDefault();
-      const f = e.target, st = document.getElementById("ast");
-      try {
-        const s = await A("POST", `events/${ev}/sources`, { url: f.url.value.trim(), role: f.role.value, label: f.label.value.trim() || null, primary: f.primary.checked });
-        if (s.job) { st.textContent = "indexing the playlist…"; await job(ev, Promise.resolve(s.job), t => st.textContent = t); }
-        route(false);
-      } catch (x) { st.innerHTML = errHtml(x); }
-    };
-  }
-
-  // ---------------------------------------------------------------- frame canvas (shared by the box editor + wizard)
+  // ---------------------------------------------------------------- the picture both tools draw on
   function FrameView(wrap, opts = {}) {
-    const c = document.createElement("canvas"); c.className = "vs-canvas"; wrap.appendChild(c);
-    const lens = document.createElement("canvas"); lens.className = "vs-lens"; lens.width = lens.height = 180; wrap.appendChild(lens);
+    const c = document.createElement("canvas"); c.className = "vd-canvas"; wrap.appendChild(c);
+    const lens = document.createElement("canvas"); lens.className = "vd-lens"; lens.width = lens.height = 180; wrap.appendChild(lens);
     const ctx = c.getContext("2d"), lctx = lens.getContext("2d");
     const V = { img: null, W: 1920, H: 1080, s: 1, c, ctx, draw: () => { }, mouse: null, zoom: opts.zoom || 4 };
     V.size = () => {
@@ -1090,154 +799,358 @@
         lens.style.left = (V.mouse[0] * V.s > (wrap.clientWidth / 2) ? 8 : wrap.clientWidth - lens.width - 8) + "px";
       } else lens.style.display = "none";
     };
-    if (opts.edit) { c.classList.add("vs-draw"); c.tabIndex = 0; c.setAttribute("role", "application"); c.setAttribute("aria-label", opts.edit); }
+    if (opts.edit) { c.classList.add("vd-draw"); c.tabIndex = 0; c.setAttribute("role", "application"); c.setAttribute("aria-label", opts.edit); }
     // the magnifier: follows a mouse; a finger or pen shows it only while pressed (touch has no hover)
     c.addEventListener("pointermove", e => { if (opts.lens && (e.pointerType === "mouse" || e.buttons)) { V.mouse = V.toImg(e); V.render(); } });
     c.addEventListener("pointerleave", () => { V.mouse = null; V.render(); });
     c.addEventListener("pointerup", e => { if (e.pointerType !== "mouse" && V.mouse) { V.mouse = null; V.render(); } });
     c.addEventListener("blur", () => { if (V.mouse) { V.mouse = null; V.render(); } });
-    const onR = () => V.size(); window.addEventListener("resize", onR); (opts.bin || cleanup).push(() => window.removeEventListener("resize", onR));
+    const onR = () => V.size(); window.addEventListener("resize", onR); cleanup.push(() => window.removeEventListener("resize", onR));
     return V;
   }
 
-  // ---------------------------------------------------------------- 2. layout box editor
-  async function layoutTab(ev, el, sid) {
-    const [d, L, P] = await Promise.all([A("GET", `events/${ev}/sources`), A("GET", `events/${ev}/layout`),
-                                         A("GET", `events/${ev}/video-plan`).catch(() => ({}))]);
-    // boxes are drawn once per detected video type + channel (the plan's groups), not per title family;
-    // the raw sources stay selectable for livestreams / pasted URLs
+  // ================================================================ 3. set a camera up by hand
+  // Read the video -> check the picture -> save. Only when the picture is wrong (or no AprilTag could be read) a person
+  // shows where the field's lines are: pick one on the map, tap along it in the picture; the fit runs again after every tap.
+  const LN = { edge_ro: ["Red outpost side", "#ffd43b", [0, WID, LEN, WID]], edge_bo: ["Blue outpost side", "#ff922b", [0, 0, LEN, 0]],
+    edge_red: ["Red wall", "#ff5a5f", [LEN, 0, LEN, WID]], edge_blue: ["Blue wall", "#4f98ff", [0, 0, 0, WID]], centerline: ["White centre line", "#ffffff", [LEN / 2, 0, LEN / 2, WID]],
+    zone_red: ["Red zone line", "#ff9ea1", [12.513, 0, 12.513, WID]], zone_blue: ["Blue zone line", "#8fc0ff", [4.028, 0, 4.028, WID]] };
+  const mapSvg = `<svg viewBox="-60 -60 1774 927" aria-hidden="true"><image href="field.jpg" width="1654" height="807" preserveAspectRatio="none"/>${Object.entries(LN).map(([k, [, c, p]]) => {
+    const xy = `x1="${Math.round((LEN - p[0]) * 100)}" y1="${Math.round(p[1] * 100)}" x2="${Math.round((LEN - p[2]) * 100)}" y2="${Math.round(p[3] * 100)}"`;
+    return `<g data-p="line:${k}"><line class="hit" ${xy}/><line class="ln" ${xy} stroke="${c}"/></g>`; }).join("")}</svg>`;
+
+  async function cameraPage(ev, el, target, vid, here) {
+    target = TARGETS[target] ? target : "overhead";
+    const station = target !== "overhead", auto = begin === location.hash; begin = null;
+    const [cal, d, P, L, ls] = await Promise.all([A("GET", `events/${ev}/calibration`), A("GET", `events/${ev}/sources`), station ? {} : A("GET", `events/${ev}/video-plan`).catch(() => ({})),
+      station ? A("GET", `events/${ev}/layout`) : null, liveRec.load(ev).catch(() => null)]);
+    if (!here()) return;
+    const S = (d.sources || []).filter(s => !s.dismissed), stat = (cal.targets || []).find(t => t.target === target) || {}, base = `events/${ev}/calibration/${target}`;
+    // which video: the one in the address, else today's stream, else the main recording, else the match uploads (their widest kind)
+    const grp = ((P && P.groups) || []).filter(g => g.type === "wide").sort((a, b) => b.n - a.n)[0] || S.find(s => s.kind === "per_match" && s.n_videos);
+    const own = station && Object.entries(((L && L.layout) || {}).sources || {}).find(([, v]) => (v.regions || []).some(r => r.kind === target));
+    const src = station ? S.find(s => s.id === (own ? own[0] : vid)) : vid === "uploads" ? null : S.find(s => s.id === vid)
+      || S.find(s => s.id === d.stream_source) || S.find(s => s.kind !== "per_match" && whatOf(s) === "main") || null;
+    const srcId = station ? null : src ? src.id : grp ? grp.id : null, isLive = !!src && src.kind === "livestream";
+    const name = station ? TARGETS[target] : src ? nameOf(src) : "Match uploads";
+    if (station && !own) {
+      const to = (src || S.find(s => s.id === vid) || S.find(s => s.id === d.stream_source) || S[0] || {}).id;
+      el.innerHTML = `<p class="vd-for">${h(name)}</p><div class="empty"><b>First show where this camera is in the picture</b>Draw a “${KSHORT[target]}” box around it, save, and come back here.<div class="acts"><a class="cmp-btn primary" href="#/${ev}/sources/layout${to ? "/" + enc(to) : ""}">Draw the box</a></div></div>`;
+      return;
+    }
+    if (!station && !srcId) {
+      el.innerHTML = `<div class="empty"><b>There is no video to look at yet</b>Add the event's stream or a recording first.<div class="acts"><a class="cmp-btn primary" href="#/${ev}/sources">Open Video setup</a></div></div>`;
+      return;
+    }
+    const mine = isLive && ls && ls.source && ls.source.id === src.id, clips = mine ? ((ls.matches || {}).recent || []).filter(r => r.clip && r.key).slice(-4).reverse() : [];
+    const WHEN = [["latest", "the last 3 minutes"], ...clips.map(r => ["match:" + r.key, `match ${shortKey(r.key)}`]), ["ago:10", "10 minutes ago"], ["ago:20", "20 minutes ago"], ["ago:30", "30 minutes ago"], ["ago:60", "an hour ago"]];
+    let whenV = mine && ls.state !== "recording" && clips.length ? "match:" + clips[0].key : "latest";
+    const savedCam = src ? src.camera : stat.saved && !station && S.some(s => s.kind === "livestream" && s.camera && s.camera.file === "camera.json") ? null : stat.saved ? stat : null;
+    const last = stat.candidate && (station || stat.candidate.source === srcId) ? stat.candidate : null;
+
+    let stage = "read", W = 1920, H = 1080, tags = {}, points = {}, lines = {}, drop = new Set(), NP = {}, NL = {}, overlay = null, report = null, read = null, pick = null, err = null, busy = false, fitErr = null, hist = [], turned = false;
+    const showing = { grid: true, lines: true, tags: true };
+    el.innerHTML = `<p class="vd-for">${h(name)}</p><ol class="vd-steps" id="cs"></ol>
+      <div class="vd-work"><div class="vd-see" id="csee" hidden><div class="vd-wrap" id="ccv"></div><p class="vd-live" id="clive" role="status" hidden></p></div>
+        <section class="card vd-do" id="cdo" aria-live="polite"></section></div>
+      <details class="card fold" id="cdet" hidden><summary><b>AprilTags and numbers</b><span class="fold-s" id="cdets"></span></summary><div id="cdetb"></div></details>`;
+    const $ = s => el.querySelector(s), box = $("#cdo");
+    const V = FrameView($("#ccv"), { lens: true, zoom: 4, edit: "The picture. Pick a line first, then click or tap along it. With the keyboard: Enter places a spot, the arrow keys move it, Delete removes it." });
+    const loadFrame = async () => { try { V.setImage(await loadImg(imgUrl(base + "/frame.jpg")), W, H); } catch (e) { V.W = W; V.H = H; V.size(); } };
+
+    // ---- drawing on the picture
+    V.draw = ctx => {
+      const s = V.s, dot = (p, c, r) => { ctx.beginPath(); ctx.arc(p[0], p[1], r / s, 0, 7); ctx.fillStyle = c; ctx.fill(); ctx.lineWidth = 2 / s; ctx.strokeStyle = "#111"; ctx.stroke(); };
+      paintOverlay(ctx, overlay, s, showing);
+      const out = new Set(((report && report.dropped_tags) || []).map(x => +x.id));
+      if (showing.tags) { paintDropped(ctx, report && report.items, s); if (!overlay || (stage === "fix" && s > .4)) paintTags(ctx, Object.fromEntries(Object.entries(tags).filter(([id]) => !drop.has(+id) && !out.has(+id))), s); }
+      if (stage !== "fix") return;
+      for (const [k, ps] of Object.entries(lines)) {
+        const c = LN[k] ? LN[k][1] : "#f06595", on = pick === "line:" + k;
+        if (ps.length > 1) { ctx.strokeStyle = c; ctx.lineWidth = (on ? 3 : 2) / s; ctx.setLineDash([9 / s, 6 / s]); ctx.beginPath(); ps.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]).forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke(); ctx.setLineDash([]); }
+        ps.forEach(p => dot(p, c, on ? 6 : 4.5));
+      }
+      for (const [k, p] of Object.entries(points)) {
+        const it = ((report && report.items) || []).find(i => i.kind === "point" && i.id === k);
+        if (it && it.pred) { ctx.strokeStyle = "#ffd43b"; ctx.lineWidth = 2 / s; ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(it.pred[0], it.pred[1]); ctx.stroke(); }
+        dot(p, "#ff922b", k === pick ? 7 : 5); ctx.font = `bold ${12 / s}px system-ui`; ctx.fillStyle = "#ff922b"; ctx.fillText((NP[k] || {}).short || (k.startsWith("tag_") ? k.slice(4) : k), p[0] + 9 / s, p[1] + 14 / s);
+      }
+    };
+
+    // ---- the steps
+    const verdict = () => report ? verdictOf(report) : null, bad = () => verdict() === "bad", canSave = () => !!report && !fitErr && !busy && fitted;
+    let fitted = false;                                    // the server holds a camera for what is on the picture
+    const whenSel = () => isLive ? `<label class="vd-when">from <select id="cwhen">${WHEN.map(([v, t]) => `<option value="${h(v)}"${v === whenV ? " selected" : ""}>${h(t)}</option>`).join("")}</select></label>` : "";
+    function draw() {
+      const at = stage === "read" || stage === "busy" ? 0 : 1, N = ["Read the video", "Check the picture", "Save"];
+      $("#cs").innerHTML = N.map((t, i) => `<li class="${i < at ? "done" : i === at ? "on" : ""}"${i === at ? ' aria-current="step"' : ""}><i>${i < at ? CS.icon("check") : i + 1}</i>${t}</li>`).join("");
+      if (stage !== "fix") box._h = null;
+      $("#csee").hidden = !V.img; if (V.img) V.size();
+      V.c.classList.toggle("vd-draw", stage === "fix"); $("#csee").classList.toggle("stick", stage === "fix"); drawLive(); drawDet();        // (a finger scrolls the page over the picture until spots are marked)
+      if (stage === "busy") return;
+      if (stage === "read") {
+        box.innerHTML = `${err ? `<div class="vd-v bad"><b class="vd-vt">${CS.icon("warn")} That didn't work</b><p>${calErrHtml(err)}</p></div>` : `<p class="vd-big">Cyber-Scout looks at a few pictures of ${station ? "this camera" : isLive ? "the recording" : src ? "this video" : "a match video"} and finds the AprilTags around the field. It takes about a minute.</p>`}
+          <div class="actrow"><button type="button" class="primary" id="cgo">${err ? "Try again" : V.img ? "Read it again" : "Read the video"}</button>${whenSel()}${last && !read ? `<button type="button" id="clast">Carry on with the last try</button>` : ""}</div>
+          ${savedCam ? `<p class="muted">The camera set now stays in use until you save a new one.${last && stat.saved && stat.has_frame && (!src || src.camera.file === "camera.json") ? ` <button type="button" class="vd-link" id="ccur">Show it on the last picture</button>` : ""}</p>` : ""}
+          <details class="vd-sub"><summary>Another camera</summary><ul class="vd-tools">${S.filter(s => s.kind !== "per_match" && s.role !== "alliance-side" && s.id !== srcId).map(s => `<li><a href="#/${ev}/sources/calib/overhead/${enc(s.id)}">${h(nameOf(s))}</a></li>`).join("")}${grp && (src || station) ? `<li><a href="#/${ev}/sources/calib/overhead/uploads">Match uploads</a></li>` : ""}${["station_red", "station_blue"].filter(t => t !== target).map(t => `<li><a href="#/${ev}/sources/calib/${t}">${TARGETS[t]}</a></li>`).join("")}</ul></details>`;
+        const w = $("#cwhen"); if (w) w.onchange = () => { whenV = w.value; };
+        $("#cgo").onclick = readVideo; const c = $("#clast"), u = $("#ccur"); if (c) c.onclick = carryOn; if (u) u.onclick = showSaved;
+      } else if (stage === "check") {
+        const b = bad();
+        box.innerHTML = `${verdict() === "good" ? "" : verdictHtml(report)}<p class="vd-q">${b ? "Look at the drawing: robots and shots would land in the wrong places." : station ? "Does the drawn field sit on the real one?" : ASK}</p>
+          <div class="actrow">${b ? `<button type="button" class="primary" id="cfix">Fix it by hand</button><button type="button" id="csave">Save anyway</button>` : `<button type="button" class="primary" id="csave">Yes, save it</button><button type="button" id="cfix">No, fix it by hand</button>`}<button type="button" id="cre">Read another moment</button></div><p class="vd-ml vd-kk">${LEGEND}</p>`;
+        $("#cfix").onclick = () => { stage = "fix"; draw(); }; $("#cre").onclick = () => { stage = "read"; err = null; draw(); };
+        $("#csave").onclick = e => save(e.currentTarget);
+      } else drawFix();
+    }
+    /** under the picture: how the drawing fits now, and what to press next.  Always the same height, so nothing moves under a finger */
+    function drawLive() {
+      const p = $("#clive"), v = verdict(); p.hidden = stage !== "fix"; if (p.hidden) return;
+      const few = fitErr && /not enough|need more|few correspond|could ?n.t find a camera position/i.test(calPlain(fitErr)), c = busy || few ? "" : fitErr ? "bad" : v || "";
+      const k = pick && pick.startsWith("line:") ? pick.slice(5) : null, n = k ? (lines[k] || []).length : 0, L = pick ? `<b>${h(nm(pick))}</b>` : "";
+      const thin = Object.keys(tags).length - drop.size < 4 && Object.keys(lines).length < 4;      // little to go on: a good fit of it proves less
+      const say = busy ? "Checking…" : few ? "Not enough to go on yet." : fitErr ? calPlain(fitErr) : v === "good" ? `${thin ? "What you marked fits" : "It fits"}. Look over the whole drawing, then save.`
+        : v === "check" ? (report.verdict_reasons || []).filter(x => x.level === "check").map(x => x.text)[0] || "Look closely: does the drawing sit on the field?" : v ? `Not there yet: ${shortBad(report)}.` : "";
+      const tip = v === "check" && /click/.test(say) ? "Undo it, or drag it to the right place." : !pick ? (v === "good" && !thin ? "" : "Pick a line you can see well, on the map or in the list.") : !k ? `Tap ${L} in the picture.` : n === 0 ? `Now tap along ${L} in the picture.` : n === 1 ? `Tap a second spot on ${L}, far from the first.` : v !== "good" ? "Next: a line in another direction." : thin ? "One more line makes it surer." : "";
+      p.className = `vd-live ${c}`;
+      p.innerHTML = `${busy ? `<span class="vd-spin" aria-hidden="true"></span>` : CS.icon(c === "good" ? "check" : c ? "warn" : "video")}<span>${[h(say), tip].filter(Boolean).join("<br>")}</span>`;
+    }
+    const nm = k => k.startsWith("line:") ? (LN[k.slice(5)] || [((NL[k.slice(5)] || {}).label) || k])[0] : (NP[k] || {}).label || k;
+    function drawFix() {
+      const keep = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.p, open = [...box.querySelectorAll("details")].map(x => x.open);
+      const saveBtn = () => { const b = $("#csave"); b.disabled = !canSave(); b.className = canSave() && verdict() === "good" ? "primary" : ""; b.textContent = bad() && fitted ? "Save anyway" : "Save"; };
+      const html = `<h2>Show where the lines are</h2>${Object.keys(tags).length < 2 && read && !Object.keys(lines).length ? `<p>${Object.keys(tags).length ? `Only AprilTag ${h(Object.keys(tags)[0])} could be read, and it takes 2.` : "No AprilTag could be read."} ${h(noTagsNext(read))}</p>` : ""}
+        <div class="vd-pick"><div class="vd-map${turned ? " turned" : ""}">${mapSvg}<button type="button" id="cturn" title="Turn the map so it lies like the picture" aria-label="Turn the map"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.500 9a8 8 0 1 1-.9 5M4.500 4v5h5"/></svg></button></div>
+          <div class="vd-lines" role="group" aria-label="Field lines">${Object.keys(LN).map(k => { const m = (lines[k] || []).length, on = pick === "line:" + k; return `<button type="button" class="chip${on ? " on" : ""}" data-p="line:${k}" aria-pressed="${on}"><i style="background:${LN[k][1]}"></i>${LN[k][0]}${m ? ` <b>${m}</b>` : ""}</button>`; }).join("")}</div></div>
+        <div class="actrow"><button type="button" id="csave">Save</button><button type="button" id="cundo"${hist.length ? "" : " disabled"}>Undo the last spot</button>${hist.length ? `<button type="button" id="cclear">Remove all spots</button>` : ""}<button type="button" id="cre">Read another moment</button></div>
+        <details class="vd-sub"><summary>Corners and single points</summary><p class="muted">A corner or a line's end counts too, when you see it exactly.</p>${pointList()}</details>`;
+      if (box._h === html && $("#csave")) return saveBtn();               // unchanged: a finger may be on it
+      box._h = html; box.innerHTML = html; saveBtn();
+      box.querySelectorAll("details").forEach((x, i) => { x.open = !!open[i]; });
+      box.querySelectorAll("svg g[data-p]").forEach(g => { g.classList.toggle("on", g.dataset.p === pick); g.classList.toggle("set", (lines[g.dataset.p.slice(5)] || []).length > 1); });
+      if (keep) { const f = box.querySelector(`button[data-p="${keep}"]`); if (f) f.focus(); }
+      $("#csave").onclick = e => save(e.currentTarget); $("#cre").onclick = () => { stage = "read"; err = null; draw(); };
+      $("#cundo").onclick = () => { const x = JSON.parse(hist.pop()); points = x.points; lines = x.lines; draw(); refit(); };
+      const cl = $("#cclear"); if (cl) cl.onclick = () => { mark(); points = {}; lines = {}; pick = null; draw(); refit(); };
+      $("#cturn").onclick = () => { turned = !turned; box.querySelector(".vd-map").classList.toggle("turned", turned); };
+    }
+    box.addEventListener("click", e => {
+      const x = e.target.closest("[data-rmp]"); if (x) { mark(); delete points[x.dataset.rmp]; draw(); return refit(); }
+      const p = e.target.closest("[data-p]"); if (!p) return;
+      pick = pick === p.dataset.p ? null : p.dataset.p; draw(); V.render();
+      if (pick && $("#csee").getBoundingClientRect().top < 0) $("#csee").scrollIntoView({ block: "start" });
+    });
+    const pointList = () => { const G = {}; Object.entries(NP).forEach(([k, v]) => { if (v.group !== "tags" || !tags[k.slice(4)]) (G[v.group] = G[v.group] || []).push([k, v]); });
+      const T = { field: "Corners", lines: "Ends of lines", tags: "Middle of an AprilTag (one that wasn't read)" };
+      return Object.entries(G).map(([g, l]) => `<p class="vd-lab">${h(T[g] || g)}</p><div class="vd-lines">${l.map(([k, v]) => `<span><button type="button" class="chip${k === pick ? " on" : ""}" data-p="${h(k)}" aria-pressed="${k === pick}">${h(g === "tags" ? k.slice(4) : v.label)}${points[k] ? CS.icon("check") : ""}</button>${points[k] ? `<button type="button" class="vd-x" data-rmp="${h(k)}" aria-label="Remove ${h(v.label)}">${CS.icon("close")}</button>` : ""}</span>`).join("")}</div>`).join(""); };
+    /** what was read, tags to leave out, what is drawn, and the numbers of the fit */
+    function drawDet() {
+      const D = $("#cdet"), r = report, out = new Map(((r && r.dropped_tags) || []).map(x => [+x.id, x]));
+      D.hidden = stage === "read" || stage === "busy" || !read; if (D.hidden) return;
+      $("#cdets").textContent = [`${Object.keys(tags).length} AprilTags`, r ? fitQ(r) : ""].filter(Boolean).join(" · ");
+      $("#cdetb").innerHTML = `<p class="muted">${h(readLine({ read, frame_tags: read.frame_tags }))}</p>
+        <p class="vd-lab">AprilTags used. Untick one that sits wrong.</p><div class="vd-lines">${Object.entries(tags).map(([id, t]) => `<label class="chip${drop.has(+id) ? "" : " on"}${out.has(+id) ? " out" : ""}"><input type="checkbox" data-t="${h(id)}"${drop.has(+id) ? "" : " checked"}>${h(id)}${out.has(+id) ? " (left out)" : t.predicted ? " (found later)" : ""}</label>`).join("") || `<span class="muted">none</span>`}</div>
+        ${r ? `<p class="vd-lab">How far off, in pixels</p>${tagErrs(r.items)}<dl class="vd-kv">${Object.entries(r.lines || {}).map(([k, v]) => { const q = k.replace(" (auto)", ""); return `<div><dt>${h((LN[q] || [(NL[q] || {}).label || q])[0])}${/auto/.test(k) ? " (found by itself)" : ""}</dt><dd>${h(v)} px</dd></div>`; }).join("")}${(r.items || []).filter(i => i.kind === "point").map(i => `<div><dt>${h(nm(i.id))}</dt><dd>${h(i.err_px)} px</dd></div>`).join("")}
+          <div><dt>Camera</dt><dd>at ${(r.C || []).map(v => (+v).toFixed(1)).join(", ")} m · focal length ${h(r.f)} px · lens ${h(r.k1)}</dd></div></dl>` : ""}
+        <p class="vd-lab">Drawn on the picture</p><div class="vd-lines">${[["lines", "Field and hubs"], ["grid", "Grid"], ["tags", "AprilTags"]].map(([k, t]) => `<label class="chip${showing[k] ? " on" : ""}"><input type="checkbox" data-s="${k}"${showing[k] ? " checked" : ""}>${t}</label>`).join("")}</div>`;
+      $("#cdetb").onchange = e => { const t = e.target.dataset;
+        if (t.s) { showing[t.s] = e.target.checked; V.render(); return drawDet(); }
+        if (!t.t) return; if (e.target.checked) drop.delete(+t.t); else drop.add(+t.t); drawDet(); V.render(); refit(); };
+    }
+
+    // ---- the work: read, fit (again after every change), save
+    const orient = () => { if (report && report.C) turned = +report.C[1] < WID / 2; };      // the map lies like the picture: the camera's side at the bottom
+    async function readVideo() {
+      stage = "busy"; err = null; draw(); $("#cdet").hidden = true;
+      box.innerHTML = `<p class="vd-big"><span class="vd-spin" aria-hidden="true"></span><span id="cbst">Reading the video and looking for AprilTags. About a minute.</span></p>`;
+      const t0 = Date.now(), say = t => { const b = $("#cbst"); if (b) b.textContent = t && !/^Working/.test(t) ? cap(calPlain(t)) : `Reading the video and looking for AprilTags: ${Math.round((Date.now() - t0) / 1000)} s, usually about a minute.`; };
+      try {
+        const r = await job(ev, A("POST", base + "/detect", Object.assign(srcId ? { source: srcId } : {}, isLive ? { when: whenV } : {})), say);
+        if (!here()) return;
+        W = r.W; H = r.H; tags = r.tags || {}; NP = r.points || {}; NL = r.lines || {}; report = r.report || null; overlay = r.overlay || null; read = Object.assign({ frame_tags: r.frame_tags }, r.read);
+        points = {}; lines = {}; drop = new Set(); hist = []; pick = null; fitErr = null; fitted = false;
+        await loadFrame(); if (!here()) return;
+        if (Object.keys(tags).length < 2) { stage = "fix"; draw(); return; }
+        const b = $("#cbst"); if (b) b.textContent = `${Object.keys(tags).length} AprilTags found. Working out where the camera is…`;
+        await fit(); if (!here()) return;
+        stage = fitErr ? "fix" : "check"; draw();
+      } catch (e) { if (here()) { stage = "read"; err = e; draw(); } }
+      if (here() && innerWidth < 1000) el.scrollIntoView({ block: "start" });
+    }
+    const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
+    const body = () => ({ points, line_clicks: Object.fromEntries(Object.entries(lines).filter(([, p]) => p.length > 1)), drop_tags: [...drop], auto_lines: true, more_tags: true });
+    async function fit() {
+      fitted = false;
+      try {
+        const r = await job(ev, A("POST", base + "/fit", body())); if (!here()) return;
+        if (r.error) { fitErr = r.error; report = null; overlay = null; return; }
+        fitErr = null; report = r.report; overlay = r.overlay; tags = Object.assign({}, tags, r.tags); fitted = true; orient();
+      } catch (e) { fitErr = errMsg(e); }
+    }
+    let t = 0, again = false;
+    /** the live check: half a second after the last change, one at a time */
+    function refit() { V.render(); fitted = false; clearTimeout(t); t = setTimeout(async () => {
+      if (!here()) return; if (busy) { again = true; return; }
+      if (Object.keys(tags).length - drop.size < 2 && !Object.keys(points).length && !Object.values(lines).some(p => p.length > 1)) { report = overlay = fitErr = null; draw(); V.render(); return; }
+      busy = true; draw(); await fit(); busy = false; if (!here()) return;
+      if (again) { again = false; refit(); } else { draw(); V.render(); }
+    }, 500); }
+    cleanup.push(() => clearTimeout(t));
+    async function carryOn() {
+      try {
+        const w = await A("GET", base + "/wizard"); if (!here()) return;
+        W = w.W; H = w.H; tags = w.tags || {}; NP = w.points_catalog || {}; NL = w.lines_catalog || {}; points = w.points || {}; lines = w.line_clicks || {}; read = Object.assign({ frame_tags: w.frame_tags }, w.read);
+        await loadFrame(); await fit(); if (!here()) return;
+        stage = fitErr || Object.keys(lines).length || Object.keys(points).length ? "fix" : "check"; draw();
+      } catch (e) { err = e; draw(); }
+    }
+    async function showSaved(e) {
+      e.currentTarget.disabled = true;
+      try { const r = await job(ev, A("POST", base + "/overlay")); if (!here()) return; overlay = r.overlay; W = r.W || W; H = r.H || H; await loadFrame(); if (here()) draw(); }
+      catch (x) { err = x; if (here()) draw(); }
+    }
+    async function save(b) {
+      if (bad() && !await CS.ask({ title: "Save it anyway?", html: `<p>This can't be trusted: ${h(shortBad(report))}. Robots and shots would be put in the wrong places on the field.</p>`, ok: "Save anyway", danger: true })) return;
+      b.disabled = true;
+      try {
+        const r = await A("POST", base + "/accept", bad() ? { force: true } : undefined);
+        CS.toast(`Camera saved.${r && r.field_box_added ? " The field box was set from it." : ""} Robots are tracked with it from the next match on.`); changed(ev);
+        if (here()) location.hash = `#/${ev}/sources`;
+      } catch (x) { if (b.isConnected) b.disabled = false; CS.toast(calPlain(errMsg(x)), { kind: "bad" }); }
+    }
+
+    // ---- marking spots: a mouse, a finger or a pen; press, slide to the exact place (the magnifier shows it), let go
+    const mark = () => { hist.push(JSON.stringify({ points, lines })); if (hist.length > 60) hist.shift(); };
+    let drag = null;                                       // [the array that holds the spot, its index] or a point's key
+    /** the spot under a finger: easy to catch on the line being marked, exactly on it for the others (else marking next to one would move it) */
+    const hit = (x, y, touch) => { const own = (touch ? 20 : 9) / V.s, tol = k => !pick || k === pick ? own : Math.min(own, 8 / V.s), all = [];
+      for (const [k, ps] of Object.entries(lines)) ps.forEach((p, i) => all.push([Math.hypot(p[0] - x, p[1] - y), { pick: "line:" + k, line: k, i }]));
+      for (const [k, p] of Object.entries(points)) all.push([Math.hypot(p[0] - x, p[1] - y), { pick: k }]);
+      const n = all.filter(([dist, o]) => dist < tol(o.pick)).sort((a, b) => a[0] - b[0])[0]; return n ? n[1] : null; };
+    V.c.addEventListener("pointerdown", e => {
+      if (stage !== "fix" || (e.pointerType === "mouse" && e.button !== 0)) return;
+      e.preventDefault(); try { V.c.setPointerCapture(e.pointerId); } catch (x) { } V.c.focus({ preventScroll: true });
+      const at = V.toImg(e), n = hit(at[0], at[1], e.pointerType !== "mouse");
+      if (!n && !pick) return;
+      mark();
+      if (n) { pick = n.pick; drag = n; }
+      else if (pick.startsWith("line:")) { const k = pick.slice(5); (lines[k] = lines[k] || []).push(at); drag = { line: k, i: lines[k].length - 1 }; }
+      else { points[pick] = at; drag = { pick }; }
+      V.render();
+    });
+    V.c.addEventListener("pointermove", e => { if (!drag) return; const at = V.toImg(e); if (drag.line) lines[drag.line][drag.i] = at; else points[drag.pick] = at; V.render(); });
+    const up = () => { if (!drag) return; drag = null; draw(); refit(); };
+    V.c.addEventListener("pointerup", up); V.c.addEventListener("pointercancel", up);
+    V.c.addEventListener("contextmenu", e => { if (stage !== "fix") return; e.preventDefault(); const at = V.toImg(e), n = hit(at[0], at[1]); if (!n) return;
+      mark(); if (n.line) { lines[n.line].splice(n.i, 1); if (!lines[n.line].length) delete lines[n.line]; } else delete points[n.pick]; draw(); refit(); });
+    // keyboard: Enter places a spot in the middle of the picture, the arrow keys move it (Shift: 10 px), Delete removes it
+    V.c.addEventListener("keydown", e => {
+      if (stage !== "fix" || !pick) return;
+      const k = pick.startsWith("line:") ? pick.slice(5) : null, p = k ? (lines[k] || []).slice(-1)[0] : points[pick];
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); mark(); const at = [W / 2, H / 2]; if (k) (lines[k] = lines[k] || []).push(at); else points[pick] = at; V.mouse = at.slice(); draw(); refit(); }
+      else if ((e.key === "Delete" || e.key === "Backspace") && p) { e.preventDefault(); mark(); if (k) { lines[k].pop(); if (!lines[k].length) delete lines[k]; } else delete points[pick]; V.mouse = null; draw(); refit(); }
+      else { const m = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!m || !p) return;
+        e.preventDefault(); const st = e.shiftKey ? 10 : 1; p[0] = Math.max(0, Math.min(W, p[0] + m[0] * st)); p[1] = Math.max(0, Math.min(H, p[1] + m[1] * st)); V.mouse = p.slice(); refit(); }
+    });
+    draw(); if (auto) readVideo();
+  }
+
+  // ================================================================ 4. the boxes on a video's picture
+  async function boxesPage(ev, el, sid, here) {
+    const [d, L, P] = await Promise.all([A("GET", `events/${ev}/sources`), A("GET", `events/${ev}/layout`), A("GET", `events/${ev}/video-plan`).catch(() => ({}))]);
+    if (!here()) return;
+    // match uploads: boxes are drawn once per kind of video + channel (the plan's groups), not per title family
     const G = (P.groups || []).map(g => ({ ...g, label: `${g.label} (${g.n} match${g.n === 1 ? "" : "es"})` }))
       .sort((a, b) => ["wide", "stations", "broadcast"].indexOf(a.type) - ["wide", "stations", "broadcast"].indexOf(b.type) || b.n - a.n);
-    const S0 = (d.sources || []).filter(s => !G.some(g => g.id === s.id));
-    const S = [...G, ...S0];
-    if (!S.length) { el.innerHTML = `<div class="empty small">No videos yet: add one above, or discover the uploads from TBA.</div>`; return; }
-    const src = S.find(s => s.id === sid) || G.find(g => !g.has_layout) || G[0] || S.find(s => s.primary) || S[0];
-    const optList = (list, sel) => list.map(s => `<option value="${h(s.id)}" ${s.id === sel ? "selected" : ""}>${h(s.label || s.id)}${s.origin === "auto" ? "" : ` (${h(s.role)})`}</option>`).join("");
-    const opts = sel => (G.length ? `<optgroup label="Detected video types">${optList(G, sel)}</optgroup>` : "") +
-      (S0.length ? `<optgroup label="Sources (advanced)">${optList(S0, sel)}</optgroup>` : "");
+    const S0 = (d.sources || []).filter(s => !s.dismissed && !G.some(g => g.id === s.id)).map(s => ({ ...s, label: nameOf(s) })), S = [...S0.filter(s => s.kind !== "per_match"), ...G, ...S0.filter(s => s.kind === "per_match")];
+    if (!S.length) { el.innerHTML = `<div class="empty"><b>There is no video to draw on yet</b>Add the event's stream or a recording first.<div class="acts"><a class="cmp-btn primary" href="#/${ev}/sources">Open Video setup</a></div></div>`; return; }
+    const src = S.find(s => s.id === sid) || S.find(s => s.id === d.stream_source) || G.find(g => !g.has_layout) || S[0], base = `events/${ev}/sources/${enc(src.id)}`;
     const saved = ((L.layout || {}).sources || {})[src.id];
-    let regions = saved ? saved.regions.map(r => ({ ...r })) : [];
-    let sugg = [], sel = -1, kind = "field", W = saved ? saved.W : 1920, H = saved ? saved.H : 1080, dirty = false;
-    el.innerHTML = `
-      <div class="vs-row">
-        <label class="small">Video <select id="srcsel">${opts(src.id)}</select></label>
-        <label class="small">at <input id="ft" class="vs-num" type="number" step="1" min="0" placeholder="0" aria-label="Frame time in seconds"> s</label>
-        <button id="grab">Grab frame</button>
-        <button id="sug" title="graphics that never change, the 1 Hz clock, picture-in-picture rectangles, the field">Suggest boxes</button>
-        <label class="small">compare with <select id="other"><option value="">(none)</option>${S.filter(s => s.id !== src.id).map(s => `<option value="${h(s.id)}">${h(s.label || s.id)}</option>`).join("")}</select></label>
-        ${src.origin === "auto" ? CS.help(`<span class="hl">These boxes apply to every match whose chosen video is <b>${h(TYPE_L[src.type] || src.type)}</b> from ${h(src.channel || "this channel")}: draw them once per type.</span>`, "Which videos these boxes apply to") : ""}
-        <span id="lst" class="muted small"></span>
-      </div>
-      <div class="vs-edit">
-        <div class="vs-wrap" id="cv"></div>
-        <div class="vs-side">
-          <div class="small muted">Draw boxes ${CS.help("Pick a kind, then drag on the frame with the mouse, a finger or a pen (or press <b>Add box</b>). Tap or click a box to select it; drag it to move, its corners to resize. <b>Keyboard</b>: pick a box with its swatch in the list (or Add box), then the arrow keys move it (Shift: faster), Alt / Option + arrows resize it, Delete removes it.", "How to draw boxes")}</div>
-          <div class="chips" id="kinds" role="group" aria-label="Kind of box">${Object.keys(L.kinds).map(k => `<button type="button" class="chip ${k === kind ? "on" : ""}" data-kind="${k}" aria-pressed="${k === kind}" title="${h(L.kinds[k])}"><i class="vs-sw" style="background:${KCOL[k]}"></i>${KSHORT[k] || k}</button>`).join("")}
-            <button type="button" id="addbox" class="small" title="A box of the chosen kind in the middle of the frame: move it with the arrow keys, resize with Alt / Option + arrows">Add box</button></div>
-          <div id="sugbox"></div>
-          <div id="rlist"></div>
-          <div class="vs-row" style="margin-top:10px"><button id="save" class="primary">Save layout</button>
-            <button id="dflt" title="the 2026 FIRST broadcast boxes the pipeline uses when there is no layout">Load 2026 FIRST defaults</button></div>
-          <div class="small muted" id="savest">${saved ? `saved ${when(saved.updated_at)} by ${h(saved.updated_by || "?")}` : "not saved yet — the pipeline uses the 2026 FIRST defaults"}</div>
-        </div>
-      </div>`;
-    const st = t => el.querySelector("#lst").textContent = t, stE = e => { el.querySelector("#lst").innerHTML = errHtml(e); };
-    const V = FrameView(el.querySelector("#cv"), { lens: true, zoom: 3, bin: el._bin,
-      edit: "Video frame with the boxes. Drag to draw a box; arrow keys move the selected box (Shift: faster), Alt + arrows resize it, Delete removes it." });
-    V.empty = "No frame yet: Grab frame"; V.W = W; V.H = H; V.size();
-    if (src.has_frame === false) st("no frame yet: Grab frame");      // (a plan group doesn't say: try it)
-    else try { V.setImage(await loadImg(imgUrl(`events/${ev}/sources/${encodeURIComponent(src.id)}/frame.jpg`))); W = V.W; H = V.H; }
-    catch (e) { st("no frame yet: Grab frame"); }
-    el.querySelector("#srcsel").onchange = e => { location.hash = `#/${ev}/sources/layout/${encodeURIComponent(e.target.value)}`; };
-    el.querySelector("#kinds").onclick = e => { const k = e.target.closest("[data-kind]"); if (!k) return; kind = k.dataset.kind;
-      el.querySelectorAll("#kinds [data-kind]").forEach(c => { c.classList.toggle("on", c === k); c.setAttribute("aria-pressed", String(c === k)); }); };
+    let regions = saved ? saved.regions.map(r => ({ ...r })) : [], sugg = [], sel = -1, kind = "field", W = saved ? saved.W : 1920, H = saved ? saved.H : 1080, dirty = false, drag = null;
+    el.innerHTML = `<p class="vd-tip">Robots are only looked for inside the <b>field area</b>; what lies in an <b>ignore</b> box is skipped. ${CS.help("Pick a kind, then drag over the picture with the mouse, a finger or a pen. Tap a box to select it, then drag it to move it, or its corners to resize it. <b>Keyboard</b>: <b>Add a box</b>, then the arrow keys move it (Shift: faster), Alt / Option + arrows resize it, Delete removes it." + (src.origin === "auto" ? ` These boxes count for every match whose video is <b>${h(TYPE_L[src.type] || src.type)}</b> from ${h(src.channel || "this channel")}.` : ""), "How to draw boxes")}</p>
+      <div class="actrow"><label class="vd-when">Video <select id="srcsel">${S.map(s => `<option value="${h(s.id)}"${s.id === src.id ? " selected" : ""}>${h(s.label || s.id)}</option>`).join("")}</select></label>
+        <button type="button" id="sug">Find boxes for me</button><button type="button" id="grab">New picture</button></div>
+      <p class="vd-st muted" id="lst" role="status" hidden></p>
+      <div class="vd-work"><div class="vd-see"><div class="vd-wrap" id="cv"></div></div>
+        <section class="card vd-do"><div class="vd-lines" id="kinds" role="group" aria-label="Kind of box">${Object.keys(L.kinds).map(k => `<button type="button" class="chip${k === kind ? " on" : ""}" data-kind="${h(k)}" aria-pressed="${k === kind}" title="${h(L.kinds[k])}"><i style="background:${KCOL[k]}"></i>${KSHORT[k] || h(k)}</button>`).join("")}</div>
+          <div id="sugbox"></div><div id="rlist"></div>
+          <div class="actrow"><button type="button" id="save" class="primary">Save the boxes</button><button type="button" id="addbox">Add a box</button></div><p class="muted" id="savest" role="status">${saved ? `Saved ${h(when(saved.updated_at))} by ${h(saved.updated_by || "?")}.` : "Not saved yet: the usual 2026 FIRST boxes are used."}</p>
+          <details class="vd-sub"><summary>More</summary><div class="actrow"><button type="button" id="dflt">Start from the 2026 FIRST boxes</button><label class="vd-when">Take the picture at second <input id="ft" type="number" step="1" min="0" placeholder="any" inputmode="numeric"></label><label class="vd-when">Find insets by comparing with <select id="other"><option value="">nothing</option>${S.filter(s => s.id !== src.id).map(s => `<option value="${h(s.id)}">${h(s.label || s.id)}</option>`).join("")}</select></label></div></details></section></div>`;
+    const $ = s => el.querySelector(s), st = t => { const p = $("#lst"); p.textContent = t; p.hidden = !t; }, stE = e => { st(" "); $("#lst").innerHTML = errHtml(e); };
+    const V = FrameView($("#cv"), { lens: true, zoom: 3, edit: "The picture with the boxes. Drag to draw a box; arrow keys move the selected box (Shift: faster), Alt + arrows resize it, Delete removes it." });
+    V.empty = "No picture yet: press New picture"; V.W = W; V.H = H; V.size();
+    const frame = async () => { V.setImage(await loadImg(imgUrl(base + "/frame.jpg"))); W = V.W; H = V.H; };
+    const grab = async () => { const t = $("#ft").value; await job(ev, A("POST", base + "/frame", t !== "" ? { t: +t } : {}), t => st(t && (/^Working/.test(t) ? "Taking a picture from the video…" : calPlain(t)))); if (here()) await frame(); };
+    $("#srcsel").onchange = e => { location.hash = `#/${ev}/sources/layout/${enc(e.target.value)}`; };
+    $("#kinds").onclick = e => { const k = e.target.closest("[data-kind]"); if (!k) return; kind = k.dataset.kind; sel = -1; paint(); $("#kinds").querySelectorAll("[data-kind]").forEach(c => { c.classList.toggle("on", c === k); c.setAttribute("aria-pressed", String(c === k)); }); };
     const SINGLE = ["station_red", "station_blue", "clock", "field", "overhead"];      // one box of these per video
-    el.querySelector("#addbox").onclick = () => {
-      const w = W * 0.3, hh = H * 0.3, x0 = (W - w) / 2, y0 = (H - hh) / 2;
-      if (SINGLE.includes(kind)) regions = regions.filter(r => r.kind !== kind);
-      regions.push({ id: "r" + Date.now().toString(36), kind, label: KSHORT[kind], box: [x0, y0, x0 + w, y0 + hh] });
-      sel = regions.length - 1; dirty = true; paint(); V.c.focus();
-      st(`${KSHORT[kind] || kind} box added in the middle: move it with the arrow keys or drag it.`);
-    };
-    el.querySelector("#grab").onclick = async () => {
-      const t = el.querySelector("#ft").value;
+    const add = b => { if (SINGLE.includes(kind)) regions = regions.filter(r => r.kind !== kind); regions.push({ id: "r" + Date.now().toString(36), kind, label: KSHORT[kind], box: b }); sel = regions.length - 1; dirty = true; };
+    $("#addbox").onclick = () => { add([W * .35, H * .35, W * .65, H * .65]); paint(); V.c.focus(); st(`${KSHORT[kind] || kind}: added in the middle. Drag it, or move it with the arrow keys.`); };
+    $("#grab").onclick = async e => { const b = e.currentTarget; b.disabled = true; try { await grab(); st(""); } catch (x) { stE(x); } b.disabled = false; };
+    $("#sug").onclick = async e => {
+      const other = $("#other").value, b = e.currentTarget; b.disabled = true;
       try {
-        await job(ev, A("POST", `events/${ev}/sources/${encodeURIComponent(src.id)}/frame`, t !== "" ? { t: +t } : {}), st);
-        V.setImage(await loadImg(imgUrl(`events/${ev}/sources/${encodeURIComponent(src.id)}/frame.jpg`))); W = V.W; H = V.H; st("");
-      } catch (e) { stE(e); }
-    };
-    el.querySelector("#sug").onclick = async () => {
-      const other = el.querySelector("#other").value;
-      try {
-        const r = await job(ev, A("POST", `events/${ev}/layout/${encodeURIComponent(src.id)}/suggest`, other ? { other } : {}), st);
+        const r = await job(ev, A("POST", `events/${ev}/layout/${enc(src.id)}/suggest`, other ? { other } : {}), t => st(t && (/^Working/.test(t) ? "Looking for graphics, the clock and the field…" : calPlain(t)))); if (!here()) return;
         const sx = W / r.W, sy = H / r.H;
         sugg = r.suggestions.map(s => ({ ...s, box: [s.box[0] * sx, s.box[1] * sy, s.box[2] * sx, s.box[3] * sy] }));
-        st(`${sugg.length} suggestions: accept the ones that fit`); paint();
-      } catch (e) { stE(e); }
+        st(sugg.length ? `${sugg.length} found: take the ones that fit.` : "Nothing found. Draw the boxes yourself."); paint();
+      } catch (x) { stE(x); }
+      b.disabled = false;
     };
-    el.querySelector("#dflt").onclick = () => {
-      const hasInsets = regions.some(r => r.kind.startsWith("station_")) || src.role !== "wide";
-      regions = (hasInsets ? L.defaults.program : L.defaults.wide).map(r => ({ ...r, box: [r.box[0] * W / L.defaults.W, r.box[1] * H / L.defaults.H, r.box[2] * W / L.defaults.W, r.box[3] * H / L.defaults.H] }));
-      dirty = true; paint();
+    $("#dflt").onclick = () => {
+      const D = L.defaults, prog = regions.some(r => r.kind.startsWith("station_")) || src.role !== "wide", fx = W / D.W, fy = H / D.H;
+      regions = (prog ? D.program : D.wide).map(r => ({ ...r, box: [r.box[0] * fx, r.box[1] * fy, r.box[2] * fx, r.box[3] * fy] })); dirty = true; paint();
     };
-    el.querySelector("#save").onclick = async () => {
+    $("#save").onclick = async e => {
+      const b = e.currentTarget; b.disabled = true;
       try {
-        await A("PUT", `events/${ev}/layout/${encodeURIComponent(src.id)}`, { W, H, regions: regions.map(r => ({ id: r.id, kind: r.kind, label: r.label, box: r.box.map(Math.round), light_on_dark: r.light_on_dark })) });
-        dirty = false; el.querySelector("#savest").textContent = "saved just now"; paint();
-      } catch (e) { el.querySelector("#savest").innerHTML = `<span class="vw-ferr">${errHtml(e)}</span>`; }
+        await A("PUT", `events/${ev}/layout/${enc(src.id)}`, { W, H, regions: regions.map(r => ({ id: r.id, kind: r.kind, label: r.label, box: r.box.map(Math.round), light_on_dark: r.light_on_dark })) });
+        dirty = false; CS.toast("Boxes saved."); changed(ev); if (here()) $("#savest").textContent = "Saved just now.";
+      } catch (x) { if (here()) $("#savest").innerHTML = `<span class="vd-ferr">${errHtml(x)}</span>`; }
+      b.disabled = false;
     };
     const leave = e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
-    window.addEventListener("beforeunload", leave); (el._bin || cleanup).push(() => window.removeEventListener("beforeunload", leave));
+    addEventListener("beforeunload", leave); addEventListener("keydown", onKey); cleanup.push(() => { removeEventListener("beforeunload", leave); removeEventListener("keydown", onKey); });
 
     function paint() { V.render(); list(); }
     V.draw = ctx => {
       const lw = 2 / V.s;
       ctx.font = `${13 / V.s}px system-ui, sans-serif`;
-      sugg.forEach(r => {
-        ctx.setLineDash([8 / V.s, 6 / V.s]); ctx.strokeStyle = KCOL[r.kind] || "#fff"; ctx.lineWidth = lw;
-        ctx.strokeRect(r.box[0], r.box[1], r.box[2] - r.box[0], r.box[3] - r.box[1]); ctx.setLineDash([]);
-      });
+      sugg.forEach(r => { ctx.setLineDash([8 / V.s, 6 / V.s]); ctx.strokeStyle = KCOL[r.kind] || "#fff"; ctx.lineWidth = lw; ctx.strokeRect(r.box[0], r.box[1], r.box[2] - r.box[0], r.box[3] - r.box[1]); ctx.setLineDash([]); });
       regions.forEach((r, i) => {
-        const [x0, y0, x1, y1] = r.box, col = KCOL[r.kind] || "#fff";
+        const [x0, y0, x1, y1] = r.box, col = KCOL[r.kind] || "#fff", label = r.label || KSHORT[r.kind], tw = ctx.measureText(label).width + 8 / V.s;
         ctx.fillStyle = col + (r.kind === "mask" || r.kind === "inset" ? "40" : "1c"); ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
         ctx.strokeStyle = col; ctx.lineWidth = i === sel ? 3 * lw : lw; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-        const label = r.label || KSHORT[r.kind];
-        const tw = ctx.measureText(label).width + 8 / V.s;
         ctx.fillStyle = col; ctx.fillRect(x0, y0, tw, 17 / V.s); ctx.fillStyle = "#000"; ctx.fillText(label, x0 + 4 / V.s, y0 + 13 / V.s);
-        if (i === sel) { ctx.fillStyle = "#fff"; [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].forEach(([x, y]) => ctx.fillRect(x - 5 / V.s, y - 5 / V.s, 10 / V.s, 10 / V.s)); }
+        if (i === sel) { ctx.fillStyle = "#fff"; [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].forEach(([x, y]) => ctx.fillRect(x - 6 / V.s, y - 6 / V.s, 12 / V.s, 12 / V.s)); }
       });
-      if (drag && drag.mode === "new") {
-        const [x0, y0, x1, y1] = drag.box; ctx.strokeStyle = KCOL[kind]; ctx.lineWidth = lw; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-      }
+      if (drag && drag.mode === "new") { const [x0, y0, x1, y1] = drag.box; ctx.strokeStyle = KCOL[kind]; ctx.lineWidth = lw; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0); }
     };
     function list() {
-      el.querySelector("#sugbox").innerHTML = sugg.length ? `<div class="vs-sug"><b class="small">Suggestions</b> <button class="small" id="accall">accept all</button> <button class="small" id="dropall">dismiss</button>
-        ${sugg.map((s, i) => `<div class="vs-ri"><i class="vs-sw" style="background:${KCOL[s.kind]}"></i>${KSHORT[s.kind] || s.kind} <span class="muted small">${h(s.label || "")} ${s.score != null ? Math.round(s.score * 100) + "%" : ""}</span>
-          <button class="small" data-acc="${i}">accept</button></div>`).join("")}</div>` : "";
-      el.querySelector("#rlist").innerHTML = regions.map((r, i) => `<div class="vs-ri ${i === sel ? "on" : ""}" data-i="${i}">
-        <button type="button" class="vs-pick" data-sel="${i}" aria-pressed="${i === sel}" aria-label="Select box ${i + 1} (${h(r.label || KSHORT[r.kind] || r.kind)}): then the arrow keys move it" title="Select (arrow keys move it)"><i class="vs-sw" style="background:${KCOL[r.kind]}"></i></button>
-        <select data-k="${i}">${Object.keys(L.kinds).map(k => `<option value="${k}" ${k === r.kind ? "selected" : ""}>${KSHORT[k] || k}</option>`).join("")}</select>
-        <input data-l="${i}" value="${h(r.label || "")}" placeholder="Label…" aria-label="Box label" style="width:110px">
-        <span class="muted small vs-xy">${r.box.map(v => Math.round(v)).join(",")}</span>
-        ${r.kind === "clock" ? `<label class="small" title="digits lighter than their box"><input type="checkbox" data-ld="${i}" ${r.light_on_dark ? "checked" : ""}>light</label>` : ""}
-        <button class="small icon" data-x="${i}" aria-label="Remove box">${CS.icon("close")}</button></div>`).join("") || `<div class="muted small" style="margin-top:8px">No boxes yet.</div>`;
-      const acc = i => { const s = sugg[i]; regions.push({ id: "r" + Date.now().toString(36) + i, kind: s.kind, label: s.label, box: s.box.slice() }); dirty = true; };
-      el.querySelectorAll("[data-acc]").forEach(b => b.onclick = () => { acc(+b.dataset.acc); sugg.splice(+b.dataset.acc, 1); paint(); });
-      const aa = el.querySelector("#accall"); if (aa) aa.onclick = () => { sugg.forEach((_, i) => acc(i)); sugg = []; paint(); };
-      const da = el.querySelector("#dropall"); if (da) da.onclick = () => { sugg = []; paint(); };
-      el.querySelectorAll("[data-k]").forEach(s => s.onchange = () => { regions[+s.dataset.k].kind = s.value; dirty = true; paint(); });
-      el.querySelectorAll("[data-l]").forEach(s => s.oninput = () => { regions[+s.dataset.l].label = s.value; dirty = true; V.render(); });
-      el.querySelectorAll("[data-ld]").forEach(s => s.onchange = () => { regions[+s.dataset.ld].light_on_dark = s.checked; dirty = true; });
-      el.querySelectorAll("[data-x]").forEach(b => b.onclick = () => { regions.splice(+b.dataset.x, 1); sel = -1; dirty = true; paint(); });
-      el.querySelectorAll(".vs-ri[data-i]").forEach(d => d.onclick = e => { if (e.target.closest("select,input,button")) return; sel = +d.dataset.i; paint(); });
-      el.querySelectorAll("[data-sel]").forEach(b => b.onclick = () => { const i = +b.dataset.sel; sel = sel === i ? -1 : i; paint(); const n = el.querySelector(`[data-sel="${i}"]`); if (n) n.focus(); });
+      $("#sugbox").innerHTML = sugg.length ? `<div class="vd-sug"><div class="actrow"><b>Found</b><button type="button" data-acc="all">Take all</button><button type="button" data-acc="none">Dismiss</button></div>
+        ${sugg.map((s, i) => `<div class="vd-ri"><i style="background:${KCOL[s.kind]}"></i><span>${KSHORT[s.kind] || h(s.kind)} <span class="muted">${h(s.label || "")}${s.score != null ? ` ${Math.round(s.score * 100)}%` : ""}</span></span><button type="button" data-acc="${i}">Take</button></div>`).join("")}</div>` : "";
+      $("#rlist").innerHTML = regions.map((r, i) => `<div class="vd-ri${i === sel ? " on" : ""}" data-i="${i}">
+        <button type="button" class="vd-x" data-sel="${i}" aria-pressed="${i === sel}" aria-label="Select box ${i + 1} (${h(r.label || KSHORT[r.kind] || r.kind)}): then the arrow keys move it" title="Select (arrow keys move it)"><i style="background:${KCOL[r.kind]}"></i></button>
+        <select data-k="${i}" aria-label="Kind of box ${i + 1}">${Object.keys(L.kinds).map(k => `<option value="${h(k)}"${k === r.kind ? " selected" : ""}>${KSHORT[k] || h(k)}</option>`).join("")}</select>
+        <input data-l="${i}" value="${h(r.label || "")}" placeholder="Name" aria-label="Name of box ${i + 1}">
+        <button type="button" class="vd-x" data-x="${i}" aria-label="Remove box ${i + 1}">${CS.icon("close")}</button>
+        ${r.kind === "clock" ? `<label class="vd-chk"><input type="checkbox" data-ld="${i}"${r.light_on_dark ? " checked" : ""}><span>light digits on a dark box</span></label>` : ""}</div>`).join("") || `<p class="muted">No boxes yet. Pick a kind and drag over the picture.</p>`;
     }
+    const take = s => { regions.push({ id: "r" + Date.now().toString(36) + regions.length, kind: s.kind, label: s.label, box: s.box.slice() }); dirty = true; };
+    el.addEventListener("click", e => {
+      const b = e.target.closest("[data-acc], [data-x], [data-sel]"), o = b && b.dataset;
+      if (!b) { const r = e.target.closest(".vd-ri[data-i]"); if (r && !e.target.closest("select, input, label")) { sel = +r.dataset.i; paint(); } return; }
+      if (o.acc) { if (o.acc === "all") sugg.forEach(take); else if (o.acc !== "none") take(sugg[+o.acc]); sugg = /all|none/.test(o.acc) ? [] : sugg.filter((_, i) => i !== +o.acc); }
+      else if (o.x) { regions.splice(+o.x, 1); sel = -1; dirty = true; }
+      else { sel = sel === +o.sel ? -1 : +o.sel; paint(); const n = $(`[data-sel="${o.sel}"]`); if (n) n.focus(); return; }
+      paint();
+    });
+    el.addEventListener("input", e => { const o = e.target.dataset; if (o.l) { regions[+o.l].label = e.target.value; dirty = true; V.render(); } });
+    el.addEventListener("change", e => { const o = e.target.dataset; if (o.k) { regions[+o.k].kind = e.target.value; dirty = true; paint(); } else if (o.ld) { regions[+o.ld].light_on_dark = e.target.checked; dirty = true; } });
     // pointer (mouse, finger, pen): draw / move / resize; a finger gets bigger corner targets
-    let drag = null;
     const hit = (x, y, touch) => {
-      const tol = (touch ? 22 : 9) / V.s;
-      for (let i = regions.length - 1; i >= 0; i--) {
-        const [x0, y0, x1, y1] = regions[i].box;
+      for (const i of [sel, ...regions.keys()].filter(i => regions[i]).sort((a, b) => (b === sel) - (a === sel) || b - a)) {
+        const [x0, y0, x1, y1] = regions[i].box, tol = Math.min((touch ? 22 : 9) / V.s, Math.min(x1 - x0, y1 - y0) / 4);      // (a small box keeps a middle to move it by)
         const cs = [[0, 0], [1, 0], [0, 1], [1, 1]].find(([a, b]) => Math.abs(x - (a ? x1 : x0)) < tol && Math.abs(y - (b ? y1 : y0)) < tol);
         if (cs) return { i, mode: "resize", corner: cs };
         if (x > x0 && x < x1 && y > y0 && y < y1) return { i, mode: "move" };
@@ -1248,363 +1161,123 @@
       if (e.pointerType === "mouse" && e.button !== 0) return;
       e.preventDefault(); try { V.c.setPointerCapture(e.pointerId); } catch (x) { } V.c.focus({ preventScroll: true });
       const [x, y] = V.toImg(e), t = hit(x, y, e.pointerType !== "mouse");
-      if (t) { sel = t.i; drag = { ...t, x, y, box0: regions[t.i].box.slice() }; }
-      else { sel = -1; drag = { mode: "new", x, y, box: [x, y, x, y] }; }
+      // only the selected box moves: a drag inside the big field area starts a new box, a tap selects the one under it
+      if (t && t.i === sel) drag = { ...t, x, y, box0: regions[t.i].box.slice() }; else { sel = -1; drag = { mode: "new", x, y, box: [x, y, x, y] }; }
       paint();
     });
-    V.c.addEventListener("pointermove", onMove); V.c.addEventListener("pointerup", onUp); V.c.addEventListener("pointercancel", onUp);
-    (el._bin || cleanup).push(() => { window.removeEventListener("keydown", onKey); });
-    function onMove(e) {
-      if (!drag) { if (e.pointerType === "mouse") { const t = hit(...V.toImg(e)); V.c.style.cursor = t ? (t.mode === "move" ? "move" : "nwse-resize") : "crosshair"; } return; }
+    V.c.addEventListener("pointermove", e => {
+      if (!drag) { if (e.pointerType === "mouse") { const t = hit(...V.toImg(e)); V.c.style.cursor = t && t.i === sel ? (t.mode === "move" ? "move" : "nwse-resize") : "crosshair"; } return; }
       let [x, y] = V.toImg(e); x = Math.max(0, Math.min(W, x)); y = Math.max(0, Math.min(H, y));
       if (drag.mode === "new") drag.box = [Math.min(drag.x, x), Math.min(drag.y, y), Math.max(drag.x, x), Math.max(drag.y, y)];
       else if (drag.mode === "move") {
-        const dx = x - drag.x, dy = y - drag.y, b = drag.box0;
-        const cx = Math.max(-b[0], Math.min(W - b[2], dx)), cy = Math.max(-b[1], Math.min(H - b[3], dy));
-        regions[drag.i].box = [b[0] + cx, b[1] + cy, b[2] + cx, b[3] + cy]; dirty = true;
-      } else {
-        const b = regions[drag.i].box, [a, c] = drag.corner;
-        if (a) b[2] = x; else b[0] = x; if (c) b[3] = y; else b[1] = y; dirty = true;
-      }
+        const b = drag.box0, cx = Math.max(-b[0], Math.min(W - b[2], x - drag.x)), cy = Math.max(-b[1], Math.min(H - b[3], y - drag.y));
+        regions[drag.i].box = [b[0] + cx, b[1] + cy, b[2] + cx, b[3] + cy]; if (cx || cy) dirty = true;
+      } else { const b = regions[drag.i].box, [a, c] = drag.corner; if (a) b[2] = x; else b[0] = x; if (c) b[3] = y; else b[1] = y; dirty = true; }
       V.render();
-    }
-    function onUp() {
-      if (!drag) return;
-      if (drag.mode === "new") {
-        const [x0, y0, x1, y1] = drag.box;
-        if (x1 - x0 > 6 && y1 - y0 > 6) {
-          if (SINGLE.includes(kind)) regions = regions.filter(r => r.kind !== kind);
-          regions.push({ id: "r" + Date.now().toString(36), kind, label: KSHORT[kind], box: drag.box }); sel = regions.length - 1; dirty = true;
-        }
-      } else if (drag.mode === "resize") {
-        const b = regions[drag.i].box; regions[drag.i].box = [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])];
-      }
-      drag = null; paint();
-    }
-    function onKey(e) {
-      if ((e.key === "Delete" || e.key === "Backspace") && sel >= 0 && !e.target.closest("input,select,textarea")) { regions.splice(sel, 1); sel = -1; dirty = true; paint(); }
-    }
-    window.addEventListener("keydown", onKey);
-    // keyboard: arrow keys move the selected box (Shift: 10x), Alt / Option + arrows resize it -- on the frame or on the
-    // box's swatch button in the list (only the frame redraws, so focus stays where it is)
+    });
+    const up = () => {
+      if (!drag) return; const g = drag; drag = null;
+      if (g.mode === "new") { const [x0, y0, x1, y1] = g.box; if (x1 - x0 > 6 && y1 - y0 > 6) add(g.box); else { const t = hit(g.x, g.y); if (t) sel = t.i; } }
+      else if (g.mode === "resize") { const b = regions[g.i].box; regions[g.i].box = [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])]; }
+      paint();
+    };
+    V.c.addEventListener("pointerup", up); V.c.addEventListener("pointercancel", up);
+    function onKey(e) { if ((e.key === "Delete" || e.key === "Backspace") && sel >= 0 && !e.target.closest("input, select, textarea, dialog")) { regions.splice(sel, 1); sel = -1; dirty = true; paint(); } }
+    // arrow keys move the selected box (Shift: 10x), Alt / Option + arrows resize it, on the picture or on the box's swatch in the list
     el.addEventListener("keydown", e => {
       if (sel < 0 || !regions[sel] || !(e.target === V.c || (e.target.closest && e.target.closest("[data-sel]")))) return;
       if (e.key === "Escape" && e.target === V.c) { sel = -1; paint(); return; }
-      const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!d) return;
+      const m = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!m) return;
       e.preventDefault();
       const step = (e.shiftKey ? 10 : 1) * Math.max(1, Math.round(W / 480)), b = regions[sel].box;
-      if (e.altKey) { b[2] = Math.max(b[0] + 8, Math.min(W, b[2] + d[0] * step)); b[3] = Math.max(b[1] + 8, Math.min(H, b[3] + d[1] * step)); }
-      else { const dx = Math.max(-b[0], Math.min(W - b[2], d[0] * step)), dy = Math.max(-b[1], Math.min(H - b[3], d[1] * step)); b[0] += dx; b[2] += dx; b[1] += dy; b[3] += dy; }
+      if (e.altKey) { b[2] = Math.max(b[0] + 8, Math.min(W, b[2] + m[0] * step)); b[3] = Math.max(b[1] + 8, Math.min(H, b[3] + m[1] * step)); }
+      else { const dx = Math.max(-b[0], Math.min(W - b[2], m[0] * step)), dy = Math.max(-b[1], Math.min(H - b[3], m[1] * step)); b[0] += dx; b[2] += dx; b[1] += dy; b[3] += dy; }
       dirty = true; V.render();
-      const xy = el.querySelector(`.vs-ri[data-i="${sel}"] .vs-xy`); if (xy) xy.textContent = b.map(v => Math.round(v)).join(",");
     });
     paint();
+    // the picture: the one from last time, else take one now
+    try { if (src.has_frame === false) throw 0; await frame(); }
+    catch (e) { if (!here()) return; try { await grab(); if (here()) st(""); } catch (x) { if (here()) stE(x); } }
+    if (here()) paint();
   }
-
-  // ---------------------------------------------------------------- 3. calibration wizard
-  async function calibTab(ev, el, target, srcId) {
-    const cal = await A("GET", `events/${ev}/calibration`);
-    target = TARGETS.some(t => t[0] === target) ? target : "overhead";
-    const stat = cal.targets.find(t => t.target === target) || {};
-    const fmt = fitQ;
-    el.innerHTML = `
-      <div class="vs-row">${TARGETS.map(([k, t]) => {
-        const s = cal.targets.find(x => x.target === k) || {};
-        return `<a class="chip ${k === target ? "on" : ""}" href="#/${ev}/sources/calib/${k}">${t} ${s.saved ? `<span class="pill done">${s.where === "repo" ? "shipped" : "saved"}</span>` : `<span class="pill">none</span>`}</a>`;
-      }).join("")}</div>
-      <div class="muted small" style="margin:6px 0 10px">${stat.saved ? `Saved calibration: ${h(stat.file)}${stat.calib ? " (" + h(fmt(stat.calib)) + ", " + when(stat.calib.accepted_at || stat.calib.at) + ")" : stat.tag_rms != null ? ` (tag RMS ${stat.tag_rms.toFixed(2)} px)` : ""}. <button class="small" id="showcur">show it on the frame</button>` : "Not calibrated yet."}
-        Steps: <b>1</b> detect AprilTags → <b>2</b> click a few field points the tags don't cover → <b>3</b> fit and check the grid sits on the field → <b>4</b> accept.</div>
-      <div class="vs-row"><button id="det">1. Detect tags</button><button id="fit" disabled>3. Fit</button><button id="acc" disabled class="on">4. Accept &amp; save</button>
-        <span class="small">show: <label><input type="checkbox" id="sg" checked> grid</label> <label><input type="checkbox" id="sh" checked> lines + hubs</label> <label><input type="checkbox" id="st" checked> tags</label></span>
-        <span id="cst" class="muted small" role="status"></span></div>
-      <p id="cread" class="small muted vc-read" hidden></p>
-      <div class="vs-edit">
-        <div class="vs-wrap" id="ccv"></div>
-        <div class="vs-side">
-          <div id="rep"></div>
-          <div class="small muted" style="margin-top:8px">2. Pick a line or point, then click or tap on the frame ${CS.help("The magnifier follows the mouse (with a finger or pen it shows while you press); drag a marker to adjust it; the × next to it in the list removes it (right-click works too). Lines are easiest: any 2+ points along a visible edge. <b>Keyboard</b>: pick a line or point in the list, Tab to the frame, Enter places it in the middle, the arrow keys move it (Shift: faster), Delete removes it. Field frame: blue wall X = 0, the blue outpost / chute is on the Y = 0 long side.", "How to place field points")}</div>
-          <div id="plist"></div>
-        </div>
-      </div>`;
-    const st = t => el.querySelector("#cst").textContent = t, stE = e => { el.querySelector("#cst").innerHTML = calErrHtml(e); };
-    // what Detect read + what to do when it found too few tags (in plain words, above the frame)
-    const readNote = (r, n) => { const p = el.querySelector("#cread"), t = r && r.read ? readLine(r) + (n < 2 ? " " + noTagsNext(r.read) : "") : "";
-      p.textContent = t; p.hidden = !t; };
-    // a fit that can't be trusted: Accept becomes "Save anyway", no longer the highlighted step
-    const accState = () => { const b = el.querySelector("#acc"), bad = verdictOf(report) === "bad";
-      b.classList.toggle("on", !bad); b.textContent = bad ? "4. Save anyway" : "4. Accept & save";
-      b.title = bad ? `Not recommended: ${shortBad(report)}` : ""; };
-    const V = FrameView(el.querySelector("#ccv"), { lens: true, zoom: 4, bin: el._bin,
-      edit: "Video frame for the calibration. Pick a line or point in the list, then click or tap here; with the keyboard Enter places it, arrow keys move it, Delete removes it." });
-    V.empty = "No frame yet: 1. Detect tags grabs one";
-    let W = 1920, H = 1080, tags = {}, points = {}, NP = {}, NL = DEFAULT_LINES, lineClicks = {}, overlay = null, pick = null, report = null, drop = new Set();
-    const show = { grid: true, lines: true, tags: true };
-    ["sg", "sh", "st"].forEach((id, i) => document.getElementById(id).onchange = e => { show[["grid", "lines", "tags"][i]] = e.target.checked; V.render(); });
-    let hasFrame = stat.has_frame !== false;          // no wizard frame yet: don't ask for one (a 404 in the console)
-    async function loadFrame() {
-      if (!hasFrame) return;
-      try { V.setImage(await loadImg(imgUrl(`events/${ev}/calibration/${target}/frame.jpg`)), W, H); } catch (e) { }
-    }
-    async function loadState() {
-      if (stat.has_frame !== undefined && !stat.candidate) { st("start with step 1"); V.size(); return; }   // no wizard state yet
-      try {
-        const w = await A("GET", `events/${ev}/calibration/${target}/wizard`);
-        W = w.W; H = w.H; tags = w.fit_tags || w.tags || {}; points = w.points || {}; NP = w.points_catalog || NP;
-        NL = w.lines_catalog || NL; lineClicks = w.line_clicks || {};
-        report = w.report || null; await loadFrame(); readNote(w, Object.keys(tags).length);
-        el.querySelector("#fit").disabled = false; el.querySelector("#acc").disabled = !w.camera; accState();
-        if (w.camera) st(w.accepted_at && w.accepted_at > (w.fitted_at || 0) ? "this fit is saved" : "last fit not accepted yet: Fit again to see its overlay");
-      } catch (e) { st("start with step 1"); await loadFrame(); V.size(); }
-    }
-    V.draw = ctx => {
-      const lw = 1.6 / V.s;
-      paintOverlay(ctx, overlay, V.s, show);
-      if (show.tags) paintDropped(ctx, report && report.items, V.s);
-      const out = new Set(((report && report.dropped_tags) || []).map(d => +d.id));     // left out by the fit itself
-      if (show.tags) for (const [id, t] of Object.entries(tags)) {
-        const c = t.corners, off = drop.has(+id);
-        ctx.strokeStyle = off ? "#888" : out.has(+id) ? "#ff5a5f" : t.predicted ? "#22b8cf" : "#51cf66"; ctx.lineWidth = 2 / V.s;
-        if (c) { ctx.beginPath(); c.forEach((p, k) => k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath(); ctx.stroke(); }
-        const ce = t.center || (c && [c.reduce((a, p) => a + p[0], 0) / 4, c.reduce((a, p) => a + p[1], 0) / 4]);
-        ctx.fillStyle = ctx.strokeStyle; ctx.font = `bold ${12 / V.s}px system-ui`; ctx.fillText(id, ce[0] + 6 / V.s, ce[1] - 6 / V.s);
-      }
-      for (const [k, pts] of Object.entries(lineClicks)) {
-        ctx.strokeStyle = pick === "line:" + k ? "#fff" : "#f06595"; ctx.lineWidth = 2 / V.s;
-        (pts || []).forEach((p, i) => {
-          ctx.beginPath(); ctx.arc(p[0], p[1], 4 / V.s, 0, 7); ctx.stroke();
-          if (i === 0) { ctx.fillStyle = "#f06595"; ctx.font = `${11 / V.s}px system-ui`; ctx.fillText((NL[k] || {}).label || k, p[0] + 7 / V.s, p[1] - 7 / V.s); }
-        });
-      }
-      for (const [k, p] of Object.entries(points)) {
-        if (!p) continue;
-        const it = report && (report.items || []).find(i => i.kind === "point" && i.id === k);
-        ctx.strokeStyle = k === pick ? "#fff" : "#ff922b"; ctx.lineWidth = 2 / V.s;
-        ctx.beginPath(); ctx.arc(p[0], p[1], 6 / V.s, 0, 7); ctx.moveTo(p[0] - 10 / V.s, p[1]); ctx.lineTo(p[0] + 10 / V.s, p[1]); ctx.moveTo(p[0], p[1] - 10 / V.s); ctx.lineTo(p[0], p[1] + 10 / V.s); ctx.stroke();
-        if (it && it.pred) { ctx.strokeStyle = "#ffd43b"; ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(it.pred[0], it.pred[1]); ctx.stroke(); }
-        ctx.fillStyle = "#ff922b"; ctx.font = `${11 / V.s}px system-ui`; ctx.fillText((NP[k] || {}).short || k, p[0] + 8 / V.s, p[1] + 14 / V.s);
-      }
-    };
-    const rmX = (k, label) => `<button type="button" class="vs-ptx" data-rmp="${h(k)}" aria-label="${h(label)}" title="${h(label)}">${CS.icon("close")}</button>`;
-    function plist() {
-      const groups = {};
-      Object.entries(NP).forEach(([k, v]) => { if (v.group !== "tags") (groups[v.group] = groups[v.group] || []).push([k, v]); });
-      const tagIds = Object.keys(tags);
-      el.querySelector("#plist").innerHTML = `<div class="vs-pg"><b class="small">field lines — click 2+ points anywhere along one (easiest)</b>${Object.entries(NL).map(([k, v]) => { const n = (lineClicks[k] || []).length;
-        return `<div class="vs-ptr"><button type="button" class="vs-pt ${"line:" + k === pick ? "on" : ""} ${n ? "set" : ""}" data-p="line:${k}" aria-pressed="${"line:" + k === pick}">${n ? "●" + n : "○"} ${h(v.label)}</button>${n ? rmX("line:" + k, `Remove the ${n} point${n > 1 ? "s" : ""} on ${v.label}`) : ""}</div>`; }).join("")}</div>` +
-        Object.entries(groups).map(([g, l]) => `<div class="vs-pg"><b class="small">${h(g)}</b>${l.map(([k, v]) =>
-        `<div class="vs-ptr"><button type="button" class="vs-pt ${k === pick ? "on" : ""} ${points[k] ? "set" : ""}" data-p="${k}" aria-pressed="${k === pick}">${points[k] ? "●" : "○"} ${h(v.label)}</button>${points[k] ? rmX(k, `Remove ${v.label}`) : ""}</div>`).join("")}</div>`).join("") +
-        `<div class="vs-pg"><b class="small">AprilTag centres (when not detected)</b><div class="chips">${Object.entries(NP).filter(([k, v]) => v.group === "tags" && !tagIds.includes(k.slice(4)))
-          .map(([k]) => `<span class="vs-tg"><button type="button" class="chip ${k === pick ? "on" : ""} ${points[k] ? "set" : ""}" data-p="${k}" aria-pressed="${k === pick}" aria-label="AprilTag ${k.slice(4)} centre${points[k] ? " (placed)" : ""}">${k.slice(4)}${points[k] ? "●" : ""}</button>${points[k] ? rmX(k, `Remove AprilTag ${k.slice(4)} centre`) : ""}</span>`).join("")}</div></div>`;
-      el.querySelectorAll("[data-p]").forEach(d => d.onclick = () => { const k = d.dataset.p; pick = k === pick ? null : k; plist(); V.render();
-        const n = el.querySelector(`#plist [data-p="${window.CSS.escape(k)}"]`); if (n) n.focus(); });
-      el.querySelectorAll("[data-rmp]").forEach(b => b.onclick = () => { const k = b.dataset.rmp;
-        if (k.startsWith("line:")) delete lineClicks[k.slice(5)]; else delete points[k];
-        plist(); V.render(); const n = el.querySelector(`#plist [data-p="${window.CSS.escape(k)}"]`); if (n) n.focus(); });
-    }
-    function rep() {
-      const r = report, out = new Map(((r && r.dropped_tags) || []).map(d => [+d.id, d]));
-      const tl = Object.entries(tags).map(([id, t]) => { const o = out.get(+id);
-        return `<label class="chip ${drop.has(+id) ? "" : "on"} ${o ? "vc-out" : ""}" title="${o ? `left out by the fit: ${h(o.off_px)} px from where the other tags put it` : t.predicted ? "found from the fit" : "detected"}${t.n ? `, ${t.n} frames` : ""}"><input type="checkbox" class="vh" data-t="${id}" ${drop.has(+id) ? "" : "checked"} aria-label="Use AprilTag ${id}${o ? " (left out by the fit: it doesn't line up)" : ""}">${id}${t.predicted ? "*" : ""}${o ? " ✕" : ""}</label>`; }).join("");
-      el.querySelector("#rep").innerHTML = `<div class="small"><b>Tags</b> (click to ignore one): <div class="chips">${tl || `<span class="muted">none found — click field lines or points</span>`}</div></div>` +
-        (r ? `<div class="vs-kv small">${verdictHtml(r)}${tagErrs(r.items)}<b>Fit</b>: ${h(fmt(r)) || "–"}<br>focal ${h(r.f)} px · k1 ${h(r.k1)} · camera at (${(r.C || []).map(v => (+v).toFixed(1)).join(", ")}) m
-          ${Object.entries(r.lines || {}).map(([k, v]) => `<div>${h((NL[k.replace(" (auto)", "")] || {}).label || k)}${/auto/.test(k) ? " (found automatically)" : ""}: <b style="color:${v > 3 ? "var(--warn)" : "var(--good)"}">${v} px</b></div>`).join("")}
-          ${(r.items || []).filter(i => i.kind === "point").map(i => `<div>${h((NP[i.id] || {}).label || i.id)}: <b style="color:${i.err_px > 6 ? "var(--bad)" : i.err_px > 3 ? "var(--warn)" : "var(--good)"}">${i.err_px} px</b></div>`).join("")}
-          <div class="muted">${verdictOf(r) === "bad" ? "Fix it before saving: click 2 or more points along a few field lines (or field points), untick a tag that doesn't line up, and Fit again." : "Does the yellow outline / grid sit on the carpet everywhere, and the hub boxes on the hubs? Then accept."}</div></div>` : "");
-      el.querySelectorAll("[data-t]").forEach(c => c.onchange = () => { c.checked ? drop.delete(+c.dataset.t) : drop.add(+c.dataset.t); rep(); V.render(); });
-    }
-    // pointer (mouse, finger, pen): place / drag named points; right-click or the list's × removes one
-    let dragK = null;
-    V.c.addEventListener("pointerdown", e => {
-      if (e.pointerType === "mouse" && e.button !== 0) return;
-      e.preventDefault(); try { V.c.setPointerCapture(e.pointerId); } catch (x) { } V.c.focus({ preventScroll: true });
-      const [x, y] = V.toImg(e), tol = e.pointerType === "mouse" ? 1 : 2.4;
-      const near = Object.entries(points).find(([k, p]) => p && Math.hypot(p[0] - x, p[1] - y) < 10 * tol / V.s);
-      if (near) { dragK = near[0]; pick = near[0]; plist(); return; }
-      for (const [k, pts] of Object.entries(lineClicks)) {
-        const i = (pts || []).findIndex(p => Math.hypot(p[0] - x, p[1] - y) < 8 * tol / V.s);
-        if (i >= 0) { dragK = ["line", k, i]; pick = "line:" + k; plist(); return; }
-      }
-      if (pick && pick.startsWith("line:")) { const k = pick.slice(5); (lineClicks[k] = lineClicks[k] || []).push([x, y]); plist(); V.render(); return; }
-      if (pick) { points[pick] = [x, y]; dragK = pick; plist(); V.render(); }
-    });
-    V.c.addEventListener("contextmenu", e => {
-      e.preventDefault(); const [x, y] = V.toImg(e);
-      const near = Object.entries(points).find(([k, p]) => p && Math.hypot(p[0] - x, p[1] - y) < 12 / V.s);
-      if (near) { delete points[near[0]]; plist(); V.render(); return; }
-      for (const [k, pts] of Object.entries(lineClicks)) {
-        const i = (pts || []).findIndex(p => Math.hypot(p[0] - x, p[1] - y) < 10 / V.s);
-        if (i >= 0) { pts.splice(i, 1); plist(); V.render(); return; }
-      }
-    });
-    const mv = e => {
-      if (!dragK) return;
-      if (Array.isArray(dragK)) lineClicks[dragK[1]][dragK[2]] = V.toImg(e); else points[dragK] = V.toImg(e);
-      V.render();
-    };
-    const up = () => { dragK = null; };
-    V.c.addEventListener("pointermove", mv); V.c.addEventListener("pointerup", up); V.c.addEventListener("pointercancel", up);
-    // keyboard: Enter places the picked point (or adds a point to the picked line) in the middle of the frame, the
-    // arrow keys move it (Shift: 10 px), Delete removes it; the magnifier shows where it is
-    V.c.addEventListener("keydown", e => {
-      if (!pick) return;
-      const line = pick.startsWith("line:"), k = line ? pick.slice(5) : pick;
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        const at = [W / 2, H / 2];
-        if (line) (lineClicks[k] = lineClicks[k] || []).push(at); else points[k] = at;
-        V.mouse = at.slice(); plist(); V.render(); return;
-      }
-      if (e.key === "Delete" || e.key === "Backspace") {
-        e.preventDefault();
-        if (line) { (lineClicks[k] || []).pop(); if (!(lineClicks[k] || []).length) delete lineClicks[k]; } else delete points[k];
-        V.mouse = null; plist(); V.render(); return;
-      }
-      const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!d) return;
-      const p = line ? (lineClicks[k] || []).slice(-1)[0] : points[k]; if (!p) return;
-      e.preventDefault();
-      const s = e.shiftKey ? 10 : 1; p[0] = Math.max(0, Math.min(W, p[0] + d[0] * s)); p[1] = Math.max(0, Math.min(H, p[1] + d[1] * s));
-      V.mouse = p.slice(); V.render();
-    });
-
-    el.querySelector("#det").onclick = async () => {
-      try {
-        const r = await job(ev, A("POST", `events/${ev}/calibration/${target}/detect`, srcId ? { source: srcId } : {}), t => st(calPlain(t)));
-        W = r.W; H = r.H; tags = r.tags; NP = r.points || NP; NL = r.lines || NL; report = r.report || null; overlay = r.overlay || null; drop = new Set();
-        hasFrame = true; await loadFrame(); el.querySelector("#fit").disabled = false;
-        const n = Object.keys(tags).length, v = verdictOf(report);
-        readNote(r, n);
-        st(!n ? "No AprilTags found: click 2 or more points along a few field lines (or field points), then Fit"
-          : `${n} AprilTag${n === 1 ? "" : "s"} found${r.report ? ` — a first fit is drawn: ${v === "bad" ? "it can't be trusted (see why on the right)" : v === "check" ? "check it" : "it looks right; check the grid"}`
-          : r.fit_error ? `: ${calPlain(r.fit_error)}` : " — click field lines or points (4–6 spread over the field), then Fit"}`);
-        plist(); rep(); V.render();
-      } catch (e) { stE(e); }
-    };
-    el.querySelector("#fit").onclick = async () => {
-      try {
-        const r = await job(ev, A("POST", `events/${ev}/calibration/${target}/fit`, { points, line_clicks: lineClicks, drop_tags: [...drop] }), t => st(calPlain(t)));
-        if (r.error) { stE(r.error); return; }
-        report = r.report; overlay = r.overlay; tags = r.tags || tags; lineClicks = r.line_clicks || lineClicks;
-        const v = verdictOf(report);
-        el.querySelector("#acc").disabled = false; accState();
-        st(v === "bad" ? `fitted, but it can't be trusted: ${shortBad(report)}` : v === "check" ? "fitted — check the overlay carefully (see the notes)" : "fitted — check the overlay");
-        rep(); plist(); V.render();
-      } catch (e) { stE(e); }
-    };
-    el.querySelector("#acc").onclick = async () => {
-      if (!confirm(verdictOf(report) === "bad" ? `This fit can't be trusted: ${shortBad(report)}. Robots and shots would be placed wrongly on the field. Save it anyway? (the old file is kept as a backup)`
-        : "Save this calibration? The pipeline uses it for the next matches (the old file is kept as a backup).")) return;
-      try { await A("POST", `events/${ev}/calibration/${target}/accept`, verdictOf(report) === "bad" ? { force: true } : undefined); st("saved"); route(false); } catch (e) { stE(e); }
-    };
-    const sc = el.querySelector("#showcur");
-    if (sc) sc.onclick = async () => {
-      try { const r = await job(ev, A("POST", `events/${ev}/calibration/${target}/overlay`), st); overlay = r.overlay; hasFrame = true; await loadFrame(); V.render(); st(`showing the saved ${r.file}`); }
-      catch (e) { stE(e); }
-    };
-    await loadState();
-    if (!Object.keys(NP).length) NP = DEFAULT_POINTS;
-    plist(); rep(); V.render();
-  }
-
-  // named field points (same as live/calibrate.py named_points(); the server's list wins after "detect")
-  const DEFAULT_POINTS = (() => {
-    const P = {}, L = 16.541, Wd = 8.069;
-    const add = (k, xyz, label, group) => { P[k] = { xyz, label, group }; };
-    add("corner_blue_bo", [0, 0, 0], "Blue wall corner, blue-outpost side", "field");
-    add("corner_blue_ro", [0, Wd, 0], "Blue wall corner, red-outpost side", "field");
-    add("corner_red_ro", [L, Wd, 0], "Red wall corner, red-outpost side", "field");
-    add("corner_red_bo", [L, 0, 0], "Red wall corner, blue-outpost side", "field");
-    add("centre_bo", [L / 2, 0, 0], "Centre line end, blue-outpost side", "lines");
-    add("centre_ro", [L / 2, Wd, 0], "Centre line end, red-outpost side", "lines");
-    add("centre", [L / 2, Wd / 2, 0], "Field centre (centre line midpoint)", "lines");
-    add("line_blue_bo", [4.028, 0, 0], "Blue alliance-zone line end, blue-outpost side", "lines");
-    add("line_blue_ro", [4.028, Wd, 0], "Blue alliance-zone line end, red-outpost side", "lines");
-    add("line_red_ro", [12.513, Wd, 0], "Red alliance-zone line end, red-outpost side", "lines");
-    add("line_red_bo", [12.513, 0, 0], "Red alliance-zone line end, blue-outpost side", "lines");
-    for (let i = 1; i <= 32; i++) add("tag_" + i, null, `AprilTag ${i} centre`, "tags");
-    return P;
-  })();
-
-  const DEFAULT_LINES = {
-    edge_ro: { label: "Carpet edge along the red-outpost side (long wall)" }, edge_bo: { label: "Carpet edge along the blue-outpost side (long wall)" },
-    edge_blue: { label: "Carpet edge at the blue alliance wall" }, edge_red: { label: "Carpet edge at the red alliance wall" },
-    centerline: { label: "Centre line (white tape)" }, zone_blue: { label: "Blue alliance-zone line" }, zone_red: { label: "Red alliance-zone line" } };
 
   const CSS = `
-    .vs-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
-    .vs-form { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
-    .vs-form input { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; font-size:13px; }
-    .vs-src td { vertical-align:top; } .vs-src code, .card code { font-size:11.5px; color:var(--ink-2); word-break:break-all; }
-    .vs-src td:first-child { max-width:520px; } .vs-tw { overflow-x:auto; }
-    .vs-edit { display:grid; grid-template-columns: minmax(0, 1fr) 300px; gap:14px; margin-top:10px; }
-    @media (max-width: 900px) { .vs-edit { grid-template-columns: 1fr; } }
-    .vs-wrap { position:relative; min-width:0; }
-    .vs-canvas { display:block; width:100%; border-radius:6px; background:#1b2330; cursor:crosshair; user-select:none; }
-    .vs-lens { position:absolute; top:8px; display:none; border:1px solid #fff; border-radius:6px; pointer-events:none; box-shadow:0 2px 12px rgba(0,0,0,.6); }
-    .vs-side { font-size:13px; max-height:78vh; overflow:auto; }
-    .vs-sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
-    .vs-ri { display:flex; gap:5px; align-items:center; padding:4px; border-radius:6px; margin-top:4px; flex-wrap:wrap; }
-    .vs-ri.on { background:var(--panel2); outline:1px solid var(--accent); }
-    .vs-ri input { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:5px; padding:3px 5px; font-size:12px; }
-    .vs-ri select { padding:3px; font-size:12px; }
-    .vs-sug { border:1px dashed var(--line); border-radius:8px; padding:6px; margin:8px 0; }
-    .vs-pg { margin-top:8px; } .vs-pt { padding:3px 6px; border-radius:5px; cursor:pointer; font-size:12.5px; }
-    .vs-pt:hover { background:var(--panel2); } .vs-pt.on { background:var(--panel2); outline:1px solid var(--accent); } .vs-pt.set { color:var(--caution); }
-    .chip.set { color:var(--caution); }
-    .vs-kv { margin-top:8px; line-height:1.55; } .vs-warn { color:var(--warn); }
-    .vc-v { display:grid; gap:4px; margin:6px 0; padding:8px 10px; border-radius:var(--r-s); border:1px solid var(--line); font-size:var(--fs-foot); line-height:1.45; }
-    .vc-v.good { border-color:color-mix(in srgb, var(--good) 45%, transparent); background:color-mix(in srgb, var(--good) 8%, transparent); }
-    .vc-v.check { border-color:var(--caution-line); background:var(--caution-tint); }
-    .vc-v.bad { border-color:color-mix(in srgb, var(--bad) 55%, transparent); background:color-mix(in srgb, var(--bad) 9%, transparent); }
-    .vc-vt { display:flex; gap:6px; align-items:center; } .vc-vt .ico { width:15px; height:15px; flex:none; }
-    .vc-v.good .vc-vt { color:var(--good); } .vc-v.check .vc-vt { color:var(--caution); } .vc-v.bad .vc-vt { color:var(--bad); }
-    .vc-why { margin:0; padding-left:18px; display:grid; gap:3px; color:var(--ink); }
-    .vc-why li.bad::marker { color:var(--bad); } .vc-why li.check::marker { color:var(--caution); } .vc-why li.note::marker { color:var(--ink-2); }
-    .vc-ok { margin:0; color:var(--ink-2); }
-    .vc-tags { display:flex; flex-wrap:wrap; gap:4px; margin:4px 0; }
-    .vc-t { padding:1px 8px; border-radius:999px; border:1px solid var(--line); font-variant-numeric:tabular-nums; white-space:nowrap; }
-    .vc-t.good { border-color:color-mix(in srgb, var(--good) 45%, transparent); } .vc-t.warn { border-color:var(--caution-line); color:var(--caution); }
-    .vc-t.bad { border-color:color-mix(in srgb, var(--bad) 55%, transparent); color:var(--bad); }
-    .vc-t.out { border-style:dashed; border-color:color-mix(in srgb, var(--bad) 55%, transparent); color:var(--bad); }
-    .vc-whyshort { color:var(--bad); } .vc-read { margin:6px 0 0; } .vc-fig { margin:0; display:grid; gap:4px; min-width:0; }
-    .chip.vc-out { border-style:dashed; color:var(--bad); }
-    button.small { padding:2px 8px; font-size:12px; }
-    .vs-src td:first-child { white-space:normal; overflow-wrap:anywhere; min-width:200px; } .vs-src td.vs-c { text-align:center; }
-    .vs-form input:not([type=checkbox]), .vs-num { background:var(--surface); color:var(--ink); border:1px solid var(--line-strong); border-radius:var(--r-s);
-      padding:6px 10px; font:inherit; font-size:var(--fs-foot); min-height:34px; min-width:0; }
-    .vs-form input:not([type=checkbox]):focus-visible, .vs-num:focus-visible { outline:2px solid var(--accent); outline-offset:0; border-color:var(--accent); }
-    .vs-form select { min-height:34px; } .vs-num { width:76px; }
-    .ls-card { margin-top:12px; display:grid; gap:8px; }
-    .ls-alert { display:flex; gap:6px; align-items:center; color:var(--caution); font-weight:600; font-size:var(--fs-foot); } .ls-alert.bad { color:var(--bad); }
-    .ls-kv { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 14px; margin:0; font-size:var(--fs-foot); }
-    .ls-kv div { display:contents; } .ls-kv dt { color:var(--ink-2); } .ls-kv dd { margin:0; min-width:0; overflow-wrap:anywhere; }
-    .ls-kv .team { font-weight:600; font-variant-numeric:tabular-nums; }
-    .ls-errs summary { cursor:pointer; font-size:var(--fs-foot); color:var(--ink-2); } .ls-errs ul { margin:6px 0 0; padding-left:18px; font-size:var(--fs-cap); }
-    .vw-ferr { flex-basis:100%; margin:0; color:var(--bad); font-size:var(--fs-foot); font-weight:500; line-height:1.45; }
-    .vs-form input[aria-invalid=true], .vs-form input[aria-invalid=true]:focus-visible { border-color:var(--bad); outline-color:var(--bad); box-shadow:0 0 0 1px var(--bad); }
-    .vw-det { display:inline; font-weight:400; } .vw-det summary { display:inline; cursor:pointer; color:var(--ink-2); font-size:var(--fs-cap); text-decoration:underline; }
-    .vw-det[open] { display:block; } .vw-det code { display:block; margin-top:4px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:11.5px; color:var(--ink-2); max-height:10em; overflow:auto; }
-    .vw-tbaw { flex-basis:100%; display:grid; gap:6px; padding:10px 12px; border:1px dashed var(--line-strong); border-radius:var(--r-s); background:var(--surface-2); }
-    .vw-tbaw p { margin:0; } .vw-tbal { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
-    .vw-tbal li { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; font-size:var(--fs-foot); } .vw-tbal li > span { min-width:0; overflow-wrap:anywhere; }
-    .vs-draw { touch-action:none; } .vs-canvas:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-    #kinds .chip { display:inline-flex; align-items:center; min-height:30px; } #addbox { min-height:30px; }
-    .vs-pick { display:inline-grid; place-items:center; width:28px; height:28px; padding:0; border-radius:6px; }
-    .vs-pick .vs-sw { margin:0; width:12px; height:12px; } .vs-pick[aria-pressed=true] { border-color:var(--accent); background:var(--accent-tint); }
-    .vs-ptr { display:flex; align-items:center; gap:2px; } .vs-ptr .vs-pt { flex:1; }
-    button.vs-pt { display:block; width:100%; text-align:left; background:none; border:0; color:inherit; min-height:0; }
-    .vs-ptx, .vs-tg .vs-ptx { flex:none; display:inline-grid; place-items:center; width:26px; height:26px; padding:0; background:none; border:1px solid transparent; color:var(--ink-2); }
-    .vs-ptx svg { width:14px; height:14px; } .vs-ptx:hover { border-color:var(--line-strong); color:var(--bad); }
-    .vs-tg { display:inline-flex; align-items:center; }
-    .chip:has(> input.vh:focus-visible) { outline:2px solid var(--accent); outline-offset:1px; }
-    @media (pointer: coarse) { #kinds .chip, #addbox, .vs-pick, button.vs-pt, .vs-ptx, .vs-tg .chip { min-height:40px; } .vs-pick, .vs-ptx { width:40px; } }
-    @media (max-width: 1000px) {
-      .vs-tw { overflow:visible; }
-      .vs-src thead { display:none; }
-      .vs-src, .vs-src tbody, .vs-src tr { display:block; }
-      .vs-src tr { padding:10px 0; border-bottom:1px solid var(--line); } .vs-src tr:last-child { border-bottom:0; }
-      table.vs-src td { display:flex; align-items:center; gap:10px; padding:3px 0; border:0; white-space:normal; min-width:0; }
-      table.vs-src td:first-child { display:block; max-width:none; min-width:0; padding-bottom:6px; }
-      .vs-src td[data-l]::before { content:attr(data-l); flex:0 0 96px; color:var(--ink-2); font-size:var(--fs-cap); font-weight:400; }
-      .vs-src td.vs-c { text-align:left; } .vs-src td.vs-x { justify-content:flex-end; }
-    }`;
+    .vd { display:grid; grid-template-columns:minmax(0, 1fr); gap:var(--sp-3); } .vd h1 { margin:0; } .vd p { margin:0; } .vd ul, .vd ol { margin:0; }
+    #vd { display:grid; grid-template-columns:minmax(0, 1fr); gap:var(--sp-3); min-width:0; } #vdlist { display:grid; gap:var(--sp-3); min-width:0; }
+    .vd :is(.cmp-btn, button) { font-size:var(--fs-body); } .vd-warn { color:var(--caution); font-weight:600; }
+    .vd code { font-size:var(--fs-cap); overflow-wrap:anywhere; color:var(--ink-2); }
+    /* a row: the picture (or the field it still has to find) left, what it is and how it is doing right, the camera below */
+    .vd-row { display:grid; gap:var(--sp-2); padding:var(--sp-3) var(--sp-4) 0; min-width:0; } .vd-row.quiet, .vd-row.up { padding-bottom:var(--sp-3); }
+    .vd-row.later, .vd-row.past { background:none; } .vd-main { display:grid; gap:var(--sp-3); min-width:0; }
+    .vd-hd { display:grid; grid-template-columns:auto minmax(0, 1fr); gap:var(--sp-3) var(--sp-4); align-items:start; }
+    .vd-th { display:grid; place-items:center; width:104px; aspect-ratio:16 / 9; border-radius:var(--r-p); overflow:hidden; background:#1b2330; color:#fff; text-decoration:none; } .vd-th img { width:100%; height:100%; object-fit:cover; display:block; }
+    .vd-th.num { align-content:center; background:var(--accent-fill); color:var(--on-accent); } .vd-th.num b { font:700 26px/1 var(--font-num); font-stretch:var(--num-stretch); font-variant-numeric:tabular-nums; } .vd-th.num small { font-size:11px; }
+    .vd-g { width:86%; fill:none; stroke-width:1.6; stroke-linejoin:round; stroke:#7d8a9c; } .vd-g .e { stroke-dasharray:3 3; } .vd-g .l { stroke-width:1; opacity:.6; } .vd-g .r { stroke:none; fill:#ff5a5f; opacity:.45; } .vd-g .b { stroke:none; fill:#3e8bff; opacity:.45; }
+    .vd-g.ok .e { stroke:#ffd43b; stroke-dasharray:none; stroke-width:2.2; } .vd-g.ok :is(.r, .b) { opacity:1; } .vd-g.bad .e { stroke:#ffa94d; stroke-width:2; } .vd-g.st .e { stroke-dasharray:none; }
+    .vd-ti { display:grid; gap:2px; min-width:0; line-height:1.4; overflow-wrap:anywhere; } .vd-ti h2 { margin:0; font-size:var(--fs-t3); line-height:1.2; }
+    .vd-rec { display:flex; gap:var(--sp-2); align-items:baseline; } .vd-dot { flex:none; width:9px; height:9px; border-radius:50%; background:var(--ink-3); }
+    .vd-dot.on { background:var(--good); box-shadow:0 0 0 3px color-mix(in srgb, var(--good) 22%, transparent); } .vd-dot.warn { background:var(--caution); } .vd-dot.bad { background:var(--bad); }
+    .vd-cam { display:grid; gap:var(--sp-2); min-width:0; } .vd-cam:empty { display:none; }
+    .vd-say { display:flex; gap:var(--sp-2); align-items:flex-start; line-height:1.45; max-width:78ch; overflow-wrap:anywhere; } .vd-say > svg { flex:none; width:18px; height:18px; margin-top:1px; color:var(--ink-3); }
+    .vd-say.ok > svg { color:var(--good); } .vd-say:is(.warn, .bad) > svg { color:var(--caution); }
+    .vd-pic { margin:0; display:grid; gap:var(--sp-1); max-width:860px; min-width:0; } .vd-pic img { display:block; width:100%; height:auto; border-radius:var(--r-p); background:#1b2330; } .vd-pic figcaption, .vd-kk { font-size:var(--fs-cap); color:var(--ink-2); }
+    .vd-k { display:inline-flex; align-items:center; gap:5px; margin-right:12px; white-space:nowrap; } .vd-k::before { content:""; width:14px; height:4px; border-radius:2px; background:#aeb6c2; }
+    .vd-k.y::before { background:#ffd43b; } .vd-k.hb::before { background:linear-gradient(90deg, #ff5a5f 50%, #3e8bff 50%); } .vd-k.o::before { background:#ff922b; } .vd-k.g::before { background:#51cf66; } .vd-k.c::before { background:#2dd4ee; }
+    .vd-look { display:grid; gap:var(--sp-2); min-width:0; }
+    @media (min-width: 1100px) { .vd-look:not(.no) { grid-template-columns:minmax(0, 1.7fr) minmax(250px, 1fr); grid-template-rows:auto auto 1fr; gap:var(--sp-3) var(--sp-5); align-items:start; } .vd-look:not(.no) > * { grid-column:2; } .vd-look:not(.no) > .vd-pic { grid-column:1; grid-row:1 / -1; } .vd-look > .vd-v { font-size:var(--fs-foot); } }
+    .vd .vd-q { font-weight:600; font-size:var(--fs-callout); line-height:1.35; text-wrap:balance; }
+    .vd-link { padding:0; border:0; background:none; min-height:0; color:inherit; text-decoration:underline; text-underline-offset:3px; text-decoration-color:var(--line-strong); text-align:left; } .vd-link:hover { background:none; text-decoration-color:currentColor; }
+    .vd-spin { flex:none; display:inline-block; width:14px; height:14px; margin:3px 2px 0 0; border-radius:50%; border:2px solid var(--accent-line); border-top-color:var(--accent); animation:vd-spin .9s linear infinite; } @keyframes vd-spin { to { transform:rotate(360deg); } }
+    /* folds inside a row */
+    .vd-more { margin:0 calc(-1 * var(--sp-4)); border-top:1px solid var(--line); } .vd-more > summary, .vd-sub > summary { display:flex; align-items:center; gap:var(--sp-2); min-height:38px; cursor:pointer; list-style:none; font-size:var(--fs-foot); font-weight:600; color:var(--ink-2); } .vd-more > summary { padding:0 var(--sp-4); }
+    .vd-more > summary:hover, .vd-sub > summary:hover { color:var(--ink); } :is(.vd-more, .vd-sub) > summary::-webkit-details-marker { display:none; } :is(.vd-more, .vd-sub) > summary::before { content:""; width:6px; height:6px; border-right:2px solid; border-bottom:2px solid; transform:rotate(-45deg); margin:0 3px 0 2px; } :is(.vd-more, .vd-sub)[open] > summary::before { transform:rotate(45deg) translate(-1px, -1px); }
+    .vd-moreb { display:grid; gap:var(--sp-3); padding:var(--sp-1) var(--sp-4) var(--sp-4); min-width:0; } .vd-sub[open] { display:grid; gap:var(--sp-2); min-width:0; }
+    .vd-lab { font-size:var(--fs-foot); font-weight:600; color:var(--ink-2); } .vd-ms { display:flex; flex-wrap:wrap; gap:4px; } .vd-ml { font-size:var(--fs-cap); }
+    .vd-m { display:inline-flex; align-items:center; gap:2px; min-width:18px; min-height:18px; padding:0 6px; border:1px solid var(--line-strong); border-radius:var(--r-tag); font-size:var(--fs-foot); font-variant-numeric:tabular-nums; vertical-align:-4px; } .vd-m svg { width:12px; height:12px; }
+    .vd-m.done { background:color-mix(in srgb, var(--good) 14%, transparent); border-color:color-mix(in srgb, var(--good) 45%, transparent); } .vd-m.done svg { color:var(--good); } .vd-m.cut { background:var(--accent-tint); border-color:var(--accent-line); } .vd-m.bad { border-style:dashed; color:var(--ink-3); }
+    .vd input:not([type=checkbox], [type=radio]) { background:var(--surface); color:var(--ink); border:1px solid var(--line-strong); border-radius:var(--r-s); padding:6px 10px; font:inherit; min-height:38px; min-width:0; } .vd select { min-height:38px; font-size:var(--fs-body); }
+    .vd input[aria-invalid=true] { border-color:var(--bad); box-shadow:0 0 0 1px var(--bad); }
+    .vd-set { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap:var(--sp-3); align-items:end; } .vd-set > label:not(.vd-chk), .vd-rep > label:not(.vd-chk) { display:grid; gap:4px; font-size:var(--fs-foot); color:var(--ink-2); min-width:0; } .vd-set :is(select, input:not([type=checkbox])) { width:100%; }
+    .vd-chk { display:flex; gap:var(--sp-2); align-items:flex-start; min-height:38px; padding:8px 0; line-height:1.4; cursor:pointer; min-width:0; overflow-wrap:anywhere; } .vd-chk input { flex:none; width:18px; height:18px; margin:1px 0 0; }
+    .vd-rep { display:flex; flex-wrap:wrap; align-items:end; gap:var(--sp-2); } .vd-rep > label:not(.vd-chk) { flex:1 1 260px; } .vd-rep > button { min-height:38px; } .vd-rep .vd-chk { flex-basis:100%; order:1; } .vd-rep .vd-ferr { flex-basis:100%; }
+    .vd-ferr { color:var(--bad); font-weight:500; line-height:1.45; }
+    .vd-kv { display:grid; grid-template-columns:minmax(110px, max-content) minmax(0, 1fr); gap:5px var(--sp-4); margin:0; font-size:var(--fs-foot); } .vd-kv > div { display:contents; } .vd-kv dt { color:var(--ink-2); max-width:22ch; } .vd-kv dd { margin:0; min-width:0; overflow-wrap:anywhere; }
+    .vd-errs { padding-left:18px; } .vd-det { display:inline; } .vd-det summary { display:inline; cursor:pointer; color:var(--ink-2); text-decoration:underline; } .vd-det code { display:block; margin-top:4px; white-space:pre-wrap; max-height:10em; overflow:auto; }
+    /* add a video */
+    .vd-add { display:grid; gap:var(--sp-2); padding:var(--sp-3) var(--sp-4); } .vd-add h2 { margin:0; font-size:var(--fs-callout); } .vd-addr { display:flex; gap:var(--sp-2); } .vd-addr input { flex:1 1 auto; } .vd-addr button { flex:none; min-width:72px; }
+    .vd-off { display:flex; flex-wrap:wrap; gap:var(--sp-2); align-items:center; } .vd-off p { flex-basis:100%; } .vd-tip { line-height:1.5; max-width:78ch; } .vd-add .vd-tip, .vd-st { font-size:var(--fs-foot); }
+    /* more options */
+    #vdoptb { display:grid; gap:var(--sp-5); padding-bottom:var(--sp-2); min-width:0; } #vdoptb > section { display:grid; gap:var(--sp-2); min-width:0; scroll-margin-top:calc(var(--tb-h) + 12px); } #vdoptb h3 { margin:0; font-size:var(--fs-callout); }
+    .vd-mode { display:grid; gap:0 var(--sp-5); grid-template-columns:repeat(auto-fit, minmax(min(100%, 320px), 1fr)); } .vd-tools, .vd-fam { list-style:none; padding:0; display:grid; } .vd-tools li, .vd-fam li { display:flex; align-items:center; gap:var(--sp-2) var(--sp-4); min-height:44px; border-bottom:1px solid var(--line); min-width:0; } .vd-tools li:last-child, .vd-fam li:last-child { border-bottom:0; }
+    .vd-tools li > span, .vd-fam li > :first-child { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; } .vd-tools a { display:inline-flex; align-items:center; min-height:40px; font-weight:600; } .vp-filt .chip { gap:6px; } .vd-ms1 { display:grid; gap:var(--sp-3); }
+    /* the tools: the picture, and what to do next to it (below it on a tablet or phone) */
+    .vd-back { display:inline-flex; align-items:center; gap:4px; min-height:36px; justify-self:start; color:var(--ink-2); font-weight:600; font-size:var(--fs-foot); text-decoration:none; } .vd-back svg { width:16px; height:16px; transform:rotate(180deg); }
+    .vd-tool { gap:var(--sp-2); } .vd-for { color:var(--ink-2); font-size:var(--fs-callout); overflow-wrap:anywhere; }
+    .vd .vd-steps { list-style:none; padding:0; display:flex; flex-wrap:wrap; gap:4px var(--sp-4); font-size:var(--fs-foot); color:var(--ink-2); } .vd-steps li { display:flex; align-items:center; gap:7px; } .vd-steps i { display:grid; place-items:center; width:24px; height:24px; border-radius:50%; border:2px solid var(--line-strong); font:700 12px/1 var(--font); }
+    .vd-steps .on { color:var(--ink); font-weight:600; } .vd-steps .on i { background:var(--accent-fill); border-color:var(--accent-fill); color:var(--on-accent); } .vd-steps .done i { background:var(--good); border-color:var(--good); color:var(--surface); } .vd-steps svg { width:14px; height:14px; }
+    .vd-work { display:grid; grid-template-columns:minmax(0, 1fr); gap:var(--sp-3); align-items:start; } .vd-do { display:grid; gap:var(--sp-3); min-width:0; padding:var(--sp-3) var(--sp-4); } .vd-do h2 { margin:0; font-size:var(--fs-callout); } .vd-big { font-size:var(--fs-callout); line-height:1.45; max-width:62ch; }
+    @media (min-width: 1100px) { .vd-work:has(> .vd-see:not([hidden])) { grid-template-columns:minmax(0, 1fr) 340px; } .vd-see { position:sticky; top:calc(var(--tb-h) + 12px); } }
+    @media (max-width: 1099px) and (min-height: 600px) { .vd-see.stick { position:sticky; top:var(--tb-h); z-index:3; margin:0 calc(-1 * var(--sp-2)); padding:var(--sp-2) var(--sp-2) var(--sp-1); background:var(--bg); } }
+    .vd-wrap { position:relative; min-width:0; } .vd-canvas { display:block; width:100%; border-radius:var(--r-p); background:#1b2330; user-select:none; -webkit-user-select:none; } .vd-canvas:focus-visible { outline:2px solid var(--accent); outline-offset:2px; } .vd-draw { touch-action:none; cursor:crosshair; }
+    .vd-lens { position:absolute; top:8px; display:none; border:2px solid #fff; border-radius:var(--r-p); pointer-events:none; box-shadow:0 2px 12px rgba(0, 0, 0, .6); }
+    .vd .vd-live { display:flex; gap:var(--sp-2); align-items:flex-start; margin-top:var(--sp-2); padding:var(--sp-2) var(--sp-3); border-radius:var(--r-p); background:var(--surface-2); line-height:1.45; min-height:calc(2.9em + var(--sp-2) * 2); } .vd-live svg { flex:none; width:18px; height:18px; margin-top:1px; }
+    .vd-live.good { background:color-mix(in srgb, var(--good) 13%, var(--surface)); } .vd-live.good svg { color:var(--good); } .vd-live:is(.check, .bad) { background:var(--caution-tint); } .vd-live:is(.check, .bad) svg { color:var(--caution); }
+    .vd-v { display:grid; gap:4px; padding:var(--sp-2) var(--sp-3); border-radius:var(--r-p); border:1px solid var(--line); line-height:1.45; max-width:860px; } .vd-vt { display:flex; gap:6px; align-items:center; } .vd-vt svg { width:16px; height:16px; flex:none; } .vd-v ul { padding-left:18px; }
+    .vd-v.good { border-color:color-mix(in srgb, var(--good) 45%, transparent); background:color-mix(in srgb, var(--good) 8%, transparent); } .vd-v.good .vd-vt svg { color:var(--good); } .vd-v:is(.check, .bad) { border-color:var(--caution-line); background:var(--caution-tint); } .vd-v:is(.check, .bad) .vd-vt svg { color:var(--caution); }
+    .vd-tags { display:flex; flex-wrap:wrap; gap:4px; } .vd-tags span { padding:1px 8px; border-radius:99px; border:1px solid var(--line-strong); font-size:var(--fs-cap); font-variant-numeric:tabular-nums; white-space:nowrap; } .vd-tags .good { border-color:color-mix(in srgb, var(--good) 45%, transparent); } .vd-tags .warn { border-color:var(--caution-line); color:var(--caution); } .vd-tags :is(.bad, .out) { border-color:color-mix(in srgb, var(--bad) 55%, transparent); color:var(--bad); } .vd-tags .out { border-style:dashed; }
+    .vd-when { display:inline-flex; align-items:center; gap:6px; color:var(--ink-2); min-width:0; max-width:100%; } .vd-when select { min-width:0; } .vd-when input { width:76px; }
+    /* the map of the field: pick the line you see in the picture */
+    .vd-pick { display:grid; gap:var(--sp-3); } .vd-map { position:relative; max-width:460px; } .vd-map svg:not(button svg) { display:block; width:100%; background:#1b2330; border-radius:var(--r-p); transition:transform .25s var(--ease); } .vd-map.turned > svg { transform:rotate(180deg); }
+    .vd-map g { cursor:pointer; } .vd-map .hit { stroke:transparent; stroke-width:170; } .vd-map .ln { stroke-width:20; stroke-linecap:round; opacity:.9; } .vd-map g:hover .ln { stroke-width:32; } .vd-map g.on .ln { stroke-width:44; opacity:1; } .vd-map g.set .ln { stroke-dasharray:70 40; }
+    .vd-map button { position:absolute; right:6px; bottom:6px; width:36px; height:36px; padding:0; } @media (min-width: 640px) and (max-width: 1099px) { .vd-pick { grid-template-columns:minmax(0, 1.2fr) minmax(0, 1fr); align-items:start; } }
+    .vd-lines { display:flex; flex-wrap:wrap; gap:6px; } .vd-lines .chip { display:inline-flex; text-align:left; align-items:center; gap:6px; min-height:34px; font-size:var(--fs-foot); } .vd-lines .chip input { margin:0; } .vd-lines i, .vd-ri i { flex:none; width:12px; height:12px; border-radius:3px; box-shadow:0 0 0 1px var(--line-strong); } .vd-lines > span { display:inline-flex; align-items:center; } .vd-lines .chip.out { border-style:dashed; color:var(--bad); } .vd-lines .chip svg { width:13px; height:13px; }
+    .vd-x { flex:none; display:inline-grid; place-items:center; width:34px; min-height:34px; padding:0; background:none; border-color:transparent; } .vd-x svg { width:15px; height:15px; } .vd-x[aria-pressed=true] { border-color:var(--accent); background:var(--accent-tint); }
+    #rlist { display:grid; gap:4px; } .vd-ri { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:2px; border-radius:var(--r-s); } .vd-ri.on { background:var(--accent-tint); } .vd-ri > span { flex:1 1 0; min-width:0; } .vd-ri select { flex:1 1 104px; min-width:0; } .vd-ri input:not([type=checkbox]) { flex:1 1 84px; width:84px; } .vd-ri .vd-chk { flex-basis:100%; }
+    .vd-sug { display:grid; gap:4px; padding:var(--sp-2); border:1px dashed var(--line-strong); border-radius:var(--r-p); }
+    @media (pointer: coarse) { .vd-lines .chip, .vd-x, .vd-link, .vd-more > summary, .vd-sub > summary, .vd-back, .vd select, .vd input:not([type=checkbox], [type=radio]), .vd-chk, .vd-addr button { min-height:44px; } .vd-x, .vd-map button { width:44px; } .vd-map button { height:44px; } .vd-ti a { display:inline-block; padding:3px 0; } .vd-chk input { width:22px; height:22px; } }
+    @media (max-width: 760px) { .vd > .vd-h1, .vd-tool > h1 { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
+      .vd-row { padding:var(--sp-3) var(--sp-3) 0; } .vd-more { margin:0 calc(-1 * var(--sp-3)); } .vd-more > summary { padding:0 var(--sp-3); } .vd-moreb { padding:var(--sp-1) var(--sp-3) var(--sp-3); } .vd-add, .vd-do { padding:var(--sp-3); } .vd-th { width:84px; } .vd-hd { gap:var(--sp-3); }
+      .vd-kv { grid-template-columns:minmax(0, 1fr); gap:0; } .vd-kv > div { display:block; padding:4px 0; } .vd-row .actrow > .primary { flex:1 1 auto; }
+      .vd-row.now .vd-hd:has(+ .vd-cam .vd-pic) { grid-template-columns:minmax(0, 1fr); } .vd-row.now .vd-hd:has(+ .vd-cam .vd-pic) > .vd-th { display:none; } .vd-row.now .vd-main { gap:var(--sp-2); } .vd-look > .vd-say { font-size:var(--fs-foot); } .vd .vd-q { text-wrap:wrap; } }
+    @media (prefers-reduced-motion: reduce) { .vd-spin { animation-duration:2.5s; } .vd-map > svg { transition:none; } }`;
 })();

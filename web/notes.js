@@ -1,6 +1,6 @@
 "use strict";
 // notes.js: scouting notes: the Notes page (#/<ev>/notes), and the same list on a team's and a match's page (CS.notes.mount);
-// and proposing a robot identity fix on the match page. Both talk to server/routers/scouting.py through CS.app (session + CSRF):
+// and saying which robot is really which on the match page ("Wrong team?"). Both talk to server/routers/scouting.py through CS.app (session + CSRF):
 //   notes   GET/POST events/<ev>/notes, PATCH/DELETE notes/<id>, POST notes/<id>/restore
 //   fixes   GET events/<ev>/overrides, PUT/DELETE events/<ev>/overrides/<match>, POST events/<ev>/override-requests/<id>/approve|reject
 // Roles (the server enforces them; these checks only hide controls): viewers read; scouts add notes, edit / delete their
@@ -22,17 +22,20 @@
   .nt-nh { margin: 0; font-size: var(--fs-callout); }
   .nt-about { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); align-items: center; } .nt-about:empty { display: none; }
   .nt-about label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; } .nt-about select { min-height: 34px; min-width: 0; max-width: 100%; font-size: 16px; text-overflow: ellipsis; }
-  .nt-about #ntTeam { width: 12em; } @media (max-width: 600px) { .nt-all .nt-nh, .nt-all .nt-about label > span { display: none; } .nt-about #ntTeam { width: min(11em, calc(100vw - 200px)); } }
+  .nt-step { display: inline-flex; } .nt-step button { width: 40px; min-height: 40px; padding: 0; display: grid; place-items: center; } .nt-step button svg { width: 18px; height: 18px; } .nt-step button:first-child { border-radius: var(--r-s) 0 0 var(--r-s); border-right: 0; } .nt-step button:last-child { border-radius: 0 var(--r-s) var(--r-s) 0; border-left: 0; } .nt-step select { border-radius: 0; min-height: 40px; font-weight: 600; }
+  .nt-about #ntTeam { flex: 1 1 8em; width: 9em; min-width: 0; min-height: 40px; font-size: 16px; } .nt-about .nt-hint { flex: 1 1 100%; margin: 0; font-size: var(--fs-foot); color: var(--ink-2); }
+  .nt-all .nt-who { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); flex: 1 1 100%; } .nt-all .nt-who .chip { min-height: 48px; border-radius: var(--r-s); font-family: var(--font-num); font-stretch: var(--num-stretch); font-size: 19px; font-weight: 700; justify-content: center; text-align: center; } .nt-about > .chip { min-height: 40px; border-radius: var(--r-s); }
+  .nt-all .nt-who .chip.red { border-color: var(--red); } .nt-all .nt-who .chip.blue { border-color: var(--blue); } .nt-all .nt-who .chip.red.on { background: var(--red-fill); color: #fff; } .nt-all .nt-who .chip.blue.on { background: var(--blue-fill); color: #fff; } .nt-all .nt-who .chip.on::before { background: #fff; }
+  @media (max-width: 999px) { .nt-all .nt-nh { display: none; } .nt-all #ntAdd { flex: 1 1 100%; min-height: 48px; } .nt-all .nt-form { margin-top: 0; } .nt-all .nt-cnt:empty { display: none; } }
   .nt-who, .nt-tags { display: flex; flex-wrap: wrap; gap: 6px; } .nt-who .chip { font-variant-numeric: tabular-nums; }
   .nt-who .chip.red::before, .nt-who .chip.blue::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--red); } .nt-who .chip.blue::before { background: var(--blue); }
   .nt-qt { display: inline-block; margin-right: 6px; padding: 0 7px; border-radius: var(--r-tag); border: 1px solid var(--line-strong); font-size: var(--fs-foot); font-weight: 600; color: var(--ink); }
   .nt-qt.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); } .nt-qt.good { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, var(--line)); }
-  .nt-find { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-bottom: var(--sp-2); } .nt-find #ntQ { flex: 1 1 220px; min-width: 0; font-size: 16px; } .nt-find .nt-tools { margin-left: 0; }
-  .nt-find button { display: inline-flex; align-items: center; gap: 6px; } .nt-find svg { width: 16px; height: 16px; }
-  @media (min-width: 700px) { .nt-i { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--sp-3); } .nt-i > form, .nt-i > .nt-m { grid-column: 1; } .nt-i > .nt-a { grid-area: 1 / 2 / 3; align-self: start; margin-top: 0; flex-wrap: nowrap; } .nt-i > form { grid-column: 1 / -1; } }
-  @media (min-width: 1000px) { .nt-all { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); column-gap: var(--sp-5); align-items: start; } .nt-all > .nt-head { grid-column: 1 / -1; }
+  .nt-find { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-bottom: var(--sp-2); } .nt-find #ntQ { flex: 1 1 220px; min-width: 0; font-size: 16px; } .nt-all .nt-tools { margin-left: 0; }
+  @media (min-width: 700px) { .nt-i { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--sp-3); } .nt-i > .nt-t, .nt-i > .nt-m { grid-column: 1; } .nt-i > .nt-a { grid-area: 1 / 2 / 3; align-self: start; margin-top: 0; flex-wrap: nowrap; } .nt-i > form { grid-column: 1 / -1; } }
+  @media (min-width: 1000px) { .nt-all { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); column-gap: var(--sp-5); align-items: start; }
     .nt-all > .nt-new { position: sticky; top: calc(var(--tb-h) + 12px); } .nt-all .nt-find { margin-top: 2px; } }
-  @media (pointer: coarse) { .nt-about select, .nt-find button, .nt-find #ntQ, .nt-new button[type=submit] { min-height: 44px; } .nt-a button { min-height: 40px; padding: 2px 14px; } }
+  @media (pointer: coarse) { .nt-about select, .nt-step button, .nt-about #ntTeam, .nt-find #ntQ, .nt-new button[type=submit] { min-height: 44px; } .nt-step button { width: 44px; } .nt-a button { min-height: 40px; padding: 2px 14px; } }
   .nt-list { list-style: none; margin: 0; padding: 0; display: grid; }
   .nt-i { padding: var(--sp-3) 0; border-top: 1px solid var(--line); min-width: 0; }
   .nt-i:first-child { border-top: 0; padding-top: var(--sp-1); }
@@ -108,8 +111,8 @@
   const QUIET = { quiet: true };
   // processing paused on the server (app.js CS.processing): the worker won't re-label anything until it's back on
   const paused = () => !!(CS.processing && CS.processing.paused);
-  const relabel = () => paused() ? "Processing is paused on the server, so this match is re-labelled only once an admin turns processing back on."
-    : "The worker re-labels this match on its next pass (usually within a few minutes).";
+  const relabel = () => paused() ? "Processing is paused on the server, so this match gets the right numbers once an admin turns processing back on."
+    : "The server puts the right numbers on this match within a few minutes.";
   const cntCls = n => n > NOTE_MAX ? "nt-cnt over" : n > NOTE_MAX - 200 ? "nt-cnt warn" : "nt-cnt";
 
   // ================================================================ every note of an event: one request, shared by every page
@@ -184,7 +187,7 @@
   addEventListener("hashchange", () => { if (CS.platform && CS.session && !CS.user) { for (const ev in NS) delete NS[ev]; try { Object.keys(localStorage).filter(k => /^cs:note(s|draft):/.test(k)).forEach(k => localStorage.removeItem(k)); } catch (e) { } } });
 
   // ---- quick tags: words at the start of a note ("Broke, Tippy: chain came off"), so they stay plain text everywhere
-  const TAGS = ["Broke", "Fixed", "Defends", "Fast", "Tippy", "Good driver"], TAG_CLS = { Broke: "bad", Tippy: "bad", Fixed: "good" };
+  const TAGS = ["Broke", "Fixed", "Defends", "Fast", "Tippy", "Good driver", "No show"], TAG_CLS = { Broke: "bad", Tippy: "bad", "No show": "bad", Fixed: "good" };
   const TAG_RE = new RegExp(`^((?:${TAGS.join("|")})(?:, (?:${TAGS.join("|")}))*)(?:: |:?$)`);
   const parseTags = t => { const m = TAG_RE.exec(String(t || "").split("\n")[0]); return m ? { tags: m[1].split(", "), text: t.slice(m[0].length) } : { tags: [], text: t || "" }; };
   CS.noteTags = parseTags;
@@ -197,6 +200,14 @@
       : ((e && e.matches) || []).map(m => ({ key: m.key, short: m.short || shortKey(m.key), t: m.time, played: !!m.winner || m.state === "done", red: (m.red && m.red.teams) || [], blue: (m.blue && m.blue.teams) || [] }));
     return { ms, by: Object.fromEntries(ms.map(m => [m.key, m])), names: Object.fromEntries(((e && e.teams) || []).map(t => [t.key, t.nickname || ""])), name: (e && (e.short_name || e.name)) || ev };
   }
+  /** the match a scout in the stands is watching: the one on the field, else the one that just ended, else the next one soon; "" = none */
+  function matchNow(ms, now = Date.now() / 1000) {
+    const l = ms.filter(m => m.t).sort((a, b) => a.t - b.t), next = l.find(m => !m.played), last = l.filter(m => m.played).pop();
+    if (next && next.t - now < 90 && now - next.t < 1800) return next.key;
+    if (last && now - last.t < 1800) return last.key;
+    return next && next.t - now < 3600 && now - next.t < 1800 ? next.key : "";
+  }
+  CS.matchNow = matchNow;
   // what was typed and not added yet, also over a reload (a note must not get lost in the seconds a dead connection takes)
   const dkey = k => "cs:notedraft:" + k;
   function draft(k, o) { const c = lsGet(dkey(k), null); return c && c.uid === uid() && Date.now() - c.at < 2 * 86400000 ? { ...o, text: String(c.text || ""), tags: (c.tags || []).filter(t => TAGS.includes(t)), ...(o.team ? {} : { team: c.team || "" }), ...(o.match ? {} : { match: c.match || "", auto: !!c.auto }) } : o; }
@@ -221,17 +232,17 @@
     const short = k => S.F && S.F.by[k] ? S.F.by[k].short : shortKey(k), nick = t => (S.F && S.F.names[t]) || "";
 
     const removedBox = CS.can("strategist") ? `<label class="nt-tools"><input type="checkbox" id="ntRm"> show hidden and deleted</label>` : "";
-    el.innerHTML = `<div class="mv-sh nt-head"><h2 id="${hid}">${all ? "All notes" : "Notes"}</h2><span class="muted small nt-n" role="status"></span>${CS.help(help, "About notes")}
-        ${all ? "" : removedBox}</div>
+    const head = `<div class="mv-sh nt-head"><h2 id="${hid}">${all ? "All notes" : "Notes"}</h2><span class="muted small nt-n" role="status"></span>${CS.help(help, "About notes")}${all ? "" : removedBox}</div>`;
+    el.innerHTML = `${all ? "" : head}
       ${!CS.can("scout") ? `<div class="nt-ro nt-new">Read-only: scouts, strategists and admins can write notes.</div>` : locked() ? `<div class="nt-ro nt-new">Read-only right now: an admin turned on lockdown.</div>`
         : `<form class="nt-form nt-new" id="ntNew">${all ? `<h3 class="nt-nh">New note</h3>` : ""}<div class="nt-about"></div>
           <div class="nt-tags" role="group" aria-label="Quick tags">${TAGS.map(t => `<button type="button" class="chip" data-tag="${t}" aria-pressed="false">${t}</button>`).join("")}</div>
           <label class="vh" for="ntText">New note</label>
           <textarea class="nt-ta" id="ntText" maxlength="${NOTE_MAX}" placeholder="${match ? "What happened in this match that the numbers don't show?" : "What did you see? Drive, intake, defense, breakdowns…"}"></textarea>
-          <div class="nt-row"><span class="nt-cnt nt-grow" id="ntCnt" aria-live="polite"></span><button type="submit" class="primary" id="ntAdd">Add note</button></div></form>`}
-      <div class="nt-list-w"><div class="nt-msg" role="status" aria-live="polite"></div>
-        ${all ? `<div class="nt-find"><input class="csin" type="search" id="ntQ" placeholder="Search: a team, Q12, a word, a name" aria-label="Search notes" autocomplete="off" spellcheck="false" enterkeyhint="search" value="${H(S.q)}">
-          <button type="button" id="ntCopy">${CS.icon("copy")}<span>Copy all</span></button>${CS.csv ? `<button type="button" id="ntCsv">Spreadsheet</button>` : ""}${removedBox}</div>` : ""}<div class="nt-body"></div></div>`;
+          <div class="nt-row"><span class="nt-cnt nt-grow" id="ntCnt" aria-live="polite"></span><button type="submit" class="primary" id="ntAdd">Add note</button></div>${all ? `<div class="nt-msg" role="status" aria-live="polite"></div>` : ""}</form>`}
+      ${all ? "" : `<div class="nt-msg" role="status" aria-live="polite"></div>`}<div class="nt-list-w">${all ? head : ""}
+        ${all ? `<div class="nt-find"><input class="csin" type="search" id="ntQ" placeholder="Search: a team, Q12, a word, a name" aria-label="Search notes" autocomplete="off" spellcheck="false" enterkeyhint="search" value="${H(S.q)}"></div>` : ""}<div class="nt-body"></div>
+        ${all ? `${CS.can("scout") && !locked() ? "" : `<div class="nt-msg" role="status" aria-live="polite"></div>`}<div class="actrow"><button type="button" id="ntCopy">${CS.icon("copy")}Copy all</button><button type="button" id="ntCsv">Spreadsheet</button>${removedBox}</div>` : ""}</div>`;
     const $ = q => el.querySelector(q);
 
     // ---- writing
@@ -241,14 +252,18 @@
       const ms = S.F ? S.F.ms.filter(m => !team || m.red.includes(team) || m.blue.includes(team)) : [];
       const opts = l => l.map(m => `<option value="${H(m.key)}"${D.match === m.key ? " selected" : ""}>${H(m.short)}</option>`).join("");
       const done = ms.filter(m => m.played).sort((a, b) => (b.t || 0) - (a.t || 0)), next = ms.filter(m => !m.played).sort((a, b) => (a.t || 0) - (b.t || 0));
-      const pickM = match || !ms.length ? "" : `<label><span class="small muted">Match</span><select id="ntMatch"><option value="">No match</option>${done.length ? `<optgroup label="Played">${opts(done)}</optgroup>` : ""}${next.length ? `<optgroup label="Coming up">${opts(next)}</optgroup>` : ""}</select></label>`;
+      const sel = `<select id="ntMatch" aria-label="Which match"><option value="">No match</option>${next.length && done.length && all && D.match && !S.F.by[D.match].played ? `<optgroup label="Coming up">${opts(next)}</optgroup><optgroup label="Played">${opts(done)}</optgroup>` : `${done.length ? `<optgroup label="Played">${opts(done)}</optgroup>` : ""}${next.length ? `<optgroup label="Coming up">${opts(next)}</optgroup>` : ""}`}</select>`;
+      const pickM = match || !ms.length ? "" : all ? `<span class="nt-step"><button type="button" data-step="-1" aria-label="The match before">${CS.icon("chevL")}</button>${sel}<button type="button" data-step="1" aria-label="The next match">${CS.icon("chevR")}</button></span>` : `<label>${sel}</label>`;
       // a match: its six robots are one tap away; no match: any team of the event
-      const m = !team && S.F && S.F.by[D.match], six = m ? [...m.red.map(t => [t, "red"]), ...m.blue.map(t => [t, "blue"])] : (opt.teams || []).map(t => [t, ""]);
-      const pickT = team ? "" : six.length && (match || m) ? `<div class="nt-who" role="group" aria-label="About which robot"><button type="button" class="chip" data-who="">Whole match</button>${six.map(([t, a]) => `<button type="button" class="chip ${a}" data-who="${H(t)}" title="${H(nick(t))}">${H(num(t))}</button>`).join("")}</div>`
-        : all && S.F ? `<label><span class="small muted">Team</span><select id="ntTeam"><option value="">No team</option>${Object.keys(S.F.names).sort((a, b) => num(a) - num(b)).map(t => `<option value="${H(t)}"${D.team === t ? " selected" : ""}>${H(num(t))} ${H(nick(t))}</option>`).join("")}</select></label>` : "";
+      const WHOLE = `<button type="button" class="chip" data-who="">Whole match</button>`, m = !team && S.F && S.F.by[D.match], six = m ? [...m.red.map(t => [t, "red"]), ...m.blue.map(t => [t, "blue"])] : (opt.teams || []).map(t => [t, ""]);
+      const pickT = team ? "" : six.length && (match || m) ? `${all ? WHOLE : ""}<div class="nt-who" role="group" aria-label="About which robot">${all ? "" : WHOLE}${six.map(([t, a]) => `<button type="button" class="chip ${a}" data-who="${H(t)}" title="${H(nick(t))}">${H(num(t))}</button>`).join("")}</div>`
+        : all && S.F ? `<input id="ntTeam" class="csin" inputmode="numeric" list="ntTl" autocomplete="off" placeholder="Team number" aria-label="Which team" value="${H(num(D.team))}"><datalist id="ntTl">${Object.keys(S.F.names).map(t => `<option value="${H(num(t))}">${H(nick(t))}</option>`).join("")}</datalist><p class="nt-hint" id="ntTn">${H(nick(D.team))}</p>` : "";
       $(".nt-about").innerHTML = pickM + pickT;
       const sm = $("#ntMatch"); if (sm) sm.onchange = () => { D.match = sm.value; D.auto = false; if (!team && D.match && !(S.F.by[D.match].red.concat(S.F.by[D.match].blue)).includes(D.team)) D.team = ""; drawAbout(); keepDraft(dk, D); const x = $("#ntMatch"); if (x) x.focus(); };
-      const st = $("#ntTeam"); if (st) st.onchange = () => { D.team = st.value; keepDraft(dk, D); };
+      const st = $("#ntTeam"); if (st) st.oninput = () => { const n = (/\d{1,5}/.exec(st.value) || [""])[0], k = "frc" + n; D.team = n && k in S.F.names ? k : ""; $("#ntTn").textContent = D.team ? nick(k) : n.length > 3 ? `${n} isn't at this event` : ""; paintForm(); };
+      // one match earlier or later, in playing order; from "No match": the newest one
+      el.querySelectorAll("[data-step]").forEach(b => { const l = [...ms].sort((x, y) => (x.t || 0) - (y.t || 0)), i = l.findIndex(x => x.key === D.match), j = i < 0 ? Math.max(0, done.length ? l.indexOf(done[0]) : 0) : i + +b.dataset.step; b.disabled = i >= 0 && !l[j];
+        b.onclick = () => { D.match = l[j].key; D.auto = false; if (!l[j].red.concat(l[j].blue).includes(D.team)) D.team = ""; drawAbout(); keepDraft(dk, D); const x = el.querySelector(`[data-step="${b.dataset.step}"]`); if (x) x.focus({ preventScroll: true }); }; });
       const who = () => el.querySelectorAll("[data-who]").forEach(b => { const on = D.team === b.dataset.who; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
       el.querySelectorAll("[data-who]").forEach(b => b.onclick = () => { D.team = b.dataset.who; who(); keepDraft(dk, D); }); who();
     }
@@ -276,14 +291,18 @@
         const body = { text }; if (team || D.team) body.team = team || D.team; if (match || D.match) body.match = match || D.match;
         try {
           const r = await CS.notesAdd(ev, body);
+          const what = all ? [num(D.team), D.match && short(D.match)].filter(Boolean).join(" in ") : "";
           Object.assign(D, { text: "", tags: [], team: team || (D.match ? "" : D.team), match: match || (D.auto ? "" : D.match), auto: false }); ta.value = "";
-          drawAbout(); msg("ok", r && r.queued ? QMSG() : "Note added.");
+          drawAbout(); msg("ok", r && r.queued ? QMSG() : what ? `Added: ${what}.` : "Note added.");
         } catch (x) { msg("err", errMsg(x)); }
         clearTimeout(slow); S.busy = false; paintForm();
       };
       paintForm(); drawAbout();
     }
-    if (f || all) field(ev).then(F => { S.F = F; if (el.isConnected) { drawAbout(); drawList(); } });
+    if (f || all) field(ev).then(F => { S.F = F; if (!el.isConnected) return;
+      const asked = "frc" + S.q;                              // #/<ev>/notes/<team>: a new note is about that team; else the match on the field, its robots one tap away
+      if (all && f && !D.text && !D.tags.length && !D.team && !D.match) { if (asked in F.names) D.team = asked; else D.match = matchNow(F.ms); }
+      drawAbout(); drawList(); });
 
     // ---- reading
     function msg(kind, text, undo) {
@@ -432,18 +451,18 @@
       // an applied fix the page doesn't show yet: the worker hasn't re-labelled the match (MATCH-13)
       const lag = cur ? ["red", "blue"].flatMap(a => Object.entries(cur[a] || {}).map(([i, k]) => ({ t: tracks.find(x => String(x.idx) === i), k })))
         .filter(x => x.t && x.k && x.t.team !== x.k) : [];
-      el.innerHTML = `<div class="idfx" role="group" aria-labelledby="idfxH"><h3 id="idfxH">Fix a robot's team ${CS.help(`<span class="hl">If a robot is labelled with the wrong team, pick the team it really is. Choosing a team that another robot of the alliance has swaps the two.</span><span class="hl">${direct() ? `Your fix is applied right away. ${paused() ? "Processing is paused on the server, so the worker re-labels this match (and re-checks the rest of the event) once an admin turns it back on." : "The worker re-labels this match (and re-checks the rest of the event) on its next pass, usually within a few minutes."}` : `A strategist or admin approves scouts' fixes in Identity fixes; then the worker re-labels this match on its next pass${paused() ? " (processing is paused on the server right now)" : ""}.`}</span><span class="hl">Use the video: the team number is on the bumpers. Fixed robots show a "manual" tag in Robots.</span>`, "How identity fixes work")}</h3>
+      el.innerHTML = `<div class="idfx" role="group" aria-labelledby="idfxH"><h3 id="idfxH">Fix a robot's team ${CS.help(`<span class="hl">If a robot is labelled with the wrong team, pick the team it really is. Choosing a team that another robot of the alliance has swaps the two.</span><span class="hl">${direct() ? `Your fix is applied right away. ${paused() ? "Processing is paused on the server, so this match (and the rest of the event) is updated once an admin turns it back on." : "The server puts it on this match (and checks the rest of the event again) within a few minutes."}` : `A strategist or admin says yes to scouts' fixes on the Check robots page; then the server puts the right numbers on this match${paused() ? " (processing is paused on the server right now)" : ""}.`}</span><span class="hl">Use the video: the team number is on the bumpers. Fixed robots show a "manual" tag in Robots.</span>`, "How fixing a robot works")}</h3>
         ${lk ? `<div class="nt-ro">Read-only right now: an admin turned on lockdown.</div>` : ""}
         <div class="idfx-g">${["red", "blue"].map(a => `<fieldset class="${a}"><legend>${a === "red" ? "Red" : "Blue"}</legend>${tracks.filter(t => t.alliance === a).map(row).join("")}</fieldset>`).join("")}</div>
         ${cur || pend.length || qf.length ? `<div class="idfx-p">
           ${qf.map(it => `<div><span><b>Waiting to send:</b> ${it.method === "DELETE" ? "clear this match's fixes" : sideTxt(it.body)} <span class="nt-tag warn" title="${H(QMSG())}">saved here</span></span></div>`).join("")}
-          ${cur ? `<div><span><b>Applied for this match:</b> ${sideTxt(cur)}${lag.length ? ` <span class="nt-tag warn" title="${H(relabel())}">not re-labelled yet</span>` : ""}</span>${lk ? "" : `<button type="button" data-clear>${direct() ? "Clear fixes" : "Ask to clear"}</button>`}</div>
+          ${cur ? `<div><span><b>Applied for this match:</b> ${sideTxt(cur)}${lag.length ? ` <span class="nt-tag warn" title="${H(relabel())}">not on the page yet</span>` : ""}</span>${lk ? "" : `<button type="button" data-clear>${direct() ? "Clear fixes" : "Ask to clear"}</button>`}</div>
             ${lag.length ? `<div class="muted">This page still shows the old labels (${lag.map(x => `${H(x.t.label)} will show as ${H(num(x.k))}`).join(", ")}). ${H(relabel())}</div>` : ""}` : ""}
           ${pend.map(p => `<div data-rid="${H(p.id)}"><span><b>Waiting for review:</b> ${sideTxt(p.data)} · ${H(name(p.by))}, <span title="${H(full(p.at))}">${H(when(p.at))}</span>${p.stale ? ' <span class="nt-tag warn" title="the applied fixes changed since this was requested">changed since</span>' : ""}</span>
             ${lk ? "" : CS.can("strategist") ? `<button type="button" class="primary" data-dec="approve">Approve</button><button type="button" data-dec="reject">Reject</button>`
               : p.by && p.by.id === me() ? `<button type="button" data-dec="reject">Withdraw</button>` : ""}</div>`).join("")}</div>` : ""}
         <div class="acts"><button type="button" class="primary" data-send${n && !lk && !S.busy ? "" : " disabled"}>${S.busy ? "Sending…" : direct() ? "Apply fix" : "Send for review"}${n && !S.busy ? ` (${n})` : ""}</button>
-          <button type="button" data-close>Close</button>${CS.can("strategist") ? `<a href="#/${H(ev)}/fixes">Identity fixes queue</a>` : ""}</div>
+          <button type="button" data-close>Close</button>${CS.can("strategist") ? `<a href="#/${H(ev)}/fixes">Check robots</a>` : ""}</div>
         <div class="nt-msg${S.msg ? " " + S.msg[0] : ""}" role="status" aria-live="polite">${S.msg ? `<span>${S.msg[1]}</span>` : ""}</div>
         ${S.loadErr ? `<div class="nt-ro">${H(S.loadErr)}</div>` : ""}</div>`;
       wire();
@@ -471,7 +490,7 @@
     }
     async function submit(clear) {
       if (S.busy) return;
-      if (clear && !confirm(direct() ? "Remove every identity fix for this match?" : "Ask a strategist to remove every identity fix for this match?")) return;
+      if (clear && !await CS.ask({ title: direct() ? "Remove every fix for this match?" : "Ask a strategist to remove every fix for this match?", html: "", ok: direct() ? "Remove" : "Ask" })) return;
       S.busy = true; draw();          // (no second tap while it's being sent, MATCH-25)
       try {
         let r;
@@ -483,7 +502,7 @@
         }
         const queued = r && (r.status === "pending" || r.queued);
         S.msg = r && r.queued ? ["ok", `${H(QMSG())} Until then this match keeps its current labels.`, "queued"]
-          : queued ? ["ok", `Sent for review: a strategist or admin approves it in Identity fixes. Until then this match keeps its current labels.`]
+          : queued ? ["ok", `Sent for review: a strategist or admin says yes on the Check robots page. Until then this match keeps its current labels.`]
           : ["ok", clear ? `Fixes cleared. ${H(relabel())}` : `Fix applied. ${H(relabel())} Reload this page after that to see the new labels.`];
         // applied: the new teams are the baseline. Sent for review / waiting to send: back to the labels the page shows
         // (the request is listed above), so the button is off until something changes and a second tap can't file it

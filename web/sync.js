@@ -143,7 +143,10 @@
   S.isOffline = () => expired() || (S.mode === "client" ? !S.status || !S.status.online : NET.state !== "online");
 
   // ---- the signed-in user, remembered so the app still opens (read-only data + outbox) when the server can't be reached
-  S.rememberUser = u => { if (u && u.role) lsPut("cs:sync:user", JSON.stringify({ id: u.id, username: u.username, display_name: u.display_name, role: u.role })); };
+  S.rememberUser = u => {
+    if (S.mode === "browser" && lsGet(BYE)) return void S.bye().then(() => { if (!lsGet(BYE)) CS.reauth(); });      // (signed out here, the server hasn't heard it)
+    if (u && u.role) lsPut("cs:sync:user", JSON.stringify({ id: u.id, username: u.username, display_name: u.display_name, role: u.role }));
+  };
   S.forget = () => lsPut("cs:sync:user", null);
   S.offlineSession = () => {
     let u = null; try { u = JSON.parse(lsGet("cs:sync:user") || "null"); } catch (e) { }
@@ -187,6 +190,8 @@
     kvSet("saved", SAVED); coreTry = 0;
     idb("reads", "readwrite", s => s.clear()).catch(() => { });
     if (SW_OK && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: "clear-data" });
+    const n = document.getElementById("csnew"), a = document.getElementById("app"); if (n) n.remove();      // no answer from the server: the page of the account that just left goes at once
+    if (a && lsGet(BYE)) a.innerHTML = `<div class="empty" role="status"><b>Signed out on this device</b>The server can't be reached right now. You can sign in again when it's back.</div>`;
   };
 
   // ================================================================ connection state (browser mode)
@@ -197,11 +202,13 @@
       probeN = 0; clearTimeout(probeT);
       const n = pendingMine().length;
       if (!quiet) toast(n ? `Back online. Sending ${plural(n, "change")}…` : "Back online.", { kind: "good" });
-      if (CS.session && CS.session.offline) { if (window.CS && CS.reauth) CS.reauth(); }
+      if (SW_OK && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: "online" });
+      if (CS.session && CS.session.offline || cantReach()) { if (window.CS && CS.reauth) CS.reauth(); } else newer();
       flush(true); setTimeout(refreshSaved, 3000);
     } else {
       const writes = !!(CS.user && CS.user.role && CS.user.role !== "viewer"), wait = writes ? "; changes you make wait on this device" : "";
-      if (!quiet && was === "online") toast(st === "offline" ? `You're offline. Showing saved data${wait}.`
+      if (SW_OK && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: "lost" });
+      if (!quiet && was === "online" && CS.user && !lsGet(BYE)) toast(st === "offline" ? `You're offline. Showing saved data${wait}.`
         : `Can't reach the Cyber-Scout server. Showing saved data${wait}.`, { kind: "warn" });
       probeSoon();
     }
@@ -249,6 +256,19 @@
   }
   S.slow = slowLink;
   S.lost = () => markFail();
+  /** the page on screen shows a saved copy and newer numbers are here now (the slow answer came, or the server is back): draw it
+   *  again, or offer to when someone is in the middle of something */
+  let newT = 0, used = false, offered = false;
+  for (const t of ["click", "input"]) document.addEventListener(t, e => { if (e.target.closest && e.target.closest("#app")) used = true; }, true);
+  function newer() {
+    clearTimeout(newT);
+    newT = setTimeout(() => {
+      if (!(asof || young) || expired() || (CS.session && CS.session.offline)) return;       // (a cold start without the server: reauth draws it again)
+      const again = () => { NET.slow = false; if (CS.apiFresh) CS.apiFresh(); route(false); }, a = document.activeElement;
+      if (!used && !document.querySelector("dialog[open]") && !document.fullscreenElement && !(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return again();
+      if (!offered) { offered = true; toast("Newer numbers are here.", { action: "Show them", fn: again, ms: 15000 }); }
+    }, 500);
+  }
 
   // ---- "Saved copy · as of …" in the toolbar subtitle, per page
   function noteAsOf(at, slowOnly) {
@@ -295,7 +315,7 @@
   S.readInfo = path => RINFO.get(path) || null;
   // every page starts without one (setup.js wraps route() first; this wraps that)
   const prevRoute = route;
-  route = function (scroll) { takeKeyLink(); asof = young = null; paintAsOf(); drawBar(); venueCard(); return prevRoute(scroll); };
+  route = function (scroll) { takeKeyLink(); asof = young = null; if (scroll !== false) used = offered = false; paintAsOf(); drawBar(); venueCard(); return prevRoute(scroll); };
   /** #/connect?k=<connection key> (an invite link or QR code, and what the Client installer opens): keep the key in memory for the Connect page, which
    *  uses it once, and take it out of the address bar and history before any other code sees it. Runs before the
    *  route checks (a "?k=" segment isn't a page, and the sign-in redirect would drop it). */
@@ -310,7 +330,7 @@
 
   // ================================================================ CS.app: cached reads, queued writes
   const rawApp = CS.app;
-  const READ_OK = /^(events|sync\/events|events\/[^/?]+\/(notes\?[^#]*|picklists\/[\w-]+|overrides))$/;
+  const READ_OK = /^(events|sync\/events|events\/[^/?]+\/(notes\?[^#]*|picklists(\/[\w-]+)?|overrides))$/;
   const QUEUE_OK = [/^events\/[^/]+\/notes$/, /^notes\/\d+(\/restore)?$/, /^events\/[^/]+\/picklists\/[\w-]+$/,
     /^events\/[^/]+\/overrides\/[^/]+$/, /^events\/[^/]+\/override-requests\/[^/]+\/(approve|reject)$/];
   const INFLIGHT = new Set();       // keys of the changes on their way right now (the outbox leaves those alone)
@@ -318,12 +338,31 @@
   const away = e => netErr(e) || e.status === 401;
   const netErr = e => !e.status || e.status === 502 || e.status === 503 || e.status === 504 || !!(e.data && e.data.offline);
   const uidOf = u => u ? String(u.id ?? u.username ?? u.display_name ?? "") : "";
+  /** "Sign out" without a connection: this device forgets the account at once (setup.js) and the server hears it when it can be
+   *  reached again: before the next question who is signed in, so nobody is signed in again by themselves */
+  const BYE = "cs:bye";
+  let byeing = null;
+  S.bye = () => S.mode !== "browser" || !lsGet(BYE) ? Promise.resolve() : byeing || (byeing = rawApp("POST", "auth/logout", undefined, { timeout: 2500 })
+    .then(() => lsPut(BYE, null), e => { if (e.status === 401) lsPut(BYE, null); else if (netErr(e)) markFail(); }).finally(() => { byeing = null; }));
+  const modeKnown = S.ready;
+  Object.defineProperty(S, "ready", { get: () => modeKnown.then(m => S.bye().then(() => m)) });
+  // nobody signed in and no answer: setup.js says "Can't reach the Cyber-Scout server" (#retry). Keep asking, so it turns into the
+  // sign-in page by itself
+  const cantReach = () => !CS.user && !!document.getElementById("retry"), askWho = CS.refreshSession;
+  if (askWho) CS.refreshSession = async () => {
+    const s = await askWho();
+    if (!CS.session && S.mode === "browser") there(3000).then(() => { if (cantReach()) CS.reauth(); }, () => markFail());
+    return s;
+  };
   CS.app = async function (method, path, body, opts) {
     if (method === "GET") return read(path, () => rawApp(method, path, body, opts));
     const queueable = S.mode === "browser" && CS.platform && CS.user && QUEUE_OK.some(r => r.test(path));
     if (!queueable) {
+      const web = S.mode === "browser", login = web && /^auth\/(login|key-login)$/.test(path);
+      if (web && path === "auth/logout") { lsPut(BYE, "1"); return S.isOffline() ? null : S.bye(); }
+      if (login) await S.bye();
       try {
-        const d = await rawApp(method, path, body, opts);
+        const d = await orGone(rawApp(method, path, body, opts)); if (login) lsPut(BYE, null);
         if (S.mode === "client" && d && d.queued) { refresh(); if (!(opts && opts.quiet)) toast(S.queuedMsg(), { kind: "warn" }); }
         return d;
       } catch (e) { if (netErr(e) && !/^auth\//.test(path)) markFail(); throw e; }
@@ -359,20 +398,30 @@
     if (first.e) throw first.e;
     return first.d;
   };
+  /** does the server answer a small question? (one at a time for everybody who wants to know) */
+  let small = null;
+  const there = ms => small || (small = fetchT("app/v1/info", { cache: "no-store", credentials: "same-origin" }, ms).then(r => { if (r.status >= 500) throw new Error("no server"); setNet("online"); }).finally(() => { small = null; }));
+  /** something only the server can answer: waited for until it is known that the server is gone (over a dead Wi-Fi a request
+   *  hangs for half a minute). After 3 s (at once when it was gone before) a small question tells; a slow answer is waited for */
+  const orGone = net => S.mode !== "browser" ? net : new Promise((res, rej) => {
+    let over = false; const known = NET.state !== "online";
+    const t = setTimeout(() => there(known ? 2000 : 3000).catch(() => { if (over) return; markFail(); rej(Object.assign(new Error("The server can't be reached."), { data: { offline: true } })); }), known ? 0 : 3000);
+    net.then(res, rej).finally(() => { over = true; clearTimeout(t); });
+  });
   async function read(path, go) {
     if (!READ_OK.test(path)) {
-      try { return await go(); } catch (e) { if (netErr(e)) markFail(); throw e; }
+      try { return await orGone(go()); } catch (e) { if (netErr(e)) markFail(); throw e; }
     }
     const uid = uidOf(CS.user);
     const hit = await idb("reads", "readonly", s => s.get(path)).catch(() => null);
     const ok = hit && hit.uid === uid ? hit : null;
     const net = go().then(d => { if (S.mode === "browser") markOk(); if (!(RINFO.get(path) || {}).saved || S.mode !== "client" || !S.isOffline()) RINFO.set(path, { at: Date.now(), saved: false });
       idb("reads", "readwrite", s => s.put({ k: path, uid, d, at: Date.now() })).catch(() => { }); return d; });
-    if (!ok) return net.catch(e => { if (netErr(e)) markFail(); throw e; });
+    if (!ok) return orGone(net).catch(e => { if (netErr(e)) markFail(); throw e; });
     const page = /^events\/[^/?]+\//.test(path);     // the competition list (sidebar) doesn't make a page "as of"
     const asOf = slow => { RINFO.set(path, { at: ok.at, saved: true }); if (page) noteAsOf(ok.at, slow); };
-    if (expired() || (S.isOffline() && (S.mode === "client" || navigator.onLine === false))) { net.catch(() => { }); asOf(); return ok.d; }
-    const r = await Promise.race([net.then(d => ({ d }), e => ({ e })), sleep(4000).then(() => null)]);
+    if (S.isOffline()) { net.catch(() => { }); asOf(); return ok.d; }
+    const r = await Promise.race([net.then(d => ({ d }), e => ({ e })), sleep(NET.slow ? 1000 : 2500).then(() => null)]);
     if (!r) { net.catch(() => { }); asOf(true); slowLink(); return ok.d; }
     if (r.e) { if (!away(r.e)) throw r.e; if (netErr(r.e)) markFail(); asOf(); return ok.d; }
     return r.d;
@@ -496,9 +545,11 @@
     return it.state;
   }
   /** a picklist save was accepted: later queued saves of the same list made on top of it (same base_version, i.e.
-   *  offline after it) now build on the version it created instead of conflicting with it (CLIENT-2) */
+   *  offline after it) now build on the version it created instead of conflicting with it (CLIENT-2). Not when the server put
+   *  it together with someone else's list: then the later one is compared with what it was made from, so theirs stays. */
+  const plOwn = x => { x = x || {}; return JSON.stringify([[...(x.stars || [])].sort(), [...(x.dnp || [])].sort(), x.order || [], Object.entries(x.weights || {}).sort()]); };
   async function rebaseAfter(it, d) {
-    if (it.method !== "PUT" || !/\/picklists\//.test(it.path) || !d || d.version == null) return;
+    if (it.method !== "PUT" || !/\/picklists\//.test(it.path) || !d || d.version == null || plOwn(d.data) !== plOwn(it.body && it.body.data)) return;
     const base = it.body && it.body.base_version;
     for (const x of OB) if (x.path === it.path && x.seq > it.seq && x.body && x.state === "pending" && x.body.base_version === base) {
       x.body = Object.assign({}, x.body, { base_version: d.version });
@@ -555,7 +606,7 @@
     if (/^notes$/.test(sub) && it.method === "POST") return { t: `Note${b.team || b.match ? " on " + [team(b.team), match(b.match)].filter(Boolean).join(", ") : ""}`, x: b.text };
     if (/^notes\/\d+$/.test(p)) return it.method === "PATCH" ? { t: "Note edit", x: b.text } : { t: "Delete a note" };
     if (/^notes\/\d+\/restore$/.test(p)) return { t: "Restore a note" };
-    if (/^picklists\//.test(sub)) return { t: "Picklist", x: b.data ? `${plural((b.data.stars || []).length, "star")}, ${(b.data.dnp || []).length} do-not-pick` : "" };
+    if (/^picklists\//.test(sub)) return { t: "Picklist", x: b.data ? [plural((b.data.stars || []).length, "star"), `${(b.data.dnp || []).length} do-not-pick`, (b.data.taken || []).length ? `${b.data.taken.length} taken` : "", Object.keys(b.data.tiers || {}).length ? `${plural(Object.keys(b.data.tiers).length, "first or second pick")}` : ""].filter(Boolean).join(", ") : "" };
     if (/^overrides\//.test(sub)) return { t: `${it.method === "DELETE" ? "Clear identity fixes" : "Identity fix"} · ${match(decodeURIComponent(sub.split("/")[1]))}`,
       x: it.method === "DELETE" ? "" : ["red", "blue"].map(a => b[a] && Object.keys(b[a]).length ? `${a}: ` + Object.entries(b[a]).map(([i, t]) => `robot #${i} → ${num(t)}`).join(", ") : "").filter(Boolean).join("; ") };
     if (/^override-requests\//.test(sub)) return { t: /approve$/.test(sub) ? "Approve an identity fix" : "Reject an identity fix" };
@@ -695,6 +746,7 @@
       await kvSet("files:" + ev, have); await kvSet("saved", SAVED);
       NET.lastSync = Date.now(); markOk(true);
       if (!quiet) {
+        setTimeout(keepLists, 500, ev);
         toast(`${evName(ev)} is saved on this ${DEV}. You can lose Wi-Fi now.`, { kind: "good" });
         if (navigator.storage && navigator.storage.persist) navigator.storage.persisted().then(p => p || navigator.storage.persist()).then(() => storageLine(true)).catch(() => { });
       }
@@ -710,12 +762,15 @@
   }
   const noCopy = () => { try { const l = JSON.parse(lsGet("cs:nocopy") || "[]"); return Array.isArray(l) ? l : []; } catch (e) { return []; } };
   const canKeep = () => S.mode === "browser" && CACHE_OK && !JOB && NET.state === "online" && !NET.slow && !!CS.user && !expired() && !document.hidden;
+  /** the team's picklist and notes of a kept competition too (picks.js and notes.js keep what they load): someone may open those
+   *  pages for the first time without a connection */
+  const keepLists = ev => Promise.all([CS.picks, CS.notesAll].map(f => f && Promise.resolve(f(ev)).catch(() => { })));
   let refreshing = false;
   async function refreshSaved() {          // keep saved events current: only what changed since the last cursor
     if (!canKeep() || refreshing) return;
     refreshing = true;
     // (one kept by itself is only kept current while it's the one being looked at)
-    try { for (const r of Object.values(SAVED)) if (Date.now() - (r.at || 0) > 5 * 60000 && ((r.tier || "all") === "all" || r.ev === curEv())) { try { await saveEvent(r.ev, r.tier || "all", true); } catch (e) { console.warn("offline copy refresh:", r.ev, e.message); } } }
+    try { for (const r of Object.values(SAVED)) if (Date.now() - (r.at || 0) > 5 * 60000 && ((r.tier || "all") === "all" || r.ev === curEv())) { try { await saveEvent(r.ev, r.tier || "all", true); await keepLists(r.ev); } catch (e) { console.warn("offline copy refresh:", r.ev, e.message); } } }
     finally { refreshing = false; }
   }
   /** the main pages of the competition on screen are kept without asking (OFF-5), unless this device saves data, or someone
@@ -726,7 +781,7 @@
     if (!ev || !SAVED_READY || SAVED[ev] || !canKeep() || refreshing || noCopy().includes(ev) || Date.now() - coreTry < 60000 || (navigator.connection || {}).saveData) return;
     coreTry = Date.now();
     try {
-      await saveEvent(ev, "core", true);
+      await saveEvent(ev, "core", true); await keepLists(ev);
       const cores = Object.values(SAVED).filter(r => r.tier === "core" && r.ev !== ev).sort((a, b) => b.at - a.at).slice(2);
       for (const r of cores) { await caches.delete(EVP + r.ev); delete SAVED[r.ev]; await kvSet("files:" + r.ev, undefined); }
       if (cores.length) await kvSet("saved", SAVED);
@@ -783,7 +838,7 @@
     // (not while the Connect page uses a connection key: it changes the server and signs in itself, then re-routes)
     // (a session that ended by itself leaves local_user: the pages stay, with one bar to sign in again)
     if (a.signed_in && !b.signed_in && !KEYFLOW) { if (!b.local_user) toast("Signed out of the server.", { kind: "warn" }); if (CS.user && CS.reauth) CS.reauth(); }
-    if (was && !a.last_sync && b.last_sync) { const l = b.events || []; toast(`${l.length === 1 ? evLabelOf(l[0]) : `Your team's data (${plural(l.length, "competition")})`} is on this computer now. You can lose Wi-Fi.`, { kind: "good" }); }
+    if (was && !a.last_sync && b.last_sync && !document.querySelector("#csvenue .vcard")) { const l = b.events || []; toast(`${l.length === 1 ? evLabelOf(l[0]) : `Your team's data (${plural(l.length, "competition")})`} is on this computer now. You can lose Wi-Fi.`, { kind: "good" }); }
     if ((!a.server !== !b.server || (!a.signed_in && b.signed_in && (!CS.user || expired()))) && !KEYFLOW) { if (CS.reauth) CS.reauth(); }
     if (!a.outbox && b.outbox) { outboxSince = Date.now(); outboxOff = false; }
     if ((a.outbox && !a.online) || (b.outbox && !b.online)) outboxOff = true;
@@ -830,6 +885,7 @@
       navigator.serviceWorker.addEventListener("message", e => {
         const m = e.data || {};
         if (m.type === "cs-net") m.ok ? markOk() : markFail();
+        else if (m.type === "cs-data") newer();
         else if (m.type === "cs-outbox") loadOB().then(l => {
           OB = fromDisk(l); obChanged();
           const n = Array.isArray(m.keys) ? newlySent(m.keys) : 0;          // (an older worker sends only a count: no toast)
@@ -972,6 +1028,7 @@
       sheet.addEventListener("click", e => { if (e.target === sheet || e.target.closest("[data-x]")) sheet.close(); else if (e.target.closest("a[href]")) sheet.close(); });
       sheet.addEventListener("close", () => { if (sheetTrig) { sheetTrig.setAttribute("aria-expanded", "false"); if (sheetTrig.isConnected) sheetTrig.focus(); } });
       addEventListener("resize", () => { if (sheet.open) placeSheet(); });
+      if (window.ResizeObserver) { let h = 0; new ResizeObserver(() => { const n = sheet.firstElementChild ? sheet.firstElementChild.scrollHeight : 0; if (sheet.open && n !== h) { h = n; placeSheet(); } }).observe(sheet); }      // what is in it grew
     }
     sheetTrig = trig && trig.getClientRects().length ? trig : null;
     sheet.innerHTML = `<div class="cmp-in"><div class="cmp-h"><h2 id="cxh">Connection</h2><button type="button" class="tb-btn" data-x aria-label="Close" title="Close">${CS.icon("close")}</button></div>
@@ -1087,8 +1144,10 @@
         const b = e.target.closest("[data-act]"); if (!b) return;
         if (b.dataset.act === "adddev") { if (sheet && sheet.open) sheet.close(); CS.addDevice(); }
         else if (b.dataset.act === "sync") { b.disabled = true; try { await ctl("POST", "sync", {}, 30000); await refresh(); } catch (x) { toast(x.message, { kind: "bad" }); } }
+        else if (b.dataset.act === "updcopy") updCopy(b);
         else if (b.dataset.ref) changeAct(b.dataset.act, b.dataset.ref, b);
       };
+      checkUpdate();
       live(el, () => {
         const st = S.status, p = pillState();
         if (!st) { el.innerHTML = `${stLine(p)}<p class="cx-note">${CLIENT_START}</p>`; return; }
@@ -1101,7 +1160,7 @@
           ${items.length ? `<section class="cx-sec"><h3>Changes on this computer <span class="cx-n">${items.length}</span></h3><ul class="cx-ob">${items.map(obItem).join("")}</ul></section>` : ""}
           <div class="cx-acts">${st.server && st.signed_in ? `<button type="button" class="primary" data-act="sync"${st.syncing || !st.online ? " disabled" : ""}>Sync now</button>` : ""}
             <a class="cmp-btn" href="#/${st.server ? "settings" : "connect"}">${st.server ? "Connection settings" : "Connect to a server"}</a>
-            ${st.signed_in && CS.addDevice ? `<button type="button" data-act="adddev">Add another device</button>` : ""}</div>`;
+            ${st.signed_in && CS.addDevice ? `<button type="button" data-act="adddev">Add another device</button>` : ""}</div>${updHtml()}`;
       });
       clientOutbox(S.status, true);
       return;
@@ -1122,6 +1181,25 @@
     const f = b.closest("form, .cx-v"), i = f && f.querySelector("input"); if (i) { i.value = b.dataset.sugg; i.focus(); }
   });
   const CLIENT_START = `Start it again: open Cyber-Scout from its icon (or run <span class="code">python3 client/cyberscout_client.py</span> in its folder), then reload this page. Your data and the changes you made are kept on this computer.`;
+  /** the server hands out a Client built from another commit than this one (CS-9): {version, lines}, else null. status.version
+   *  is "1.1.0+<commit>" ("+source" = run from the source code: nobody's business), downloads.version starts with the commit. */
+  let UPD = null, updAt = 0;
+  const newerClient = (st, dl) => {
+    const mine = String((st && st.build && st.build.sha) || /\+(.+)$/.exec((st && st.version) || "")?.[1] || "").toLowerCase(), theirs = String((dl && dl.version) || "").toLowerCase();
+    return /^[0-9a-f]{7,40}$/.test(mine) && /^[0-9a-f]{7}/.test(theirs) && !!dl.url && mine.slice(0, 7) !== theirs.slice(0, 7);
+  };
+  S.newerClient = newerClient; S.conflictText = conflictText;
+  async function checkUpdate() {
+    const st = S.status; if (!st || !st.online || !st.signed_in || !CS.addresses || !CS.installLines || Date.now() - updAt < 30 * 60000) return;
+    updAt = Date.now();
+    const a = await CS.addresses(); if (!a) { updAt = 0; return; }
+    const was = !!UPD; UPD = newerClient(st, a.downloads) ? CS.installLines(a.downloads.url) : null;
+    if (!!UPD !== was) paint();
+  }
+  const updHtml = () => { if (!UPD) return ""; const win = /win/i.test(navigator.platform || "");
+    return `<div class="cx-upd"><b>A newer Client is on the server</b><p class="cx-note">Paste this line in ${win ? "PowerShell" : "Terminal"} on this computer. It updates the program; you stay signed in and your data stays.</p>
+      <div class="ad-line"><code>${esc(win ? UPD.windows : UPD.mac)}</code><button type="button" data-act="updcopy">Copy</button></div></div>`; };
+  const updCopy = b => CS.copy(b.parentNode.querySelector("code").textContent, b);
   /** bytes the Client keeps (the same total in the sheet and in Settings) */
   const clientBytes = st => { const g = (st && st.storage) || {}, ev = (st && st.events) || [];
     const data = g.api_bytes != null ? g.api_bytes : ev.reduce((a, e) => a + (e.bytes || 0), 0), media = g.media_bytes != null ? g.media_bytes : ev.reduce((a, e) => a + (e.media_bytes || 0), 0);
@@ -1184,31 +1262,34 @@
       <section class="cx-sec"><h3>Offline copy</h3>${copy}${oth}<p class="cx-note cx-store" data-part="storage">${STORE.html}</p></section>${ob}`;
   }
   const andList = l => l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`;
-  /** what differs between my picklist and theirs ({stars, dnp, order, weights}) */
+  /** what differs between my picklist and theirs ({stars, dnp, order, weights, taken, tiers}; a list from before taken / tiers has none) */
   function plDiff(mine, theirs) {
-    const a = mine || {}, b = theirs || {}, arr = x => Array.isArray(x) ? x : [];
+    const a = mine || {}, b = theirs || {}, arr = x => Array.isArray(x) ? x : [], srt = o => JSON.stringify(Object.entries(o || {}).sort());
     const only = (x, y) => { const h = new Set(arr(y)); return arr(x).filter(k => !h.has(k)); };
     const T = l => l.map(k => num(k)).join(", ");
     const extra = (x, y) => { const st = only(x.stars, y.stars), dn = only(x.dnp, y.dnp), out = [];
       if (st.length) out.push(`${st.length === 1 ? "star" : "stars"} on ${T(st)}`);
       if (dn.length) out.push(`do-not-pick on ${T(dn)}`);
       return out; };
-    const W = w => JSON.stringify(Object.keys(w || {}).sort().map(k => [k, +w[k]]));
+    const marks = (x, y) => { const tk = only(x.taken, y.taken), ti = Object.keys(x.tiers || {}).filter(k => (y.tiers || {})[k] !== x.tiers[k]);
+      return [tk.length ? `taken ${tk.length === 1 ? "mark" : "marks"} on ${T(tk)}` : "", ti.length ? `first or second pick for ${T(ti)}` : ""].filter(Boolean); };
+    const W = w => srt(Object.fromEntries(Object.entries(w || {}).map(([k, v]) => [k, +v])));
     const ord = JSON.stringify(arr(a.order)) !== JSON.stringify(arr(b.order)), wts = W(a.weights) !== W(b.weights);
-    const mineOnly = extra(a, b), theirsOnly = extra(b, a);
-    return { mineOnly, theirsOnly, ord, wts, same: !mineOnly.length && !theirsOnly.length && !ord && !wts };
+    const mineOnly = extra(a, b), theirsOnly = extra(b, a), myMarks = marks(a, b), theirMarks = marks(b, a);
+    return { mineOnly, theirsOnly, myMarks, theirMarks, ord, wts, same: ![mineOnly, theirsOnly, myMarks, theirMarks].some(x => x.length) && !ord && !wts };
   }
-  /** a picklist conflict in plain words: who saved, and what each button keeps or drops. Nothing is merged: "Save
-   *  mine" replaces their list with the whole of yours (CLIENT-3; merging is the owner's call). */
+  /** a picklist conflict in plain words: who saved, and what each button keeps or drops. "Save mine" replaces their list with the
+   *  whole of yours (CLIENT-3); only taken teams and first / second picks are put together (the server does, from base_marks). */
   function conflictText(it) {
-    const cur = it.current || {}, d = plDiff(it.body && it.body.data, cur.data), when = cur.updated_at ? " " + agoTxt(cur.updated_at * 1000) : "";
+    const b = it.body || {}, cur = it.current || {}, d = plDiff(b.data, cur.data), when = cur.updated_at ? " " + agoTxt(cur.updated_at * 1000) : "";
     const me = !!(CS.user && cur.updated_by && cur.updated_by.id != null && cur.updated_by.id === CS.user.id), th = me ? "that version's" : "their";
     const out = [me ? `You saved a newer version of the picklist${when} (on another device or tab), after the one this change started from.`
       : `${who(cur.updated_by)} saved the picklist${when}, after the version your change started from.`];
     if (d.same) { out.push("Both lists are the same now: either choice keeps it."); return out; }
-    const mine = [d.theirsOnly.length ? `removes ${th} ${andList(d.theirsOnly)}` : "", d.ord ? `replaces ${th} dragged order with yours` : "", d.wts ? `replaces ${th} weights with yours` : ""].filter(Boolean);
-    const theirs = [...d.mineOnly, d.ord ? "dragged order" : "", d.wts ? "weights" : ""].filter(Boolean);
-    out.push(`Save mine over theirs: ${mine.length ? andList(mine) : `nothing of ${me ? "that version" : "theirs"} is lost (you only added to it)`}.`);
+    const both = !!b.base_marks || !(b.data && (b.data.taken || b.data.tiers)), marks = d.myMarks.length || d.theirMarks.length;
+    const mine = [...d.theirsOnly, ...(both ? [] : d.theirMarks)], parts = [mine.length ? `removes ${th} ${andList(mine)}` : "", d.ord ? `replaces ${th} dragged order with yours` : "", d.wts ? `replaces ${th} weights with yours` : ""].filter(Boolean);
+    const theirs = [...d.mineOnly, ...d.myMarks, d.ord ? "dragged order" : "", d.wts ? "weights" : ""].filter(Boolean);
+    out.push(`Save mine over theirs: ${parts.length ? andList(parts) : `nothing of ${me ? "that version" : "theirs"} is lost (you only added to it)`}.${both && marks ? " Teams marked taken and first or second picks from both lists are kept." : ""}`);
     out.push(`Use theirs: ${theirs.length ? `drops your ${andList(theirs)}` : "nothing of yours is lost"}.`);
     out.push(`${me ? "That version" : "Their version"} stays in the picklist's history either way; yours is kept only if you save it.`);
     return out;
@@ -1295,7 +1376,7 @@
     const cfgEvents = () => { const f = (S.status || {}).followed; return Array.isArray(f) ? f : null; };     // null = every followed competition
     const D = { events: null, media: null, evErr: null };
     el.innerHTML = `<fieldset class="st-sec cx-conn" id="connection"><legend><h2>Connection</h2></legend>
-      <p class="st-why">This computer keeps its own copy of your team's data, so every page works without a connection. Robot tracking runs on the server, or on this computer if you turn on Settings → Help process matches.</p>
+      <p class="st-why">This computer keeps its own copy of your team's data, so every page works without a connection. Tracking robots in video is separate: that's “Help with this computer” above.</p>
       <div class="cx-grid">
         <div class="cx-row"><div class="cx-k" id="cxk-srv">Server</div><div class="cx-v">
           <form class="cx-srv" novalidate><input id="cxsrv" class="csin" aria-labelledby="cxk-srv" value="${esc(st0.server || "")}" placeholder="scout.example.org or 192.168.1.20:7560" autocomplete="url" inputmode="url" spellcheck="false" autocapitalize="none">
@@ -1345,6 +1426,7 @@
       try {
         if (a === "sync") { b.disabled = true; await ctl("POST", "sync", {}, 30000); await refresh(); }
         else if (a === "logout") { if (!confirm("Sign this computer out of the server? Saved data stays; syncing stops until you sign in again.")) return; await S.clientLogout(); if (CS.reauth) CS.reauth(); }
+        else if (a === "updcopy") updCopy(b);
         else if (a === "ev-rm") await removeLocal(b.dataset.ev);
         else if (a === "quit") await quitClient(b);
         else if (a === "uninstall") await uninstallClient(b);
@@ -1455,7 +1537,7 @@
     let appSig = "";
     function drawApp() {
       const box = $("[data-part=app]"); if (!box) return;
-      const st = S.status, ins = st && st.install, sig = JSON.stringify([!!st, ins || null, st ? unsent(st) : 0]);
+      const st = S.status, ins = st && st.install, sig = JSON.stringify([!!st, ins || null, st ? unsent(st) : 0, UPD]);
       if (sig === appSig) return; appSig = sig;
       const foc = box.contains(document.activeElement) ? document.activeElement.dataset.act : null;
       if (!st) { box.innerHTML = `<span class="muted">The Client isn't answering.</span>`; return; }
@@ -1464,7 +1546,7 @@
           ${ins && ins.program ? `<span class="muted small">Program: <span class="code">${esc(ins.program)}</span></span>` : ""}
           ${ins ? `<span class="muted small">${a ? a.line : ins.frozen === false ? "Runs from the source code: it runs while you run it (python3 client/cyberscout_client.py)." : "Doesn't start by itself: open the program to start it."}</span>` : ""}</div>
         <div class="cx-acts"><button type="button" data-act="quit">${CS.icon("power", "ico")}Stop the Client</button>${ins && ins.can_uninstall ? `<button type="button" class="danger" data-act="uninstall">Uninstall…</button>` : ""}</div>
-        ${ins && !ins.can_uninstall && ins.frozen === false ? `<p class="cx-note">This copy runs from the source code, so there's nothing to uninstall: stop it, then delete its folder if you don't need it.</p>` : ""}`;
+        ${ins && !ins.can_uninstall && ins.frozen === false ? `<p class="cx-note">This copy runs from the source code, so there's nothing to uninstall: stop it, then delete its folder if you don't need it.</p>` : ""}${updHtml()}`;
       if (foc) { const f = box.querySelector(`[data-act="${foc}"]`); if (f) f.focus(); }
     }
     async function quitClient(b) {
@@ -1521,7 +1603,7 @@
       const st = S.status || {}, now = JSON.stringify([st.server, st.signed_in, st.online]);
       if (now !== was) { was = now; loadLists(); }
     });
-    drawLists(); loadLists(); clientOutbox(S.status, true);
+    drawLists(); loadLists(); clientOutbox(S.status, true); checkUpdate();
   }
 
   // ================================================================ connection keys (Admin → Teammates → Connection key)
@@ -1648,7 +1730,7 @@
         <p class="cx-note">The address you use for Cyber-Scout in a browser, like <span class="code">scout.example.org</span>, <span class="code">https://scout.example.org</span> or <span class="code">192.168.1.20:7560</span>. Ask your team's admin if you don't know it.</p>
         <div class="row"><button type="button" data-act="test">Test connection</button><button type="submit" class="primary">Connect</button></div>
         <div class="cx-res" role="status" aria-live="polite"></div></form>
-      <p class="cx-note">The look of the app is in <a href="#/settings">Settings</a>.</p></div>`;
+      <p class="cx-note">Themes and layouts are under <a href="#/settings">This device</a>.</p></div>`;
     // ---- the server address
     const f = $app.querySelector(".cx-addr"), inp = f.querySelector("input"), res = f.querySelector(".cx-res"), sub = f.querySelector("button[type=submit]");
     const say = (cls, html) => { res.className = "cx-res " + cls; res.innerHTML = html; };

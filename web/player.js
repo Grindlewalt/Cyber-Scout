@@ -1,8 +1,10 @@
 "use strict";
-/* Match viewer: real match video + live canvas analysis layers. Routes #/<ev>/m/<match> and #/<ev>/a/<match>[?t=<video s>].
+/* The replay of a tracked match: its video with the tracking drawn on it. #/<ev>/m/<match>[?t=<video s>&r=<robot 0-5>] (/a/ is the
+ * same page). A match without tracking has no replay: the router sends it to its match page (schedule.js).
+ * First which robot is which, and buttons to each one's shots, stops and defense; every other number is folded below.
  * Everything is drawn in the browser from the match JSON (+ <match>.fuel.json); nothing is baked into the video.
  * One "View" menu: Video (raw), Field (top-down), Overlay (video with drawings; up to three views, the first one large).
- * Scoreboard, per-team tallies and legends live beside the video (Teams panel, "?"), not on it. */
+ * Scoreboard, per-robot counts and legends live beside the video (Robots panel, "?"), not on it. */
 
 // ------------------------------------------------------------------ projection (OpenCV projectPoints)
 function makeCamera(cam) {
@@ -42,7 +44,7 @@ const PL = {
   // [key, label, shortcut key, default on, sources it applies to]
   layers: [
     ["robots", "Robots", "r", 1, "*"], ["labels", "Team numbers", "l", 1, "*"], ["trails", "Trails", "t", 1, "*"], ["arcs", "Shot arcs", "a", 1, "*"],
-    ["history", "Shot history", "h", 0, "*"], ["identity", "Identity fixes", "i", 1, "*"], ["score", "Scoreboard", "s", 0, "*"],
+    ["history", "Shot history", "h", 0, "*"], ["identity", "Robot mix-ups", "i", 1, "*"], ["score", "Scoreboard", "s", 0, "*"],
     ["fuel", "Raw fuel tracks", "u", 0, "ov"], ["grid", "Calibration grid", "g", 0, "ov red blue"],
   ],
   SRC: { ov: "Overhead", red: "Red station", blue: "Blue station", field: "Field" },
@@ -59,25 +61,43 @@ const PAUSE_I = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="tr
 const FS_I = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const FSX_I = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10h3.5M2.5 10H6v3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
+function mvCss() {
+  if (document.getElementById("mv-css")) return;
+  const st = document.createElement("style"); st.id = "mv-css";
+  st.textContent = `
+.mv-back { display: inline-flex; align-items: center; gap: 4px; align-self: center; min-height: 36px; padding: 0 12px 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r-p); background: var(--surface); font-weight: 600; font-size: var(--fs-foot); text-decoration: none; white-space: nowrap; } .mv-back svg { width: 16px; height: 16px; }
+.mv-warn { margin: 0 0 8px; padding: 6px 9px; border-radius: var(--r-p); background: var(--caution-tint); border: 1px solid var(--caution-line); font-size: var(--fs-foot); line-height: 1.4; }
+.mv-side .mv-fixb { margin-left: auto; padding: 3px 8px; min-height: 30px; font-size: var(--fs-cap); }
+.mv-rs { display: flex; flex-wrap: wrap; align-items: center; gap: 0 7px; width: 100%; min-height: 36px; padding: 2px 4px; border: 0; background: none; border-radius: var(--r-s); text-align: left; font-size: var(--fs-body); } .mv-rs:hover { background: var(--hover); }
+.mv-rs .sw, .mv-mo h3 .sw { width: 11px; height: 11px; border: 0; border-radius: 50%; flex: none; } .mv-rs > svg { width: 14px; height: 14px; color: var(--ink-2); flex: none; } .mv-rs[aria-expanded=true] { background: var(--sel); } .mv-rs.gone > * { opacity: .45; }
+.mv-rs .mv-stp { flex: 0 0 100%; padding-left: 18px; font-size: var(--fs-cap); font-weight: 600; color: var(--caution); line-height: 1.2; }
+.mv-mo { display: grid; gap: 8px; margin-top: 6px; padding: 10px 2px 4px; border-top: 1px solid var(--line); font-size: var(--fs-foot); } .mv-mo[hidden] { display: none; } .mv-mo > div > b { display: block; font-size: var(--fs-cap); font-weight: 600; color: var(--ink-2); margin-bottom: 3px; }
+.mv-mo h3 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: var(--fs-callout); } .mv-mo h3 button { margin-left: auto; font-size: var(--fs-foot); }
+.mv-mo .cs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; } .mv-mo .cs i { min-height: 0; min-width: 0; padding: 0 2px 0 4px; font-style: normal; color: var(--ink-2); } .mv-mo .cs > * { min-height: 30px; padding: 2px 8px; font-size: var(--fs-cap); font-weight: 500; font-variant-numeric: tabular-nums; } .mv-mo .cs button b { font-weight: 650; } .mv-mo p { margin: 0; color: var(--ink-2); }
+.mv-un { font-size: var(--fs-foot); color: var(--ink-2); display: flex; gap: 6px; padding: 3px 4px; font-style: normal; } .mv-wide .mv-sb { overflow: hidden; }
+@media (pointer: coarse) { .mv-back, .mv-rs, .mv-side .mv-fixb { min-height: 44px; } .mv-mo .cs > * { min-height: 40px; min-width: 44px; } }
+@media (min-width: 1181px) { .mv-grid { grid-template-columns: minmax(0, 1fr) 298px; } .mv-main:not(:fullscreen, .mv-fs-fake) { position: sticky; top: calc(var(--tb-h) + 10px); } }
+@media (max-width: 1180px) { .mv-side { grid-template-columns: 1fr 1fr; column-gap: 14px; } .mv-side > .mv-warn, .mv-side > .mv-mo, .mv-side > #mvFix { grid-column: 1 / -1; } .mv-al + .mv-al { border-top: 0; margin-top: 0; } }
+@media (max-width: 640px) { .mv-head { gap: 6px 10px; } .mv-yt { margin-left: 0; } .mv-rs { gap: 0 5px; padding: 2px 0; } .mv-rs > svg { display: none; } .mv-un { padding: 3px 0; } }`;
+  document.head.appendChild(st);
+}
+
 async function analyzePage(ev, key) {
-  // optional start time: #/<ev>/a/<match>?t=<video seconds> (used by the defense library)
-  let seekT = null;
-  { const qi = String(key || "").indexOf("?");
-    if (qi >= 0) { const q = new URLSearchParams(key.slice(qi + 1)); key = key.slice(0, qi); const v = parseFloat(q.get("t")); if (Number.isFinite(v)) seekT = v; } }
-  const evP = api(`${ev}/event.json`).catch(() => null);
-  CS.markActive && CS.markActive("matches");
-  crumbs([[ev, `#/${ev}`], ["Schedule", `#/${ev}/schedule`], [shortKey(key)]]);     // this page's title even if its data fails (MATCH-8)
-  let d;
-  try { d = await api(`${ev}/m/${key}.json`); }
-  catch (e) {                                   // not tracked (yet): the event.json row still gives the match a page
-    const ej = await evP, row = ej && (ej.matches || []).find(m => m.key === key);
-    if (ej) crumbs([[ej.name, `#/${ev}`], ["Schedule", `#/${ev}/schedule`], [row && row.label || shortKey(key)]]);
-    if (row && /404/.test(e.message)) return row.live ? liveMatchPage(ev, key, row, ej) : untrackedMatchPage(ev, key, row, ej);
-    throw e;
+  // #/<ev>/m/<match>?t=<video seconds>&r=<robot>: where to start, and which robot to point out
+  const here = CS.here(), [k0, qs] = String(key || "").split("?"), q = new URLSearchParams(qs || ""), qt = parseFloat(q.get("t")), seekT = Number.isFinite(qt) ? qt : null;
+  key = k0;
+  const back = `#/${ev}/match/${key}`;
+  crumbs([[ev, `#/${ev}`], [shortKey(key), back], [`${shortKey(key)} replay`]]);     // this page's title even if its data fails (MATCH-8)
+  const [evj, d] = await Promise.all([api(`${ev}/event.json`).catch(() => null), api(`${ev}/m/${key}.json`).catch(e => e)]);
+  if (!here()) return;
+  const row = ((evj && evj.matches) || []).find(m => m.key === key) || null;
+  if (d instanceof Error) {      // 404 = not tracked: the router opens the match page. Offline without this file: the match page still has the result and the notes
+    if (row && !/\b404\b/.test(d.message) && CS.sync && CS.sync.isOffline()) return void location.replace(back);
+    throw d;
   }
-  const evj = await evP;
-  CS.markActive && CS.markActive("matches");
-  crumbs([[evj ? evj.name : ev, `#/${ev}`], ["Schedule", `#/${ev}/schedule`], [d.label]]); $updated.textContent = "";
+  mvCss();
+  const trust = CS.matchTrust(row), short = d.short || shortKey(key);
+  crumbs([[evj ? evj.name : ev, `#/${ev}`], [short, back], [`${short} replay`]]); $updated.textContent = "";
   const hz = d.hz || 10, v0 = d.t_start - 0.5, ts0 = d.t_teleop_start;
   // livestream clip (live/liveingest.py): offered as a link; played here when there is no kept upload video and the match was
   // tracked from that clip (same timeline as the tracking data)
@@ -87,10 +107,7 @@ async function analyzePage(ev, key) {
   let hasVideo = !!d.video_local;
   const cam = d.camera ? makeCamera(d.camera) : null;
   const N = d.tracks.length ? d.tracks[0].xy.length : 0;
-  const tracks = d.tracks.map((t, i) => {
-    const k = d.tracks.filter(x => x.alliance === t.alliance).indexOf(t);
-    return { ...t, i, color: COLORS[t.alliance][k % 3], label: t.team ? num(t.team) : `${t.alliance[0].toUpperCase()}${k + 1}`, tc: tconf(t) };
-  });
+  const RB = CS.matchRobots(d), tracks = d.tracks.map((t, i) => ({ ...t, i, color: RB[i].color, label: RB[i].label, tc: RB[i].tc }));
   const ID = d.identity || null, COR = ((ID && ID.corrections) || []).map((c, i) => ({ ...c, i })).sort((a, b) => a.t_video - b.t_video);
   const confAt = (tr, T) => { if (!tr.conf) return null; const i = Math.max(0, Math.min(tr.conf.length - 1, Math.round((T - v0) * hz))); return tr.conf[i]; };
   const UNK = "rgba(160,170,185,.9)";
@@ -124,28 +141,33 @@ async function analyzePage(ev, key) {
   if (!cfg.panes.length) cfg.panes = [{ src: hasVideo ? "ov" : "field", L: plDefLayers(hasVideo ? "ov" : "field") }];
   if (!hasVideo) cfg.mode = "field";
   const saveCfg = () => plLS.set("cfg", cfg);
-  const S = { on: tracks.map(() => true), outcome: "", trailS: plLS.get("trailS", 4), offset: plLS.get("offset", 0), speed: 1, fuel: null, fuelOn: 0.5 };
+  const S = { on: tracks.map(() => true), outcome: "", trailS: plLS.get("trailS", 4), offset: plLS.get("offset", 0), speed: 1, fuel: null, fuelOn: 0.5, run: false, sel: tracks[+q.get("r")] && q.has("r") ? +q.get("r") : null };       // run: playing has started (counts follow the video); sel: the robot pointed out
   const views = () => cfg.mode === "video" ? [{ src: cfg.cam, L: {} }] : cfg.mode === "field" ? [{ src: "field", L: cfg.field }] : cfg.panes;
-  const t0m = seekT != null ? seekT : d.t_start - 3;
+  // start where the robots can be seen: the broadcast often cuts to the field a few seconds late
+  const firstSeen = () => { const lo = Math.max(0, Math.round((d.t_start + .2 - v0) * hz)); let best = lo, most = 0;
+    for (let i = lo; i < Math.min(N, lo + 25 * hz) && most < tracks.length; i++) { const n = tracks.filter(t => t.xy[i] && t.xy[i][0] != null && !(t.conf && t.conf[i] <= 0)).length; if (n > most) { most = n; best = i; } }
+    return v0 + best / hz; };
+  const t0m = seekT != null ? seekT : firstSeen();
 
   // ---- page
+  const unsure = tracks.filter(t => t.tc != null && t.tc < IDC.hi && !t.manual);
   const canFix = !!(CS.platform && CS.user && CS.can("scout") && CS.idFix);    // propose identity fixes (notes.js)
   const W = d.winner, sr = d.red && d.red.score, sb = d.blue && d.blue.score;
   const helpLegend = `<span class="hl"><b>Arcs</b> are coloured by shooter; the ball is yellow in flight. Landing: <b style="color:#51cf66">✓ made</b>, <b style="color:#ff6b6b">✗ missed</b>, <b style="color:#e0b020">→ pass</b>.</span>
-    <span class="hl"><b>Team numbers</b>: solid = identity confidence ≥ 80%, "?" = 50–80%, grey "unknown" = under 50%, hidden when the robot is lost. Dashed boxes: position interpolated, not seen.</span>
-    <span class="hl"><b>Timeline</b>: the two thin bars under each period show when the red and blue hubs are live. Ticks are made shots; triangles are identity fixes.</span>
+    <span class="hl"><b>Team numbers</b>: no mark = at least 80% sure it is that robot, "?" = 50–80%, grey "unknown" = under 50%, hidden when the robot is lost. Dashed boxes: the robot wasn't seen, its place is worked out.</span>
+    <span class="hl"><b>Timeline</b>: the two thin bars under each period show when the red and blue hubs are live. Ticks are made shots; triangles are robot mix-ups put right.</span>
     <span class="hl"><b>Keys</b>: space play/pause · ←/→ one frame · shift+←/→ 5 s · v next view · f full screen (Esc leaves) · [ ] nudge data sync · layer keys ${PL.layers.map(l => `${l[2]} ${l[1].toLowerCase()}`).join(", ")} (main view).</span>`;
   $app.innerHTML = `<div class="mv">
     <h1 class="vh">${esc(d.label)}</h1>
     <div class="mv-head">
+      <a class="mv-back" href="${back}">${CS.icon("chevL")}${esc(short)} match page</a>
       <span class="mv-score"><span class="score r${W === "red" ? " win" : ""}">${sr ?? "–"}</span><span class="muted"> – </span><span class="score b${W === "blue" ? " win" : ""}">${sb ?? "–"}</span>${W ? ` <span class="muted small">${W === "red" ? "Red" : "Blue"} won</span>` : ""}</span>
       ${d.start_detected === false ? `<span class="mv-flag"><span class="pill no_video">start estimated</span>${CS.help("The match start wasn't detected from robot motion, so the match clock uses a default offset: times on this page can be a second or two off.", "What “start estimated” means")}</span>` : ""}
       ${d.feed_ok != null && d.feed_ok < 0.98 ? `<span class="mv-flag"><span class="pill no_video">camera footage ${Math.round(d.feed_ok * 100)}%</span>${CS.help(`The field camera was missing from the broadcast for ${100 - Math.round(d.feed_ok * 100)}% of this match (replays, close-ups). Stats use only the filmed part, so counts can be low.`, "What “camera footage” means")}</span>` : ""}
-      <span class="pill no_video" id="mvNote" hidden>match video unavailable here · showing the field replay</span>
+      <span class="pill no_video" id="mvNote" hidden>no video here, showing the field</span>
       ${CS.liveTag(d)}
-      ${LV ? `<span class="mv-live">${clipPlays ? "Playing the livestream clip" : esc(CS.liveTracking(LV, true))}</span>` : ""}
       ${clipUrl && !clipPlays ? `<a class="mv-yt" href="${esc(clipUrl)}" target="_blank" rel="noopener" title="this match cut from the event livestream">Clip<span class="vh"> (opens a new tab)</span>${CS.icon("external")}</a>` : ""}
-      ${d.video && d.video.id ? `<a class="mv-yt${clipUrl && !clipPlays ? " mv-yt2" : ""}" href="https://youtu.be/${esc(d.video.id)}?t=${Math.floor(v0)}" target="_blank" rel="noopener">YouTube<span class="vh"> (opens a new tab)</span>${CS.icon("external")}</a>` : ""}
+      ${d.video && /^[A-Za-z0-9_-]{11}$/.test(d.video.id || "") ? `<a class="mv-yt${clipUrl && !clipPlays ? " mv-yt2" : ""}" href="https://youtu.be/${esc(d.video.id)}?t=${Math.floor(v0)}" target="_blank" rel="noopener">YouTube<span class="vh"> (opens a new tab)</span>${CS.icon("external")}</a>` : ""}
     </div>
     <div class="mv-grid">
       <div class="mv-main">
@@ -173,21 +195,25 @@ async function analyzePage(ev, key) {
         <div class="mv-pop" id="mvViewP" role="dialog" aria-label="View" hidden></div>
       </div>
       <aside class="mv-side card" aria-labelledby="mvTeamsH">
-        <div class="mv-sh"><h2 id="mvTeamsH">Teams</h2>${CS.help(`<span class="hl">Counts follow the video: each robot's made / attempted shots up to the current moment (auto + teleop; passes not counted as attempts). Hover a count for the auto/teleop/pass split.</span><span class="hl">Untick a team to hide it from every view and from the shot list.</span><span class="hl">${esc(UNATTR_TIP)}</span><span class="hl">Fuel stats are reconstructed from the broadcast video; they can differ from the official hub counts (the TBA line below compares them period by period).</span>`, "About these counts")}<span class="mv-cap">FUEL made / shots</span></div>
+        <div class="mv-sh"><h2 id="mvTeamsH">Robots</h2><span class="muted small" id="mvWhen"></span>${CS.help(`<span class="hl"><b>FUEL made / shots</b>, counted from the video. Before you press play it is the whole match; while it plays, the match so far.</span><span class="hl">Tap a robot for its shots, stops and defense; each button jumps there.</span><span class="hl">The colour is the robot's colour on the field. A percentage beside a number is how sure we are that it is that team.</span><span class="hl">${esc(UNATTR_TIP)}</span>`, "How to read this")}
+          ${canFix ? `<button type="button" class="mv-fixb" id="mvFixB" aria-expanded="false" aria-controls="mvFix">Wrong team?</button>` : ""}</div>
+        ${[CS.matchSeenText(trust, d), unsure.length ? `We aren't sure which robot is ${unsure.map(t => t.label).join(" or ")}. Check the bumper number in the video.` : ""].filter(Boolean).map(t => `<p class="mv-warn">${esc(t)}</p>`).join("")}
+        <div id="mvFix" hidden></div>
         ${["red", "blue"].map(al => `<div class="mv-al ${al}">
           <div class="mv-alh"><b>${al === "red" ? "Red" : "Blue"}</b><span id="mvA-${al}" class="mv-n"></span></div>
-          ${tracks.filter(t => t.alliance === al).map(t => `<label class="mv-tm"><input type="checkbox" data-i="${t.i}" checked><span class="sw" style="background:${t.color}"></span><span class="team ${al[0]}">${esc(t.label)}</span>${t.tc != null && t.tc < IDC.hi ? idPill(t.tc) : ""}<span class="mv-n" id="mvT-${t.i}"></span></label>`).join("")}
-          ${shots.some(s => s.unattr) ? `<div class="mv-tm mv-un"><span class="mv-unl">unattributed</span><span class="mv-n" id="mvU-${al}"></span></div>` : ""}
+          ${tracks.filter(t => t.alliance === al).map(t => `<button type="button" class="mv-rs" data-i="${t.i}" aria-expanded="false" aria-controls="mvMo"><span class="sw" style="background:${t.color}"></span><span class="team ${al[0]}">${esc(t.label)}</span>${t.tc != null && t.tc < IDC.hi && !t.manual ? `<span class="idp ${t.tc >= IDC.mid ? "warn" : "bad"}" title="how sure we are that this is ${esc(t.label)}">${pct(t.tc)}</span>` : ""}<span class="mv-n" id="mvT-${t.i}"></span>${CS.icon("chevR")}${RB[t.i].stops.length ? `<span class="mv-stp">stopped ${Math.round(Math.max(...RB[t.i].stops.map(x => x.s)))} s</span>` : ""}</button>`).join("")}
+          ${shots.some(s => s.unattr) ? `<div class="mv-un"><span>robot not known</span><span class="mv-n" id="mvU-${al}"></span></div>` : ""}
         </div>`).join("")}
+        <div class="mv-mo" id="mvMo" hidden></div>
         ${d.reconcile ? `<div class="mv-tba" id="mvTba"></div>` : ""}
       </aside>
     </div>
-    ${robotsCard()}
+    <section id="mvNotes"></section>
     <details class="mv-sec" id="mvShots"><summary><span class="mv-st">Shots</span><span class="muted" id="anShotN"></span></summary>
       <div class="mv-sb"><div class="mv-fl"><select id="fOut" aria-label="Outcome"><option value="">All outcomes</option><option value="made">Made</option><option value="missed">Missed</option><option value="pass">Passes</option></select>
-        <span class="muted small">Teams follow the Teams panel. Select a shot to jump to it.</span></div><div class="an-list" id="anList"></div></div></details>
-    ${COR.length || ID ? `<details class="mv-sec"><summary><span class="mv-st">Identity</span><span class="muted">${COR.length} correction${COR.length === 1 ? "" : "s"}${ID && ID.method ? ` · ${esc(ID.method)}` : ""}</span></summary><div class="mv-sb">${canFix ? `<div class="mv-fl"><span class="muted small">A robot labelled with the wrong team?</span><button type="button" id="mvFixB2">Propose a fix</button></div>` : ""}<div class="an-list" id="anId"></div></div></details>` : ""}
-    <section id="mvNotes"></section>
+        <span class="muted small">Tap a shot to jump to it.</span></div><div class="an-list" id="anList"></div></div></details>
+    ${robotsCard()}
+    ${COR.length ? `<details class="mv-sec"><summary><span class="mv-st">Robot mix-ups put right</span><span class="muted">${COR.length}</span></summary><div class="mv-sb"><div class="an-list" id="anId"></div></div></details>` : ""}
   </div>`;
 
   function robotsCard() {
@@ -196,10 +222,10 @@ async function analyzePage(ev, key) {
     const climb = e => !e ? "–" : e.level ? "L" + e.level : e.attempted ? "failed" : "–";
     const rows = tracks.map(t => {
       const a = (an && an[t.i]) || {}, sc = a.scoring || {}, co = a.collection || {}, au = a.auto || {}, df = a.defense || {}, st = t.stats || {};
-      const dead = a.reliability && a.reliability.dead;
-      return `<tr><td><span class="sw" style="background:${t.color}"></span> ${t.team ? `<a class="team ${t.alliance[0]}" href="#/${ev}/t/${t.team}">${esc(t.label)}</a>` : `<span class="team muted">${esc(t.label)}</span>`}${dead ? ' <span class="pill failed">dead</span>' : ""}</td>
-        <td>${esc(a.role || "–")}</td><td class="num">${ma(sc.made, sc.attempts)}</td><td class="num">${pct(sc.accuracy)}</td>
-        <td class="num">${ma(au.made, au.shots)}</td><td>${climb(a.endgame)}</td><td class="num">${pct(st.observed)}</td>
+      const R = RB[t.i], none = trust.none, sh = (m, n) => none ? "–" : ma(m, n);      // shots: the credited ones, as on every other page
+      return `<tr><td><span class="sw" style="background:${t.color}"></span> ${t.team ? `<a class="team ${t.alliance[0]}" href="#/${ev}/t/${t.team}">${esc(t.label)}</a>` : `<span class="team muted">${esc(t.label)}</span>`}</td>
+        <td>${none && a.role_basis === "events" ? "–" : esc(a.role === "disabled" ? "hardly moved" : a.role || "–")}</td><td class="num">${sh(R.made, R.shots)}</td><td class="num">${none ? "–" : pct(R.acc)}</td>
+        <td class="num">${R.auto ? sh(R.auto.made, R.auto.shots) : "–"}</td><td class="num">${R.stops.length ? R.stops.map(x => Math.round(x.s) + " s").join(", ") : "–"}</td><td>${climb(a.endgame)}</td><td class="num">${pct(st.observed)}</td>
         <td>${t.manual ? '<span class="pill">manual</span>' : idPill(tconf(t)) || "–"}</td>
         <td class="num">${fx(sc.fire_rate)}</td><td class="num">${sc.volley_size ?? "–"}</td><td class="num">${fx(sc.cycle_s)}</td><td class="num">${co.intakes ?? "–"}</td>
         <td>${au.routine ? esc(au.routine) : "–"}</td><td class="num">${fx(df.time_s)}</td><td class="num">${df.contacts ?? "–"}</td><td class="num">${df.pins ?? "–"}</td>
@@ -208,16 +234,16 @@ async function analyzePage(ev, key) {
         <td class="num">${reads && t.team ? (reads[t.team] || 0) : "–"}</td></tr>`;
     }).join("");
     const P0 = ' data-pri="0"';
-    const note = `<span class="hl">Fuel stats are reconstructed from the broadcast video; counts can differ from the official hub counts. Accuracy = made / attempted (passes excluded).</span>
-      <span class="hl"><b>Seen</b> is the share of the match the robot was directly detected; elsewhere its path is interpolated (drawn faded). Team labels are inferred across the event; low-confidence ones may be swapped within an alliance.</span>
-      ${ID ? `<span class="hl"><b>Identity</b>: ${esc(ID.method || "")}, ${ID.n_reads ?? "?"} bumper-number reads, ${COR.length} identity correction${COR.length === 1 ? "" : "s"} (${COR.filter(c => c.anchored).length} anchored by a read); see Identity below.</span>` : ""}
+    const note = `<span class="hl">Counted from the broadcast video, so the numbers can differ from the official ones. <b>Acc</b> is the share of shots that went in, without passes.</span>
+      <span class="hl"><b>Seen</b> is the share of the match the robot was directly detected; elsewhere its path is worked out (drawn faded). Robots with a low ID may be swapped with another one of their alliance.</span>
+      ${ID && ID.n_reads != null ? `<span class="hl"><b>ID</b>: how sure we are of the team, from ${ID.n_reads} bumper numbers read off the video${COR.length ? `; ${COR.length} robot mix-up${COR.length === 1 ? " was" : "s were"} put right (listed below)` : ""}.</span>` : ""}
       <span class="hl">Use the arrow at the end of a row for fire rate, cycles, intakes, defense and movement.</span>`;
-    return `<section class="card mv-robots" aria-labelledby="mvRobH"><div class="mv-sh"><h2 id="mvRobH">Robots</h2><span class="muted small">whole match</span>${CS.help(note, "How these robot stats are measured")}${canFix ? `<button type="button" class="mv-fixb" id="mvFixB" aria-expanded="false" aria-controls="mvFix">Wrong team?</button>` : ""}</div>
-      <div class="tablewrap"><table class="mv-rt"><thead><tr><th data-pri="1000">Team</th><th data-pri="60">Role</th><th class="num" data-pri="95" title="FUEL made / attempted">Made/Att</th><th class="num" data-pri="85">Acc</th>
-        <th class="num" data-pri="70" title="auto FUEL made / attempted">Auto</th><th data-pri="65">Climb</th><th class="num" data-pri="55" title="share of the match the robot was directly detected">Seen</th><th data-pri="75" title="team label (identity) confidence">ID</th>
+    return `<details class="mv-sec mv-wide"><summary><span class="mv-st">All numbers</span><span class="muted">every robot, whole match</span></summary><div class="mv-sb"><div class="mv-fl"><span class="muted small">Counted from the video.${LV && LV.tracking ? ` ${esc(CS.liveTracking(LV, true))}.` : ""}</span>${CS.help(note, "How these numbers are measured")}</div>
+      <div class="tablewrap"><table class="mv-rt"><thead><tr><th data-pri="1000">Team</th><th data-pri="60">Role</th><th class="num" data-pri="95" title="FUEL made / shots">Made/shots</th><th class="num" data-pri="85">Acc</th>
+        <th class="num" data-pri="70" title="auto FUEL made / attempted">Auto</th><th class="num" data-pri="67" title="stood still for 15 s or more">Stopped</th><th data-pri="65">Climb</th><th class="num" data-pri="55" title="share of the match the robot was directly detected">Seen</th><th data-pri="75" title="team label (identity) confidence">ID</th>
         <th class="num"${P0}>Fire /s</th><th class="num"${P0}>Volley</th><th class="num"${P0}>Cycle s</th><th class="num"${P0}>Intakes</th><th${P0}>Auto routine</th><th class="num"${P0}>Defense s</th><th class="num"${P0}>Contacts</th><th class="num"${P0}>Pins</th>
         <th class="num"${P0}>Distance m</th><th class="num"${P0}>Auto distance m</th><th class="num"${P0}>Top speed m/s</th><th class="num"${P0}>Own / neutral / opp. zone</th><th class="num"${P0} title="bumper-number OCR reads of this team in this match">Number reads</th></tr></thead>
-      <tbody>${rows}</tbody></table></div><div id="mvFix" hidden></div></section>`;
+      <tbody>${rows}</tbody></table></div></div></details>`;
   }
 
   // ---- notes + identity fixes (notes.js; server/routers/scouting.py). Track idx = the key overrides.json uses.
@@ -226,9 +252,8 @@ async function analyzePage(ev, key) {
     const fixer = canFix ? CS.idFix.mount(document.getElementById("mvFix"), ev, key,
       tracks.map(t => ({ idx: t.idx != null ? t.idx : t.i, alliance: t.alliance, team: t.team || "", label: t.label, color: t.color, tc: t.tc })),
       { red: al("red"), blue: al("blue") }) : null;
-    const fb = document.getElementById("mvFixB"), fb2 = document.getElementById("mvFixB2");
+    const fb = document.getElementById("mvFixB");
     if (fixer && fb) fb.onclick = () => { fixer.toggle(fb); fb.setAttribute("aria-expanded", String(!document.getElementById("mvFix").hidden)); };
-    if (fixer && fb2) fb2.onclick = () => { fixer.open(fb2); if (fb) fb.setAttribute("aria-expanded", "true"); };
     if (CS.notes) CS.notes.mount(document.getElementById("mvNotes"), ev, { match: key, teams: [...al("red"), ...al("blue")] });
   }
   // ---- elements
@@ -408,7 +433,7 @@ async function analyzePage(ev, key) {
       const cor = [[p[0] - h, p[1] - h], [p[0] + h, p[1] - h], [p[0] + h, p[1] + h], [p[0] - h, p[1] + h]];
       const cf = confAt(tr, T), unk = cf != null && cf < IDC.mid;
       ctx.globalAlpha = cf == null ? 1 : cf <= 0 ? 0.18 : unk ? 0.5 : 1;
-      ctx.strokeStyle = unk ? UNK : tr.color; ctx.fillStyle = (unk ? UNK : tr.color) + "30"; ctx.lineWidth = 2.5;
+      ctx.strokeStyle = unk ? UNK : tr.color; ctx.fillStyle = (unk ? UNK : tr.color) + "30"; ctx.lineWidth = S.sel === tr.i ? 5 : 2.5;
       ctx.setLineDash(p[2] && !unk ? [] : [7, 5]);
       poly(cor.map(c => [c[0], c[1], 0]), true); ctx.fill(); ctx.stroke();
       ctx.lineWidth = 1.2; poly(cor.map(c => [c[0], c[1], zt]), true); ctx.stroke();
@@ -523,6 +548,7 @@ async function analyzePage(ev, key) {
         g.globalAlpha = cf != null && cf <= 0 ? 0.2 : q[2] ? 0.95 : 0.45;
         g.fillStyle = unk ? "#a0aab9" : tr.color; g.fillRect(x - s / 2, y - s / 2, s, s);
         g.globalAlpha = 1; g.strokeStyle = "#0009"; g.lineWidth = 1; g.strokeRect(x - s / 2, y - s / 2, s, s);
+        if (S.sel === tr.i) { g.strokeStyle = "#fff"; g.lineWidth = Math.max(2, r.w / 350); g.beginPath(); g.arc(x, y, s * 1.05, 0, 7); g.stroke(); }
         if (L.labels && !(cf != null && cf <= 0)) {
           const txt = labelText(tr, cf);
           g.font = `${unk ? "italic " : ""}700 ${fs}px system-ui`; g.textAlign = "center"; g.textBaseline = "middle";
@@ -578,14 +604,63 @@ async function analyzePage(ev, key) {
   let teamKey = "";
   function updTeams(T) {
     const cn = counts(T); cnCache = cn;
-    const p = periodAt(T), rc = d.reconcile && p ? ["red", "blue"].map(al => d.reconcile[al] && d.reconcile[al][p.name]) : null;
-    const k = JSON.stringify([cn.c, cn.al, cn.un, p && p.name]); if (k === teamKey) return; teamKey = k;
-    for (const al of ["red", "blue"]) { const e = $("mvA-" + al); if (e) e.textContent = `${cn.al[al].m} / ${cn.al[al].a}`; const u = $("mvU-" + al); if (u) u.textContent = `${cn.un[al].m} / ${cn.un[al].a}`; }
-    tracks.forEach(t => { const e = $("mvT-" + t.i), c = cn.c[t.i]; if (!e) return; e.textContent = `${c.am + c.tm} / ${c.aa + c.ta}`; e.title = `auto ${c.am}/${c.aa} · teleop ${c.tm}/${c.ta}${c.p ? ` · ${c.p} pass${c.p === 1 ? "" : "es"}` : ""}`; });
+    const on = S.run && matchT(T) < 160, C = on ? cn : totals, no = trust.none ? "–" : null;       // the whole match until it plays, then the match so far
+    const p = periodAt(T), rk = on ? p && p.name : "total", rc = d.reconcile && rk ? ["red", "blue"].map(al => d.reconcile[al] && d.reconcile[al][rk]) : null;
+    const k = JSON.stringify([C.c, C.al, C.un, p && p.name, on]); if (k === teamKey) return; teamKey = k;
+    $("mvWhen").textContent = on ? "so far" : "whole match";
+    for (const al of ["red", "blue"]) { const e = $("mvA-" + al); if (e) e.textContent = no || `${C.al[al].m} / ${C.al[al].a}`; const u = $("mvU-" + al); if (u) u.textContent = no || `${C.un[al].m} / ${C.un[al].a}`; }
+    tracks.forEach(t => { const e = $("mvT-" + t.i), c = C.c[t.i]; if (!e) return; e.textContent = no || `${c.am + c.tm} / ${c.aa + c.ta}`; e.title = `auto ${c.am}/${c.aa}, teleop ${c.tm}/${c.ta}${c.p ? `, passed ${c.p}` : ""}`; });
     const tb = $("mvTba");
-    if (tb) tb.innerHTML = rc && (rc[0] || rc[1]) ? `<span class="muted">${esc(PLABEL[p.name] || p.name)}, whole period:</span> traced vs TBA <span class="r">${rc[0] ? `${rc[0].traced_made}/${rc[0].tba}` : "–"}</span> · <span class="b">${rc[1] ? `${rc[1].traced_made}/${rc[1].tba}` : "–"}</span> ${CS.help(`<span class="hl">FUEL made in the current period as traced from the video (all shooters, including human players) next to the official TBA count for that period, red then blue. Large gaps mean the video missed or double-counted shots in this period.</span>`, "Traced vs TBA")}` : "";
+    if (tb) tb.innerHTML = rc && (rc[0] || rc[1]) ? `<b>${on ? esc(PLABEL[rk] || rk) : "Whole match"}</b>, hub on: the video saw ${["red", "blue"].map((a, i) => rc[i] ? `<span class="${a[0]}">${rc[i].traced_made} ${a}</span>` : "").filter(Boolean).join(" and ")} FUEL go in; officially it was ${["red", "blue"].map((a, i) => rc[i] ? `<span class="${a[0]}">${rc[i].tba}</span>` : "").filter(Boolean).join(" and ")}. ${CS.help(`<span class="hl">All shooters, human players too, without what went in while the hub was off, next to The Blue Alliance's official count. A big gap means the video missed shots or counted some twice.</span>`, "What this compares")}` : "";
   }
-  $app.querySelectorAll(".mv-tm input[type=checkbox]").forEach(cb => cb.onchange = () => { S.on[+cb.dataset.i] = cb.checked; refreshList(); draw(); });
+  const totals = counts(Infinity);
+
+  // ---- one robot: its shots in volleys, its stops, its defense; every button jumps there
+  let DEF = null;       // defense.json's episodes of this match, fetched when the first robot is opened
+  const clk = T => gameClock(T)[0], atT = (T, words, lead = 1.5) => `<button type="button" data-t="${Math.max(0, T - lead).toFixed(2)}"><b>${clk(T)}</b> ${words}</button>`;
+  function moments(t) {
+    const R = RB[t.i], vol = [], out = [], part = (h, l) => l.length && out.push(`<div><b>${h}</b><div class="cs">${l.join("")}</div></div>`);
+    for (const s of shots) {
+      if (s.tr !== t || s.unattr) continue;
+      const pass = s.outcome === "pass", per = (periodAt(s.t) || {}).name || s.period; let v = vol[vol.length - 1];
+      if (!v || s.t - v.t1 > 2.5 || v.per !== per) vol.push(v = { t0: s.t, n: 0, m: 0, p: 0, per });
+      v.t1 = s.t; if (pass) v.p++; else { v.n++; if (s.outcome === "made") v.m++; }
+    }
+    if (R.stops.length) part("Stopped", R.stops.map(x => atT(x.t, `${Math.round(x.s)} s${x.parked ? ", shooting" : ""}`)));
+    const eps = (DEF || []).filter(x => x.d_k === t.i || x.t_k === t.i), who = k => esc(tracks[k] ? tracks[k].label : "?");
+    part("Defended", eps.filter(x => x.d_k === t.i).map(x => atT(x.t_video, `${who(x.t_k)}, ${Math.round(x.dur)} s`))); part("Was defended by", eps.filter(x => x.t_k === t.i).map(x => atT(x.t_video, `${who(x.d_k)}, ${Math.round(x.dur)} s`)));
+    if (trust.none) out.push("<p>Its shots weren't seen in this match.</p>");
+    else part("Shots", vol.map((v, k) => (k && vol[k - 1].per === v.per ? "" : `<i>${esc(PLABEL[v.per] || v.per || "Other")}</i>`) + atT(v.t0, [v.n ? `${v.m} of ${v.n}` : "", v.p ? `passed ${v.p}` : ""].filter(Boolean).join(", "))));
+    if (!out.length) out.push("<p>No shots, stops or defense seen.</p>");
+    out.push(`<div class="cs"><button type="button" data-only aria-pressed="${S.on.every((v, i) => v === (i === t.i))}">Only this robot</button><button type="button" data-hide aria-pressed="${!S.on[t.i]}">Hide it</button>${t.team ? `<a class="cmp-btn" href="#/${ev}/t/${esc(t.team)}">Team page</a>` : ""}</div>`);
+    return `<h3><span class="sw" style="background:${t.color}"></span>${esc(t.label)}<button type="button" class="linkish" data-close>Close</button></h3>${out.join("")}`;
+  }
+  const side = $app.querySelector(".mv-side");
+  function drawRobotsPanel(focus) {
+    side.querySelectorAll(".mv-rs").forEach(b => { const i = +b.dataset.i; b.classList.toggle("gone", !S.on[i]); b.setAttribute("aria-expanded", String(S.sel === i)); });
+    const m = $("mvMo"); m.hidden = S.sel == null; m.innerHTML = S.sel == null ? "" : moments(tracks[S.sel]);
+    const f = focus && m.querySelector(focus); if (f) f.focus();
+  }
+  async function pickRobot(i, show) {
+    S.sel = i; drawRobotsPanel(); draw();
+    if (i == null) return;
+    if (show) $("mvMo").scrollIntoView({ block: "nearest" });
+    if (DEF) return;
+    DEF = []; const j = await api(`${ev}/defense.json`).catch(() => null);
+    DEF = ((j && j.episodes) || []).filter(x => x.key === key).sort((a, b) => a.t_video - b.t_video);
+    if (!dead && DEF.length && S.sel != null && !$("mvMo").contains(document.activeElement)) drawRobotsPanel();
+  }
+  side.addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.classList.contains("mv-rs")) { const i = +b.dataset.i; return void pickRobot(S.sel === i ? null : i, true); }
+    const i = S.sel; if (i == null || !b.closest("#mvMo")) return;
+    if ("close" in b.dataset) { pickRobot(null); const r = side.querySelector(`.mv-rs[data-i="${i}"]`); if (r) r.focus(); return; }
+    if (b.dataset.t != null) { S.run = true; seek(+b.dataset.t + S.offset); showStage(); return; }
+    if ("only" in b.dataset) { const was = b.getAttribute("aria-pressed") === "true"; S.on = tracks.map((_, k) => was || k === i); drawRobotsPanel("[data-only]"); }
+    else if ("hide" in b.dataset) { S.on[i] = !S.on[i]; drawRobotsPanel("[data-hide]"); } else return;
+    refreshList(); draw();
+  });
+  const showStage = () => stageEl.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 
   // ---- identity: corrections (notice on the stage, encounter ring, list)
   const vtOf = f => v0 + f / hz;
@@ -597,12 +672,11 @@ async function analyzePage(ev, key) {
   function bestEvidence(c) { return (c.evidence || []).slice().sort((a, b) => (b[3] - a[3]) || (Math.abs(a[0] - c.frame) - Math.abs(b[0] - c.frame)))[0] || null; }
   const lab = tm => esc(num(tm));
   function corrText(c) {
-    const [a, b] = (c.teams || []).map(lab), when = mmss(c.t_video);
-    const head = c.kind === "relink" ? `Re-linked: ${a} / ${b} tracks (OCR overrode motion) at ${when}`
-      : corrClose(c) ? `Swap fixed: ${a} &harr; ${b} at ${when}` : `Identity cut: ${a} / ${b} at ${when}`;
+    const T = (c.teams || []).filter(Boolean).map(lab), when = clk(c.t_video);
+    const head = c.kind === "relink" ? `Found again${c.anchored ? " by its number" : ""}: ${T.join(" and ")} at ${when}` : corrClose(c) ? `Swap fixed: ${T.join(" &harr; ")} at ${when}` : `Told apart: ${T.join(" and ")} at ${when}`;
     const evs = (c.evidence || []).slice().sort((x, y) => (y[3] - x[3]) || (Math.abs(x[0] - c.frame) - Math.abs(y[0] - c.frame))).slice(0, 3);
-    return { head, ev: evs.map(e => `read ${lab(e[1])} at ${mmss(vtOf(e[0]))}${e[3] != null && e[3] < 1 ? ` (weight ${e[3]})` : ""}`).join("; "),
-      tail: `${c.anchored ? "anchored by a read" : "not anchored by a read (lower trust)"}, confidence ${Math.round((c.conf || 0) * 100)}%${c.unresolved ? `, unresolved ${mmss(vtOf(c.unresolved[0]))}-${mmss(vtOf(c.unresolved[1]))}` : ""}` };
+    return { head, ev: evs.map(e => `${lab(e[1])} read at ${clk(vtOf(e[0]))}`).join(", "),
+      tail: `${c.anchored ? "the bumper number was read" : "the bumper number wasn't read, so it is less sure"}, ${Math.round((c.conf || 0) * 100)}% sure${c.unresolved ? `, unclear from ${clk(vtOf(c.unresolved[0]))} to ${clk(vtOf(c.unresolved[1]))}` : ""}` };
   }
   const seekC = (c, lead) => seek(c.t_video - lead + S.offset);
   let cardFor = null;
@@ -613,8 +687,8 @@ async function analyzePage(ev, key) {
     if (cardFor !== c.i) {
       cardFor = c.i; const x = corrText(c), e = bestEvidence(c);
       idbar.className = "mv-id" + (c.anchored ? "" : " un");
-      idbar.innerHTML = `<b>${x.head}</b> ${CS.help(`<span class="hl">${x.ev ? "Evidence: " + esc(x.ev) + ". " : ""}${esc(x.tail)}.${c.encounter && c.encounter.dist_m != null && (c.kind !== "relink" || c.encounter.dist_m < 3) ? ` Robots ${fx(c.encounter.dist_m, 1)} m apart.` : ""}${c.kind === "relink" && c.motion_link ? ` Motion alone would have linked them (${c.motion_link.frames} frames, ${fx(c.motion_link.jump_m, 1)} m jump).` : ""}</span>`, "Why the identity changed")}
-        <button type="button" data-a="enc">Go to encounter</button>${e ? `<button type="button" data-a="ev">Evidence read</button>` : ""}`;
+      idbar.innerHTML = `<b>${x.head}</b> ${CS.help(`<span class="hl">${x.ev ? esc(x.ev) + ". " : ""}${esc(x.tail)}.${c.encounter && c.encounter.dist_m != null && (c.kind !== "relink" || c.encounter.dist_m < 3) ? ` Robots ${fx(c.encounter.dist_m, 1)} m apart.` : ""}${c.kind === "relink" && c.motion_link ? " From movement alone we would have thought it was the other robot." : ""}</span>`, "Why the number changed")}
+        <button type="button" data-a="enc">Go there</button>${e ? `<button type="button" data-a="ev">See the number</button>` : ""}`;
       idbar.onclick = ev2 => { const b = ev2.target.closest("button[data-a]"); if (!b) return; ev2.stopPropagation(); if (vid) vid.pause();
         if (b.dataset.a === "enc") seekC(c, 0); else { const e2 = bestEvidence(c); if (e2) seek(vtOf(e2[0]) + S.offset); } };
     }
@@ -630,10 +704,10 @@ async function analyzePage(ev, key) {
     const box = $("anId"); if (!box) return;
     const reads = ID && ID.per_team_reads;
     const vis = corrVis(), hid = COR.length - vis.length;
-    box.innerHTML = `${vis.length ? vis.map(c => { const x = corrText(c); return `<button type="button" class="an-idrow ${c.anchored ? "" : "un"}" data-i="${c.i}" title="${esc(x.ev + ". " + x.tail)}"><b>${mmss(c.t_video)}</b> ${c.kind === "relink" ? "re-linked" : corrClose(c) ? "swap fixed" : "cut"} ${(c.teams || []).map(lab).join(" / ")}
-        <span class="muted small">${c.anchored ? "anchored" : "unanchored"} ${Math.round((c.conf || 0) * 100)}%</span></button>`; }).join("") : '<div class="muted small">No identity corrections in this match.</div>'}
-      ${hid || corrAll && COR.some(corrWeak) ? `<div class="an-reads"><button type="button" class="linkish" id="anIdAll">${corrAll ? "Hide low-confidence relinks" : `Show all (${hid} hidden)`}</button></div>` : ""}
-      ${reads ? `<div class="an-reads" title="bumper-number OCR reads per team">Number reads (${ID.n_reads ?? "?"}): ${tracks.map(t => t.team ? `${esc(num(t.team))}&times;${reads[t.team] || 0}` : "").filter(Boolean).join(" &middot; ")}</div>` : ""}`;
+    box.innerHTML = `${vis.length ? vis.map(c => { const x = corrText(c); return `<button type="button" class="an-idrow ${c.anchored ? "" : "un"}" data-i="${c.i}" title="${esc(x.ev + ". " + x.tail)}"><b>${clk(c.t_video)}</b> ${c.kind === "relink" ? "found again" : corrClose(c) ? "swap fixed" : "told apart"}: ${(c.teams || []).filter(Boolean).map(lab).join(" and ")}
+        <span class="muted small">${c.anchored ? "number read" : "number not read"}, ${Math.round((c.conf || 0) * 100)}% sure</span></button>`; }).join("") : '<div class="muted small">Only uncertain ones.</div>'}
+      ${hid || corrAll && COR.some(corrWeak) ? `<div class="an-reads"><button type="button" class="linkish" id="anIdAll">${corrAll ? "Hide the uncertain ones" : `Show all (${hid} hidden)`}</button></div>` : ""}
+      ${reads ? `<div class="an-reads" title="how often each bumper number was read off the video">Bumper numbers read (${ID.n_reads ?? "?"}): ${tracks.map(t => t.team ? `${esc(num(t.team))}&times;${reads[t.team] || 0}` : "").filter(Boolean).join(" &middot; ")}</div>` : ""}`;
     box.onclick = e => { const b = e.target.closest("button"); if (!b) return;
       if (b.id === "anIdAll") { corrAll = !corrAll; cardFor = null; buildIdSide(); buildScrub(); return; }
       if (b.classList.contains("an-idrow")) seekC(COR.find(c => c.i === +b.dataset.i), 2); };
@@ -661,23 +735,22 @@ async function analyzePage(ev, key) {
   function moveHead() { const h = $("anHead"); if (h) h.style.left = X(curT()) + "%"; scrub.setAttribute("aria-valuenow", Math.round(curT())); scrub.setAttribute("aria-valuetext", `${$("mvPer").textContent} ${$("mvClk").textContent}`); }
   function scrubTo(e) { const r = scrub.getBoundingClientRect(), [lo, hi] = dom(); seek(lo + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (hi - lo)); }
   let drag = false;
-  scrub.onpointerdown = e => { drag = true; scrub.setPointerCapture(e.pointerId); scrubTo(e); };
+  scrub.onpointerdown = e => { drag = S.run = true; scrub.setPointerCapture(e.pointerId); scrubTo(e); };
   scrub.onpointermove = e => { if (drag) scrubTo(e); };
   scrub.onpointerup = () => { drag = false; };
-  scrub.onkeydown = e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); seek(curT() + (e.key === "ArrowLeft" ? -5 : 5)); } };
+  scrub.onkeydown = e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); S.run = true; seek(curT() + (e.key === "ArrowLeft" ? -5 : 5)); } };
 
   // ---- shot list
-  const fmtT = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, "0")}`;
   function refreshList() {
     const rows = shots.filter(s => shotVisible(s) && (!S.outcome || s.outcome === S.outcome));
     $("anShotN").textContent = String(rows.length);
     const box = $("mvShots"); if (!box.open) return;
     $("anList").innerHTML = rows.map(s => `<button type="button" class="an-row" data-i="${s.i}"><span class="sw" style="background:${s.color}"></span>
-      <b>${fmtT(s.t)}</b> <span style="color:${OUTC[s.outcome]}">${MARK[s.outcome] || "?"} ${esc(s.outcome)}</span> ${s.unattr ? `<i class="muted" title="${esc(UNATTR_TIP)}">unattributed</i>` : s.team ? esc(num(s.team)) : esc(s.shooter && s.shooter.kind || "")}
+      <b>${clk(s.t)}</b> <span style="color:var(--${{ made: "good", missed: "bad" }[s.outcome] || "caution"})">${MARK[s.outcome] || "?"} ${esc(s.outcome)}</span> ${s.unattr ? `<i class="muted" title="${esc(UNATTR_TIP)}">robot not known</i>` : s.team ? esc(num(s.team)) : s.shooter && s.shooter.kind === "human" ? "human player" : "robot not known"}
       <span class="muted small">${esc(PLABEL[s.period] || s.period || "")}${s.conf != null ? " · " + Math.round(s.conf * 100) + "%" : ""}</span></button>`).join("") || '<div class="muted small">No shots for these teams.</div>';
   }
   $("mvShots").addEventListener("toggle", refreshList);
-  $("anList").onclick = e => { const r = e.target.closest(".an-row"); if (!r) return; const s = shots.find(x => x.i === +r.dataset.i); seek(s.t - 1 + S.offset); stageEl.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); };
+  $("anList").onclick = e => { const r = e.target.closest(".an-row"); if (!r) return; const s = shots.find(x => x.i === +r.dataset.i); S.run = true; seek(s.t - 1 + S.offset); showStage(); };
   $("fOut").onchange = e => { S.outcome = e.target.value; refreshList(); };
 
   // ---- driver-station cameras (second video = full broadcast inset; each station is a crop of it)
@@ -784,10 +857,11 @@ async function analyzePage(ev, key) {
 
   // ---- transport
   const step = n => { if (vid) vid.pause(); seek((Math.round(curT() * PL.FPS) + n) / PL.FPS + 0.002); };
-  const togglePlay = () => { if (vid) { vid.paused ? vid.play().catch(() => { }) : vid.pause(); } else { clock.playing = !clock.playing; clock.last = performance.now(); loop(); } updPlay(); };
+  const togglePlay = () => { S.run = true; if (vid) { vid.paused ? vid.play().catch(() => { }) : vid.pause(); } else { clock.playing = !clock.playing; clock.last = performance.now(); loop(); } updPlay(); };
   const updPlay = () => { const pl = vid ? !vid.paused : clock.playing, b = $("bPlay"); if (!b) return; b.innerHTML = pl ? PAUSE_I : PLAY_I; b.setAttribute("aria-label", pl ? "Pause" : "Play"); };
   $("bPlay").onclick = togglePlay; $("bBack").onclick = () => step(-1); $("bFwd").onclick = () => step(1);
-  $("bM5").onclick = () => seek(curT() - 5); $("bP5").onclick = () => seek(curT() + 5);
+  const jump = s => { S.run = true; seek(curT() + s); };
+  $("bM5").onclick = () => jump(-5); $("bP5").onclick = () => jump(5);
   $("mvSpeed").onchange = e => { S.speed = +e.target.value; if (vid) vid.playbackRate = S.speed; syncIns(); };
   const setOff = fr => { S.offset = fr / PL.FPS; plLS.set("offset", S.offset); draw(); };
   stageEl.addEventListener("click", e => { if (e.target.closest("button,a,.hlp-p,.mv-id")) return; togglePlay(); });
@@ -798,8 +872,8 @@ async function analyzePage(ev, key) {
     const k = e.key;
     if ((k === " " || k === "Enter") && /^(BUTTON|A|SUMMARY)$/.test(e.target.tagName)) return;
     if (k === " ") togglePlay();
-    else if (k === "ArrowLeft") e.shiftKey ? seek(curT() - 5) : step(-1);
-    else if (k === "ArrowRight") e.shiftKey ? seek(curT() + 5) : step(1);
+    else if (k === "ArrowLeft") e.shiftKey ? jump(-5) : step(-1);
+    else if (k === "ArrowRight") e.shiftKey ? jump(5) : step(1);
     else if (k === "v") cycleMode();
     else if (k === "f" || k === "F") toggleFs();
     else if (k === "Escape" && mainEl.classList.contains("mv-fs-fake")) setFake(false);
@@ -871,7 +945,7 @@ async function analyzePage(ev, key) {
   }
   if (FIELD.complete) draw(); else FIELD.addEventListener("load", () => draw(), { once: true });
   if (views().some(v => v.L && v.L.fuel)) loadFuel();
-  buildScrub(); buildIdSide(); refreshList(); layout(); updPlay();
+  buildScrub(); buildIdSide(); refreshList(); layout(); updPlay(); if (S.sel != null) pickRobot(S.sel);
   window.__an = { ins, ov2ins, S, cfg, seek, draw, vid, shots, tracks, cam, step, toggleLayer, layout, setMode: m => { cfg.mode = m; layout(); }, setPanes: ps => { cfg.panes = ps.map(s => ({ src: s, L: plDefLayers(s) })); cfg.mode = "overlay"; layout(); } };
   cleanup.push(() => { clearTimeout(idleT); document.removeEventListener("fullscreenchange", onFsChange); document.removeEventListener("webkitfullscreenchange", onFsChange);
     if (fsEl() === mainEl) { try { (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) { } }
@@ -879,73 +953,4 @@ async function analyzePage(ev, key) {
   cleanup.push(() => { dead = true; closePop(); document.removeEventListener("keydown", onKey); document.removeEventListener("pointerdown", onDocDown, true); removeEventListener("scroll", placePop, true); removeEventListener("resize", placePop);
     ro.disconnect(); cancelAnimationFrame(raf); if (vid && rv && vid.cancelVideoFrameCallback) vid.cancelVideoFrameCallback(rv);
     if (ins) { ins.pause(); ins.removeAttribute("src"); ins.load(); } if (vid) { vid.pause(); vid.removeAttribute("src"); vid.load(); } delete window.__an; });
-}
-
-// ------------------------------------------------------------------ livestream-only match (not tracked yet)
-// The recorder cut this match out of the event livestream (live/liveingest.py); TBA may not have posted it and there is no
-// tracking data yet, so the page is the stream's score + the clip in the player area.
-function liveMatchPage(ev, key, row, evj) {
-  const L = row.live || {}, clip = CS.mediaUrl(L.clip), W = row.winner;
-  CS.markActive && CS.markActive("matches");
-  crumbs([[evj ? evj.name : ev, `#/${ev}`], ["Schedule", `#/${ev}/schedule`], [row.label || key]]); $updated.textContent = "";
-  const teams = al => ((row[al] && row[al].teams) || []).map(t => `<a class="team ${al[0]}" href="#/${ev}/t/${esc(t)}">${esc(num(t))}</a>`).join(" ");
-  const st = CS.liveTracking(L, row.state === "done");
-  $app.innerHTML = `<div class="mv">
-    <h1 class="vh">${esc(row.label || key)}</h1>
-    <div class="mv-head">
-      <span class="mv-score"><span class="score r${W === "red" ? " win" : ""}">${row.red && row.red.score != null ? esc(row.red.score) : "–"}</span><span class="muted"> – </span><span class="score b${W === "blue" ? " win" : ""}">${row.blue && row.blue.score != null ? esc(row.blue.score) : "–"}</span>${W === "red" || W === "blue" ? ` <span class="muted small">${W === "red" ? "Red" : "Blue"} won</span>` : ""}</span>
-      ${CS.liveTag(row)}
-      ${st ? `<span class="mv-live" title="${esc(L.tracking_note || "")}">${esc(st)}</span>` : ""}
-      ${clip ? `<a class="mv-yt" href="${esc(clip)}" target="_blank" rel="noopener" title="this match cut from the event livestream">Clip<span class="vh"> (opens a new tab)</span>${CS.icon("external")}</a>` : ""}
-    </div>
-    <div class="mv-grid">
-      <div class="mv-main">
-        ${clip ? `<div class="mv-stage mv-clip"><video controls playsinline preload="metadata" src="${esc(clip)}"></video></div>
-          <div class="note">Livestream clip of this match. Robot tracking, shots and the field replay appear here once the match is tracked${L.tracking === "from_stream" ? " (from this clip)" : " from its per-match upload"}${CS.processing && CS.processing.paused ? ": processing is paused on the server right now, so that waits until an admin turns it back on" : ""}.</div>`
-        : `<div class="empty"><b>No video yet</b>The livestream recorder found this match, but its clip isn't available.</div>`}
-      </div>
-      <aside class="mv-side card" aria-label="Alliances"><div class="mv-sh"><h2>Teams</h2></div>
-        <div class="mv-al red"><div class="mv-alh"><b>Red</b></div><div class="mv-lt">${teams("red") || '<span class="muted">not read</span>'}</div></div>
-        <div class="mv-al blue"><div class="mv-alh"><b>Blue</b></div><div class="mv-lt">${teams("blue") || '<span class="muted">not read</span>'}</div></div>
-        <div class="note">From the livestream overlay${CS.isStream(row) ? "; TBA hasn't posted this match yet" : ""}.</div>
-      </aside>
-    </div></div>`;
-  const v = $app.querySelector(".mv-clip video");
-  if (v && L.auto_start_in_clip != null) v.addEventListener("loadedmetadata", () => { if (!v.currentTime) v.currentTime = Math.max(0, L.auto_start_in_clip - 3); }, { once: true });
-}
-
-// ------------------------------------------------------------------ played but not tracked (MATCH-6)
-// TBA has the result, but there is no tracking data (no video yet, processing paused, the stream didn't cover it): the
-// result, the teams and why, plus the match notes, instead of an error page.
-function untrackedMatchPage(ev, key, row, evj) {
-  const W = row.winner, sc = al => row[al] && row[al].score != null ? esc(row[al].score) : "–";
-  CS.markActive && CS.markActive("matches");
-  crumbs([[evj ? evj.name : ev, `#/${ev}`], ["Schedule", `#/${ev}/schedule`], [row.label || shortKey(key)]]); $updated.textContent = "";
-  const al = a => (row[a] && row[a].teams) || [];
-  const teams = a => al(a).map(t => `<a class="team ${a[0]}" href="#/${ev}/t/${esc(t)}">${esc(num(t))}</a>`).join(" ");
-  const played = row.red && row.red.score != null;
-  const paused = CS.processing && CS.processing.paused;
-  const why = paused ? "Processing is paused on the server, so no new matches are tracked until an admin turns it back on."
-    : row.state === "failed" ? "Tracking this match failed." : row.state === "processing" ? "It's being tracked right now: the replay appears here when it's done."
-    : row.wait === "setup" ? "It waits for video setup: an admin calibrates the camera on the Video page."
-    : row.wait === "not_played" ? "It hasn't been played yet." : "It's tracked once its video is available.";
-  $app.innerHTML = `<div class="mv mv-untracked">
-    <h1 class="vh">${esc(row.label || key)}</h1>
-    <div class="mv-head">
-      <span class="mv-score"><span class="score r${W === "red" ? " win" : ""}">${sc("red")}</span><span class="muted"> – </span><span class="score b${W === "blue" ? " win" : ""}">${sc("blue")}</span>${W === "red" || W === "blue" ? ` <span class="muted small">${W === "red" ? "Red" : "Blue"} won</span>` : played && !W ? ' <span class="muted small">Tie</span>' : ""}</span>
-      ${typeof statusPill === "function" ? statusPill(row) : ""}
-      <a class="mv-yt" href="https://www.thebluealliance.com/match/${esc(key)}" target="_blank" rel="noopener">The Blue Alliance<span class="vh"> (opens a new tab)</span>${CS.icon("external")}</a>
-    </div>
-    <div class="mv-grid">
-      <div class="mv-main"><div class="empty mv-none"><b>Not tracked</b>${played ? "The score is from The Blue Alliance; there's no robot tracking, shots or field replay for this match." : "This match hasn't been played or posted yet."}
-        ${esc(why)}${row.wait === "setup" && !paused && CS.can && CS.can("admin") ? ` <a href="#/${ev}/sources">Video setup</a>` : ""}${row.state_note ? `<span class="small muted">Worker: ${esc(row.state_note)}.</span>` : ""}
-        <span class="small"><a href="#/${ev}/schedule/${key}">This match on the Schedule</a></span></div></div>
-      <aside class="mv-side card" aria-label="Alliances"><div class="mv-sh"><h2>Teams</h2></div>
-        <div class="mv-al red"><div class="mv-alh"><b>Red</b></div><div class="mv-lt">${teams("red") || '<span class="muted">–</span>'}</div></div>
-        <div class="mv-al blue"><div class="mv-alh"><b>Blue</b></div><div class="mv-lt">${teams("blue") || '<span class="muted">–</span>'}</div></div>
-        <div class="note">From The Blue Alliance.</div>
-      </aside>
-    </div>
-    <section id="mvNotes"></section></div>`;
-  if (CS.notes) CS.notes.mount(document.getElementById("mvNotes"), ev, { match: key, teams: [...al("red"), ...al("blue")] });
 }

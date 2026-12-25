@@ -44,7 +44,6 @@
   #userbox .tb-lock { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--caution-line);
     background: var(--caution-tint); color: var(--ink); font-weight: 600; text-decoration: none; }
   #userbox .tb-lock svg { width: 13px; height: 13px; color: var(--caution); }
-  .steps .need { border-style: dashed; }
   .cserr { color: var(--bad); font-size: var(--fs-foot); font-weight: 500; min-height: 1em; } .csok { color: var(--good); font-size: var(--fs-foot); }
   .authcard { max-width: 440px; margin: var(--sp-7) auto; padding: var(--sp-5); }
   .authcard h1 { margin-bottom: var(--sp-4); }
@@ -73,7 +72,9 @@
   .evctl #evkey { flex: 1 1 220px; max-width: 340px; }
   @media (max-width: 480px) { .evrow .pill { display: none; } }
   @media (pointer: coarse) { .cmp-hit .cmp-btn, .evrow button, .csform .pwrow .pwshow { min-height: 44px; } }
-  /* wizard: the last page */
+  /* wizard */
+  .stp { max-width: 700px; } .stp .note { margin: 0 0 var(--sp-3); } .stp-how { margin: 0 0 var(--sp-4); padding-left: 20px; display: grid; gap: 6px; line-height: 1.5; } .stp .csok { margin-bottom: 10px; }
+  .stp .row:has([name=team]) { align-items: end; } .stp #stpev { margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--line); }
   .stp-done { display: grid; gap: var(--sp-5); max-width: 820px; } .stp-done h2 { margin: 0 0 4px; } .stp-done .sub { margin: 0 0 var(--sp-3); max-width: 70ch; }
   .stp-next { list-style: none; margin: var(--sp-2) 0 0; padding: 0; } .stp-next li { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) 0; border-top: 1px solid var(--line); }
   .stp-next li > svg { width: 20px; height: 20px; flex: none; color: var(--accent); } .stp-next li > div { flex: 1 1 auto; min-width: 0; } .stp-next b { display: block; font-weight: 600; } .stp-next span { font-size: var(--fs-foot); color: var(--ink-2); }
@@ -538,23 +539,24 @@
   };
 
   // ---------------------------------------------------------------- first-run wizard
-  // Four things to enter; the last page is the live list of what works and what's left (ready.js). The camera needs no step of
-  // its own: it is set up by itself on the first video, and that list says so, with the button when it isn't.
-  const STEPS = [["account", "Admin account"], ["tba", "TBA key"], ["team", "Your team"], ["event", "Competition"], ["done", "Ready?"]];
+  // An account, a key, a team number and one tap on its event; the last page is the live list of what works and what's left
+  // (ready.js). What can wait isn't asked here: the season goal (Admin, Settings), a name for teammates (My account), more
+  // events (the competition menu). The camera is set up by itself on the first video; the live list has the button when it isn't.
+  const STEPS = [["account", "Admin account"], ["tba", "TBA key"], ["team", "Team and event"], ["done", "Ready?"]];
   const KEYS = STEPS.map(x => x[0]);
 
   // Until the admin finishes the wizard once (settings.setup_complete), it walks every step in order, even ones that
   // already have a value (e.g. a TBA key / event imported from an old .env), so nothing is silently auto-picked.
   async function wizardState(cur) {
     const [s, evs] = await Promise.all([CS.app("GET", "settings"), CS.app("GET", "events")]);
-    const done = { account: true, tba: s.tba_key_set, team: !!s.team_number, event: evs.length > 0 };
+    const done = { account: true, tba: s.tba_key_set, team: !!s.team_number && evs.length > 0 };
     const firstMissing = KEYS.find(k => k !== "done" && !done[k]) || "done";
     let next = firstMissing;
     if (!s.setup_complete) {
       const after = cur ? KEYS[KEYS.indexOf(cur) + 1] : "tba";
       next = KEYS.indexOf(firstMissing) < KEYS.indexOf(after) ? firstMissing : after;
     }
-    return { s, evs, done, next };
+    return { s, evs, done, next, first: firstMissing };
   }
 
   /** the step list (also on the first page, so it's clear what follows): ✓ done, links only to steps you can reach */
@@ -571,84 +573,94 @@
     if (CS.session.setup_required) return stepAccount();
     if (!CS.user) { goLogin(); return; }
     if (!CS.can("admin")) { $app.innerHTML = `<div class="empty">Only an admin can change the setup.</div>`; return; }
-    const st = await wizardState();
+    const here = CS.here(), st = await wizardState();
+    if (!here()) return;
     // required steps can't be skipped: a step is reachable when every required step before it is done
-    step = { goal: "team", video: "done" }[step] || step;           // (pages the wizard had before)
+    step = { goal: "team", event: "team", video: "done" }[step] || step;           // (pages the wizard had before)
     const reach = k => KEYS.slice(1, KEYS.indexOf(k)).every(x => st.done[x]);
-    if (KEYS.includes(step) && step !== "account" && !reach(step)) { location.replace("#/setup/" + st.next); return; }   // a required step first
+    if (KEYS.includes(step) && step !== "account" && !reach(step)) { location.replace("#/setup/" + st.first); return; }   // a required step first
     step = KEYS.includes(step) && step !== "account" ? step : st.next;
     const head = wizHead(step, st.done, reach);
-    const next = () => wizardState(step).then(s2 => { location.hash = "#/setup/" + s2.next; });
+    const next = () => wizardState(step).then(s2 => { if (here()) location.hash = "#/setup/" + s2.next; });
     if (step === "tba") {
-      $app.innerHTML = head + `<div class="card" data-autofocus style="max-width:620px"><h2>The Blue Alliance API key</h2>
-        <div class="note" style="margin:0 0 12px">Cyber-Scout gets schedules, results and match videos from The Blue Alliance. Sign in at
-        <a href="https://www.thebluealliance.com/account" target="_blank" rel="noopener">thebluealliance.com/account</a>, add a <b>Read API Key</b>
-        (any description) and paste it here. It is checked with TBA and stored only on this server; browsers never see it again.</div>
-        ${st.s.tba_key_set ? `<div class="csok" role="status" aria-live="polite" style="margin-bottom:10px">A key is saved (${esc(st.s.tba_key_hint || "")}). Paste a new one to replace it.</div>` : ""}
-        <form class="csform"><label>Read API key<input name="key" autocomplete="off" spellcheck="false" required minlength="20"></label>
-        <div class="row"><button type="submit" class="primary">Check and save</button>${st.s.tba_key_set ? `<button type="button" id="skip">Keep current key</button>` : ""}</div>
-        <div class="cserr" aria-live="polite"></div></form></div>`;
+      $app.innerHTML = head + `<div class="card stp" data-autofocus><h2>Connect The Blue Alliance</h2>
+        <p class="note">Schedules, results and match videos come from there. It takes a free key.</p>
+        <ol class="stp-how"><li><a href="https://www.thebluealliance.com/account" target="_blank" rel="noopener">Open your account page on thebluealliance.com</a> and sign in.</li>
+          <li>Under <b>Read API Keys</b>, type any description and press <b>Add New Key</b>.</li><li>Copy the long key and paste it here.</li></ol>
+        ${st.s.tba_key_set ? `<div class="csok" role="status">A key is saved (${esc(st.s.tba_key_hint || "")}). Paste a new one to replace it.</div>` : ""}
+        <form class="csform"><label>Read API key<input name="key" autocomplete="off" autocapitalize="none" spellcheck="false" required minlength="20"></label>
+        <div class="row"><button type="submit" class="primary">Check and save</button>${st.s.tba_key_set ? `<button type="button" id="skip">Keep the saved key</button>` : ""}</div>
+        <div class="cserr" aria-live="polite"></div><span class="hint">Only this server keeps it; browsers never see it again.</span></form></div>`;
       form($app, async d => {
         try { await CS.app("PUT", "settings/tba-key", { key: d.key.trim() }); }
-        catch (e) { if (e.status === 422 && Array.isArray(e.data && e.data.detail)) throw fieldErr("key", "That doesn't look like a TBA Read API key: it is letters and digits only. Copy it again from thebluealliance.com/account."); e.field = "key"; throw e; }
-        next();
+        catch (e) { throw fieldErr("key", e.status === 422 ? "The Blue Alliance doesn't know this key. Copy the whole key again from the Read API Keys list on thebluealliance.com/account."
+          : e.status === 502 ? "The server couldn't reach The Blue Alliance, so the key isn't saved. Check the server's internet connection, then try again." : CS.writeErr(e)); }
+        await next();
       }, { busy: "Checking with The Blue Alliance…" });
       const sk = $app.querySelector("#skip"); if (sk) sk.onclick = next;
     } else if (step === "team") {
-      const cur = st.s.season_goal || "", known = !cur || GOALS.some(g => g[0] === cur);
-      $app.innerHTML = head + `<div class="card" data-autofocus style="max-width:620px"><h2>Your team</h2>
-        <div class="note" style="margin:0 0 12px">Puts your matches and your events first.</div>
-        <form class="csform"><label>FRC team number<input name="team" type="number" min="1" max="99999" required value="${esc(st.s.team_number || "")}" inputmode="numeric" autocomplete="off"></label>
-        <label>Season goal <span class="hint">optional: the Rankings page shows how close you are. Change it any time in Admin → Settings.</span>
-          <select name="goal"><option value="">Decide later</option>${GOALS.map(([v, t]) => `<option value="${esc(v)}"${cur === v ? " selected" : ""}>${esc(t)}</option>`).join("")}${known ? "" : `<option selected>${esc(cur)}</option>`}</select></label>
-        <button type="submit" class="primary">Save</button><div class="cserr" aria-live="polite"></div></form>
-        ${st.s.team_name ? `<div class="note">Saved: team ${esc(st.s.team_number)} <b>${esc(st.s.team_name)}</b>.</div>` : ""}</div>`;
-      form($app, async d => { try { await CS.app("PATCH", "settings", { team_number: +d.team, season_goal: d.goal || null }); } catch (e) { e.field = "team"; throw e; } next(); }, { busy: "Looking it up…" });
-    } else if (step === "event") {
-      $app.innerHTML = head + `<div class="card" style="max-width:760px"><h2>Which event(s) should Cyber-Scout follow? ${CS.help("It processes every match of a followed event as soon as the video is up. You can follow several and change this later in Admin → Competitions.", "What following an event does")}</h2>
-        <div id="picker"></div><div class="controls"><button class="primary" id="cont" ${st.evs.length ? "" : "disabled"} aria-describedby="conthint">Continue</button>
-          <span class="muted small" id="conthint">${st.evs.length ? "" : "Follow at least one event to continue."}</span></div></div>`;
-      const cont = $app.querySelector("#cont"), hint = $app.querySelector("#conthint");
-      CS.eventPicker($app.querySelector("#picker"), { focus: true, onFollow: () => {
-        CS.app("GET", "events").then(l => { cont.disabled = !l.length; hint.textContent = l.length ? "" : "Follow at least one event to continue."; });
-        if (CS.comps) CS.comps(true).then(() => renderTopNav(hashParts()));     // the sidebar shows the new competition right away
-      } });
+      $app.innerHTML = head + `<div class="card stp"><h2>Your team</h2>
+        <form class="csform"><div class="row"><label>FRC team number<input name="team" type="number" min="1" max="99999" required value="${esc(st.s.team_number || "")}" inputmode="numeric" autocomplete="off"></label>
+        <button type="submit">Show its events</button></div><div class="cserr" aria-live="polite"></div></form>
+        <section id="stpev" hidden><h2></h2><p class="note">Every match of it is tracked as soon as there is video. You can add more events any time from the competition menu.</p><div id="picker"></div>
+          <div class="controls"><button type="button" class="primary" id="cont">Continue</button></div></section></div>`;
+      const box = $app.querySelector("#stpev"), sub = $app.querySelector("button[type=submit]"), cont = $app.querySelector("#cont");
+      const events = (s2, evs) => {
+        box.hidden = false; sub.className = ""; cont.parentElement.hidden = !evs.length;
+        box.querySelector("h2").textContent = `Which event is team ${s2.team_number}${s2.team_name ? ` (${s2.team_name})` : ""} scouting?`;
+        return CS.eventPicker(box.querySelector("#picker"), { onFollow: ev => {
+          if (CS.comps) CS.comps(true).then(() => renderTopNav(hashParts()));     // the sidebar shows the new competition right away
+          if (ev && !evs.length) return next();                                   // the first one: that was the last question
+          CS.app("GET", "events").then(l => { cont.parentElement.hidden = !l.length; });
+        } });
+      };
+      form($app, async d => {
+        let s2; try { s2 = await CS.app("PATCH", "settings", { team_number: +d.team }); } catch (e) { e.field = "team"; throw e; }
+        if (here()) await events(s2, st.evs);
+      }, { busy: "Looking it up…" });
       cont.onclick = next;
+      if (st.s.team_number) events(st.s, st.evs); else { sub.className = "primary"; $app.querySelector("[name=team]").focus(); }
     } else {
       if (!st.s.setup_complete) await CS.app("PATCH", "settings", { setup_complete: true });
       CS.session = await CS.refreshSession();
-      if (CS.comps) CS.comps(true).then(() => renderTopNav(hashParts()));
-      const ev = st.evs[0];
+      if (CS.comps) await CS.comps(true).catch(() => { });
+      if (!here()) return;
+      renderTopNav(hashParts());
+      // the competition that is on, else the next one, else the last
+      const day = new Date().toLocaleDateString("en-CA"), byDate = st.evs.slice().sort((a, b) => String(a.start_date || "").localeCompare(b.start_date || "")), ahead = byDate.filter(e => !e.end_date || e.end_date >= day);
+      const evs = ahead.length ? ahead : byDate.slice(-1), ev = evs[0], sy = CS.sync, dev = (sy && sy.device) || "device", built = !!ev && !!((CS.compInfo && CS.compInfo(ev.key)) || {}).updated;
       $app.innerHTML = head + `<div class="stp-done">
-        <section><h2>What works, and what's left</h2><p class="sub">Checked live, so this page updates by itself. You can leave now and finish the rest later: it's all in Admin too.</p>
-          <div class="stack"><div data-health></div>${st.evs.map(e => `<div>${st.evs.length > 1 ? `<h3>${esc(e.name || e.key)}</h3>` : ""}<div data-ready="${esc(e.key)}"></div></div>`).join("")}</div></section>
+        <section><h2>What works, and what's left</h2><p class="sub">Checked live: this page updates by itself. You can leave now, it all goes on without it.</p>
+          <div class="stack">${evs.map(e => `<div>${evs.length > 1 ? `<h3>${esc(e.name || e.key)}</h3>` : ""}<div data-ready="${esc(e.key)}"></div></div>`).join("")}<div data-health></div></div></section>
         <section class="card"><h2>Next</h2><ul class="stp-next">
-          <li>${CS.icon("teams")}<div><b>Invite your teammates</b><span>Each gets a link or QR code that signs them in on their own phone.</span></div><a class="cmp-btn primary" href="#/admin/users">Invite</a></li>
+          <li>${CS.icon("teams")}<div><b>Add your teammates</b><span>Each gets a link or QR code that signs them in on their own phone.</span></div><a class="cmp-btn primary" href="#/admin/users">Add</a></li>
           <li>${CS.icon("key")}<div><b>Put it on your phone</b><span>Scan a code, no password to type.</span></div><button type="button" class="cmp-btn" id="stpdev">Show code</button></li>
-          ${CS.navItems.some(i => i.key === "machines") || CS.globalRoutes.machines ? `<li>${CS.icon("machines")}<div><b>Add a computer that helps</b><span>Optional: a laptop with a good graphics card tracks matches faster.</span></div><a class="cmp-btn" href="#/machines">Add a machine</a></li>` : ""}
+          ${CS.navItems.some(i => i.key === "machines") || CS.globalRoutes.machines ? `<li>${CS.icon("machines")}<div><b>Add a computer that helps</b><span>Optional: a laptop with a good graphics card tracks matches faster.</span></div><a class="cmp-btn" href="#/machines">Add</a></li>` : ""}
+          ${ev && sy && sy.openSheet && sy.mode === "browser" ? `<li>${CS.icon("device")}<div><b>Save it on this ${esc(dev)}</b><span>${built ? "For a venue without Wi-Fi. The main pages are kept by themselves; this keeps every page."
+            : "For a venue without Wi-Fi. The competition's pages are built first, by themselves; then its dashboard has a Save button."}</span></div>${built ? `<button type="button" class="cmp-btn" id="stpsave">Save</button>` : ""}</li>` : ""}
         </ul>${ev ? `<div class="controls"><a class="cmp-btn primary" href="#/${esc(ev.key)}">Open ${esc(ev.name || ev.key)}</a></div>` : ""}</section></div>`;
       if (CS.readyStrip) for (const el of $app.querySelectorAll("[data-ready]")) CS.readyStrip(el, el.dataset.ready, { full: true });
-      if (CS.healthList) CS.healthList($app.querySelector("[data-health]"));
+      if (CS.healthList) CS.healthList($app.querySelector("[data-health]"), { short: true });
       $app.querySelector("#stpdev").onclick = () => CS.addDevice();
+      // (the connection menu saves the competition that is open)
+      const sv = $app.querySelector("#stpsave"); if (sv) sv.onclick = () => { addEventListener("hashchange", () => setTimeout(() => sy.openSheet(), 400), { once: true }); location.hash = "#/" + ev.key; };
     }
   });
 
   async function stepAccount() {
     const needCode = CS.session.setup_code_required, code = SETUPCODE;
     $app.innerHTML = `<div class="card authcard" style="max-width:560px"><h1>Welcome to Cyber-Scout</h1>
-      <div class="sub" style="margin-bottom:var(--sp-3)">First-time setup. Create the admin account: it manages teammates' logins, the TBA key, events and video.</div>
+      <div class="sub" style="margin-bottom:var(--sp-3)">Four short steps. First your own account: it is the admin, and adds everyone else later.</div>
       <ol class="steps" aria-label="Setup steps" style="list-style:none;padding:0">${STEPS.map(([k, t], i) => `<li style="display:contents"><span class="${i ? "" : "cur"}"${i ? "" : ' aria-current="step"'}>${t}</span></li>`).join("")}</ol>
       <form class="csform">
         ${needCode ? `<label>Setup code<input name="setup_code" required autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="xxxx-xxxx-xxxx" value="${esc(code)}">
           <span class="hint">${code ? "Filled in from the installer's link." : `Printed by the installer, or on the server: <span class="code">cat data/setup-code.txt</span> in the install folder.`}</span></label>` : ""}
         <label>Username <span class="hint">2–32 letters, digits, “.”, “_” or “-”</span><input name="username" required minlength="2" maxlength="32" pattern="${USER_PATTERN}" title="2 to 32 letters, digits, '.', '_' or '-', starting with a letter or digit" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
-        <label>Your name <span class="hint">optional, shown to teammates</span><input name="display_name" maxlength="64" autocomplete="name"></label>
-        <label>Password <span class="hint">10+ characters; a few words work well</span><input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
-        <label>Repeat password<input name="again" type="password" required autocomplete="new-password"></label>
+        <label>Password <span class="hint">10+ characters; a few words work well. Press Show to check it.</span><input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
         <button type="submit" class="primary">Create admin account</button><div class="cserr" aria-live="polite"></div></form></div>`;
     form($app, async d => {
-      if (d.password !== d.again) throw fieldErr("again", "the passwords don't match");
-      takeSession(await CS.app("POST", "setup", { setup_code: d.setup_code || null, username: d.username.trim(), display_name: d.display_name || "", password: d.password }));
+      try { takeSession(await CS.app("POST", "setup", { setup_code: (d.setup_code || "").trim() || null, username: d.username.trim(), display_name: "", password: d.password })); }
+      catch (e) { throw e.status === 403 && /setup code/i.test(e.message) ? fieldErr("setup_code", "That isn't this server's setup code. The installer printed it, and it's in data/setup-code.txt in the install folder on the server. Copy it again.") : e; }
       SETUPCODE = ""; if (CS.sync) CS.sync.signedIn(CS.user);
       location.hash = "#/setup/tba";
     });

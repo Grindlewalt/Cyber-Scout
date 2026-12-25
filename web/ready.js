@@ -5,9 +5,11 @@
 //   CS.readiness(ev)               -> Promise of the answer {ready, headline, next, checks, phase, at}, null when unknown
 //   CS.readyStrip(el, ev, {full})  one line in el, kept fresh while it is on the page. Without `full` el stays empty when
 //                                  there is nothing to say (all ready, or the competition is over); with it, it always
-//                                  answers and folds out every check
+//                                  answers and folds out every check. {act(key)}: a button that points at the page you are on
+//                                  calls it with the check's key instead of doing nothing
 //   CS.readyChanged(ev)            call after changing something it checks (accepted a camera, drew the field box): asks again
-//   CS.healthList(el)              the server's own checks as an open list (setup's last step, Admin); admins
+//   CS.healthList(el, {short})     the server's own checks as an open list (Admin); admins. short (setup's last page, under the
+//                                  competition's line): the server only, no headline, and what works is folded away
 //   CS.workerLine()                the tracker's state as a sentence ("" before anyone signed in)
 (function () {
   const css = document.createElement("style");
@@ -84,7 +86,7 @@
 
   // ---------------------------------------------------------------- drawing
   const rows = cs => cs.map(c => `<li>${node(c.state)}<div class="t"><b>${esc(c.label)}</b><span>${esc(c.detail)}</span></div>${
-    local(c.href) && st(c.state) !== "ok" && admin() ? `<a href="${esc(c.href)}" aria-label="Open: ${esc(c.label)}">Open</a>` : ""}</li>`).join("");
+    local(c.href) && st(c.state) !== "ok" && admin() ? `<a href="${esc(c.href)}" data-k="${esc(c.key)}" aria-label="Open: ${esc(c.label)}">Open</a>` : ""}</li>`).join("");
   const kind = r => r.checks.some(c => c.state === "bad") ? "bad" : r.next ? "warn" : (r.ready ?? r.ok) ? "ok" : "waiting";
   function top(r) {
     const k = kind(r), n = r.next, a = n && admin() && local(n.href);
@@ -132,6 +134,12 @@
         box.setAttribute("aria-label", "Is it ready?");
         box.innerHTML = `<div class="rdy-a" role="status"></div>${full ? `<details class="rdy-all"><summary></summary><ol class="rdy-list"></ol></details>` : ""}<div class="rdy-z"></div>`;
         el.replaceChildren(box);
+        if (o && o.act) box.addEventListener("click", e => {
+          const a = e.target.closest("a[href]"), n = a && a.getAttribute("href") === location.hash && ((last[ev] || {}).r || {}).checks;
+          if (!n) return;
+          const c = a.dataset.k ? { key: a.dataset.k } : n.find(x => x.state === "bad") || n.find(x => x.state === "warn" && x.href === location.hash);
+          if (c) { e.preventDefault(); o.act(c.key); }
+        });
       }
       const first = r.checks.find(c => c.state === "bad");
       box.className = `rdy ${kind(r)}${full ? "" : " slim"}${first && first.key === "worker" ? " wk" : ""}`;
@@ -146,8 +154,8 @@
     });
   };
 
-  CS.healthList = el => {
-    let r = null;
+  CS.healthList = (el, o) => {
+    let r = null; const short = !!(o && o.short);
     return keep(el, async () => {
       let off = "";
       try { r = await CS.app("GET", "admin/health"); }
@@ -158,10 +166,14 @@
       if (!el.isConnected) return 0;
       if (!r) { el.innerHTML = `<p class="muted" role="status">${esc(off)}</p>`; return 5000; }
       let box = el.querySelector(":scope > .rdy");
-      if (!box) { box = document.createElement("section"); box.setAttribute("aria-label", "Server checks"); box.innerHTML = `<div class="rdy-a" role="status"></div><div class="rdy-all"><ol class="rdy-list"></ol></div><div class="rdy-z"></div>`; el.replaceChildren(box); }
-      box.className = "rdy " + kind(r);
-      put(box.querySelector(".rdy-a"), top(r));
-      put(box.querySelector(".rdy-list"), rows(r.checks));
+      if (!box) { box = document.createElement("section"); box.setAttribute("aria-label", "Server checks"); box.innerHTML = short ? `<ol class="rdy-list"></ol><details class="rdy-all"><summary></summary><ol class="rdy-list"></ol></details><div class="rdy-z"></div>`
+        : `<div class="rdy-a" role="status"></div><div class="rdy-all"><ol class="rdy-list"></ol></div><div class="rdy-z"></div>`; el.replaceChildren(box); }
+      box.className = short ? "rdy" : "rdy " + kind(r);
+      if (short) {
+        const own = r.checks.filter(c => !/:/.test(c.key)), good = own.filter(c => c.state === "ok"), left = own.filter(c => c.state !== "ok"), [a, b] = box.querySelectorAll(".rdy-list");
+        a.hidden = !left.length; put(a, rows(left)); put(b, rows(good));
+        put(box.querySelector("summary"), `${node("ok")}${good.length} ${left.length ? "other " : ""}thing${good.length === 1 ? " works" : "s work"} on the server${CS.icon("down")}`);
+      } else { put(box.querySelector(".rdy-a"), top(r)); put(box.querySelector(".rdy-list"), rows(r.checks)); }
       put(box.querySelector(".rdy-z"), off ? `<p class="rdy-off">${esc(off)}</p>` : "");
       return 5000;                                         // things are starting: rows turn green while you watch
     });

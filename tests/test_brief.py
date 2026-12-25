@@ -1,11 +1,12 @@
 """web/brief.js: the match / team brief says the same things from old and new dashboard JSON, puts an order only where the
-data gives one, and in replay never reads (or shows) what came later. Runs the file in node with the app's helpers stubbed."""
+data gives one, and in replay never reads (or shows) what came later. web/dash.js: the Dashboard's first card fits the moment.
+web/matchfield.js: points per period come from the one prediction. Runs the files in node with the app's helpers stubbed."""
 import copy, json, shutil, subprocess
 from pathlib import Path
 
 import pytest
 
-BRIEF = Path(__file__).resolve().parents[1] / "web" / "brief.js"
+WEB = Path(__file__).resolve().parents[1] / "web"
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(not NODE, reason="needs node")
 
@@ -13,21 +14,21 @@ EV, T0 = "2026xx", 1_792_944_000
 RED, BLUE = ["frc1", "frc2", "frc3"], ["frc4", "frc5", "frc6"]
 STUB = r"""
 const fs = require('fs'), vm = require('vm'), IN = JSON.parse(fs.readFileSync(0, 'utf8')), asked = [];
-globalThis.document = { addEventListener() {}, getElementById: () => ({}), createElement: () => ({ setAttribute() {}, querySelectorAll: () => [], style: {} }) };
+globalThis.window = globalThis; globalThis.document = { addEventListener() {}, getElementById: () => ({}), createElement: () => ({ setAttribute() {}, querySelectorAll: () => [], style: {} }) };
 globalThis.CS = { route() {}, help: () => '', icon: () => '', isStream: r => !!(r && r.stream), notesAll: async () => IN.notes, picks: async () => ({ stars: new Set(IN.stars || []), dnp: new Set(IN.dnp || []), reasons: { frc4: 'SECRET' }, order: [] }) };
 globalThis.cleanup = []; globalThis.esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'); globalThis.num = k => k.replace('frc', '');
 globalThis.pct = v => Math.round(v * 100) + '%'; globalThis.fx = v => v == null ? '–' : (+v).toFixed(1); globalThis.fmtDay = t => 'day ' + t; globalThis.tipA = () => ''; globalThis.covPill = c => c ? c.n + '/' + c.of : '';
 globalThis.shortKey = k => String(k).split('_').pop().replace('qm', 'Q').toUpperCase();
 globalThis.api = async p => { asked.push(p); if (!(p in IN.files)) throw new Error(p + ': 404'); return JSON.parse(JSON.stringify(IN.files[p])); };
 globalThis.scoutData = ev => api(ev + '/scout.json').catch(() => null); globalThis.getTeam = (ev, t) => api(`${ev}/t/${t}.json`);
-vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8'));
+for (const f of process.argv.slice(1)) vm.runInThisContext(fs.readFileSync(f, 'utf8'));
 (async () => { let out; try { out = await vm.runInThisContext('(async IN => { ' + IN.js + ' })')(IN); } catch (e) { out = { error: String(e.stack) }; }
   process.stdout.write(JSON.stringify({ out, asked })); process.exit(0); })();
 """
 
 
-def run(js, files, **kw):
-    r = subprocess.run([NODE, "-e", STUB, str(BRIEF)], input=json.dumps({"js": js, "files": files, "notes": kw.pop("notes", None) or {"list": [], "byTeam": {}, "byMatch": {}}, **kw}),
+def run(js, files, web=("brief.js",), **kw):
+    r = subprocess.run([NODE, "-e", STUB, *(str(WEB / f) for f in web)], input=json.dumps({"js": js, "files": files, "notes": kw.pop("notes", None) or {"list": [], "byTeam": {}, "byMatch": {}}, **kw}),
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     x = json.loads(r.stdout)
@@ -128,3 +129,86 @@ def test_team_brief_ranks_only_on_enough_video():
     t = run("return CS.teamBriefText(await CS.teamBrief('%s', 'frc1'));" % EV, files)["out"]
     assert "Strong: Auto (1st of 9) and teleop (1st of 9)" in t and "Weak: Accuracy (9th of 9)" in t and "ire rate" not in t
     assert "Stops: Stopped in 2 of 6 tracked matches: Q2 19 s, Q5 140 s while shooting" in t and "Climb" not in t and "Never seen defending in 6 tracked matches" in t
+
+
+# ------------------------------------------------------------------------------------------------ the Dashboard (dash.js)
+PAGE = r"""
+Object.assign(globalThis, { crumbs() {}, $updated: {}, location: { hash: IN.hash || '' }, addEventListener() {}, setInterval: () => 0, $app: { innerHTML: '', querySelector: () => ({}) }, fmtDay: t => 'day ' + t });
+Object.assign(document, { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], removeEventListener() {}, createElement: () => ({}), head: { appendChild() {} } });
+Object.assign(CS, { here: () => () => true, term: () => 'Our rating', terms: { rating: {}, epa: {}, coverage: {} }, liveTag: () => '<i>LIVE</i>', picksNow: () => null, matchBriefEl: () => null });
+await dashPage('%s', IN.ts || null); const h = $app.innerHTML, text = t => t.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+return { h2: text(/<h2 id="q-h">(.*?)<\/h2>/.exec(h)[1]), card: text(/id="plans"[^>]*>([^]*?)<\/section>/.exec(h)[1]), last: text((/id="lm-h">(.*?)<\/h2>/.exec(h) || ['', ''])[1]), strip: text((/<nav[^]*?<\/nav>/.exec(h) || [''])[0]), html: h };
+""" % EV
+FILES3 = ("dash.js", "matchfield.js", "brief.js")
+
+
+def board(d, **kw):
+    ts = d["event"]["asof"]
+    return run(PAGE, {f"{EV}/dash/{ts}.json" if ts else f"{EV}/dashboard.json": d, f"{EV}/event.json": {"updated": 1, "matches": kw.pop("matches", [])}}, web=FILES3, ts=ts, **kw)["out"]
+
+
+LOST = {"red": 90, "blue": 120, "won": False, "tie": False, "rp": 0, "rp_them": 3}
+
+
+@pytest.mark.parametrize("phase,extra,h2,has", [
+    ("quals", {"plans": True}, "Next match", "Q9"),
+    ("quals", {}, "Get the picklist ready", "Our quals are played: 1st of 6"),
+    ("selection", {}, "Alliance selection is next", "so we pick: have the list open"),
+    ("playoffs", {"next_playoff": {"set": 5, "label": "Playoff 5", "time": T0 + 900, "feeders": ["loser of playoff 2"], "candidates": [{"alliance": 4, "teams": ["frc4"]}, {"alliance": 5, "teams": ["frc5"]}]}}, "Playoff 5 is next", "We play the loser of playoff 2: alliance 4 or alliance 5"),
+    ("playoffs", {}, "Our next playoff match isn't set yet", "The Blue Alliance"),
+    ("out", {}, "We are out of the playoffs", "Our best score: 90 in Q9"),
+    ("done", {}, "The event is over", "finished the quals 1st of 6"),
+    ("done", {"last_match": {"key": f"{EV}_f1m2", "short": "F2", "time": T0 + 9000, "won": True, "tie": False, "ours": 300, "theirs": 200, "lines": ["We scored <300>."]}}, "We won the event", "Event brief"),
+    (None, {"over": True}, "No match of ours left to play", "finished the quals"),        # dashboards from before the phase field
+    (None, {"schedule": []}, "No matches yet", "once The Blue Alliance has the schedule")])
+def test_first_card_fits_the_moment(phase, extra, h2, has):
+    x, d = dict(extra), dash(played=LOST)
+    if x.pop("plans", None):
+        d = dash(plan())
+    if x.pop("over", None):
+        d["event"]["quals_total"] = 8
+    d.update(x, **({"phase": phase} if phase else {}))
+    b = board(d)
+    assert b["h2"].startswith(h2) and has in b["card"]
+    assert "undefined" not in b["html"] and "NaN" not in b["html"] and "<300>" not in b["html"]
+
+
+def test_dashboard_swaps_to_a_livestream_result_and_counts_to_the_estimated_start():
+    p, q = plan(), plan()
+    q.update(key=f"{EV}_qm12", short="Q12", label="Qual 12", time=T0 + 4000, start_est=T0 + 4600)
+    d = dash(p)
+    d["plans"].append(q)
+    d["schedule"].append({**d["schedule"][0], "key": q["key"], "short": "Q12", "label": "Qual 12", "time": q["time"]})
+    before = board(d)
+    after = board(d, matches=[{"key": p["key"], "stream": True, "red": {"score": 70}, "blue": {"score": 60}, "winner": "red"}])
+    assert "for Q9" in before["card"] and before["last"] == "" and "for Q12" in after["card"]
+    assert after["last"].startswith("Last match: Q9, won 70 to 60") and "LIVE" in after["last"] and "70–60" in after["strip"]
+    clock = run("return CS.say.clock(%d, null);" % (T0 + 4600), {})["out"]
+    assert clock in after["strip"]                                                                        # the strip says when it really starts
+    named = board(d, hash=f"#/{EV}/dash/live/q12")
+    assert named["h2"] == "Later match" and "Back to Q9" in named["card"]
+
+
+def test_periods_are_the_simulators_and_never_the_old_models():
+    ps = [{"k": k, "ours": o, "theirs": t, "our_active_p": a} for k, o, t, a in [("auto", 40, 67, None), ("s1", 32, 9, .89), ("endgame", 38, 72, None)]]
+    p = plan()
+    p["prediction"]["periods"] = ps
+    old = {"us": "red", "played": False, "alliances": {a: {"predicted": {"score": 257, "win_prob": .9, "periods": [{"period": "auto", "pts": 257}]}} for a in ("red", "blue")}, "robots": []}
+    x = run("const t = h => h.replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' '); return { sim: t(CS.matchPeriods(null, { sim: IN.p })), both: t(CS.matchPeriods(IN.old, { sim: IN.p })), none: [CS.matchPeriods(null, {}), CS.matchPeriods(IN.old, {}), CS.matchPeriods(null, { sim: IN.bare })] };",
+            {}, web=("matchfield.js", "brief.js"), p=p, old=old, bare=plan())["out"]
+    for t in (x["sim"], x["both"]):
+        assert "134" in t and "223" in t and "red hub on 89%" in t and "simulation" in t and "257" not in t
+    assert not any("257" in t for t in x["none"]) and x["none"][0] == ""
+
+
+def test_habits_say_how_often_and_admit_when_they_are_unclear():
+    h = "return IN.l.map(CS.say.habit);"
+    assert run(h, {}, l=[{"text": "passes FUEL (about 60 a minute)", "n": 6}, {"text": "defends (3 of 6 matches)", "n": 6}, {"text": "no clear job", "n": 5, "unclear": True}, {"text": "collects in midfield", "n": 1}, None])["out"] == [
+        "passes FUEL (about 60 a minute, 6 matches)", "defends (3 of 6 matches)", "unclear, it varied (5 matches)", "collects in midfield (1 match)", ""]
+
+
+def test_a_defender_worth_nothing_is_not_suggested():
+    p = plan()
+    p["queue"]["defend"].update(denied_fuel=.3)
+    b = run(TEXT, {f"{EV}/dashboard.json": dash(p)})["out"]["b"]
+    assert next(x for x in b["lines"] if x["k"] == "defend")["text"] == "No defender: keep all three robots scoring. No opponent is worth one."

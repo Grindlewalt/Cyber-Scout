@@ -36,6 +36,13 @@
   };
   const PER = { auto: "auto", transition: "transition", s1: "shift 1", s2: "shift 2", s3: "shift 3", s4: "shift 4", endgame: "endgame" };
   const perKey = k => String(k || "").toLowerCase().replace("shift", "s");
+  const BONUS = { energized: "ENERGIZED", supercharged: "SUPERCHARGED", traversal: "TRAVERSAL" };
+  CS.say = { wp5, ord, plural, listed, clock, shifts, bonus: k => BONUS[k] || k || "" };       // for the pages around a brief
+  /** the teams worth picking, best first: our list's order when there is one, else our rating; without us and do-not-pick.  P = CS.picks() */
+  CS.bestPicks = (d, P) => {
+    const all = ((d && d.ratings) || []).slice().sort((x, y) => ((y.blend || {}).total ?? -1) - ((x.blend || {}).total ?? -1)).map(r => r.team), order = P && P.order && P.order.length ? P.order.filter(t => all.includes(t)) : null;
+    return { ordered: !!order, list: (order ? [...order, ...all.filter(t => !order.includes(t))] : all).filter(t => t !== d.team && !(P && P.dnp && P.dnp.has(t))) };
+  };
 
   // ---------------------------------------------------------------- what we know about one robot
   const covOf = c => !c || !c.n ? { t: "no video", tier: "none", n: 0 } : { t: `video ${c.n}${c.of ? "/" + c.of : ""}`, tier: c.tier || (c.n < 3 ? "grey" : "fact"), n: c.n };
@@ -52,7 +59,11 @@
     const k = Math.round(v.dead.v * n);
     return { k, n, idle: k > 0, text: k ? `Stopped for 30 s or more in ${k} of ${n} tracked matches, and the score dropped` : `No long stop that cost the score in ${n} tracked matches` };
   }
-  const offText = o => o && o.text && !o.unclear ? o.text + (/\d of \d/.test(o.text) ? "" : ` (n=${o.n})`) : "";
+  /** what it does while its hub is off, with how often we saw it: "passes FUEL (about 60 a minute, 6 matches)", "unclear, it varied (6 matches)" */
+  const habit = o => { if (!o || !o.text) return ""; const t = o.unclear && /no clear job/.test(o.text) ? "unclear, it varied" : o.text, n = o.n ? plural(o.n, "match", "matches") : "";
+    return !n || /\d+ (of|match)/.test(t) ? t : /\)$/.test(t) ? `${t.slice(0, -1)}, ${n})` : `${t} (${n})`; };
+  const offText = o => o && !o.unclear ? habit(o) : "";
+  CS.say.habit = habit;
   const newestNote = (N, team, asof) => {
     const l = ((N && N.byTeam && N.byTeam[team]) || []).filter(x => x && x.text && !(asof && x.created_at > asof)).sort((a, b) => b.created_at - a.created_at);
     return l.length ? { text: l[0].text, by: (l[0].author && l[0].author.display_name) || "a scout", at: l[0].created_at, more: l.length - 1 } : null;
@@ -123,7 +134,7 @@
     const by = tn(df.defender), on = tn(df.target), at = df.where && df.where.zone_ours ? `, ${df.where.zone_ours}` : "", when = shifts(df.when), gain = df.denied_fuel != null ? `about ${n0(df.denied_fuel)} FUEL` : "";
     const text = st === "order" ? `${by} defends ${on} in ${when}${at}. Worth ${gain}.`
       : st === "option" ? `Consider ${by} on ${on} in ${when}${at}. Worth ${gain}.`
-        : `No defender: keep all three robots scoring. If you want one: ${by} on ${on}, ${when}${at} (${gain}).`;
+        : `No defender: keep all three robots scoring.${df.denied_fuel >= 2 ? ` If you want one: ${by} on ${on}, ${when}${at} (${gain}).` : df.denied_fuel != null ? " No opponent is worth one." : ""}`;
     const why = [], sug = pl.plan && pl.plan.suggested_defender, d1 = (pl.plan && pl.plan.defend || []).find(x => x.target === df.target);
     if (df.goal_note || df.skip_note) why.push(df.goal_note || df.skip_note);
     if (df.when_alt && df.when_alt.length) why.push(`Those are the shifts their hub is likely on. If auto goes the other way: ${shifts(df.when_alt)}.`);
@@ -144,7 +155,6 @@
     return { k: "theird", label: "Their defense", text: dd.text, basis: !hi ? { t: "no video yet", tier: "none" } : { t: lo === hi ? `video ${lo} each` : `video ${lo} to ${hi} each`, tier: lo < 3 ? "grey" : "fact" }, why, card: !!(dd.likely && dd.likely.length) };
   }
 
-  const BONUS = { energized: "ENERGIZED", supercharged: "SUPERCHARGED", traversal: "TRAVERSAL" };
   function rpLine(pl, goal) {
     const rp = pl.queue && pl.queue.rp; if (!rp || !rp.us || !(rp.shown || []).length) return null;
     const why = [];
@@ -395,7 +405,7 @@
 .br-say { font-size: var(--fs-callout); font-weight: 550; margin: 0; text-wrap: pretty; }
 .br-off { padding: 14px; color: var(--ink-2); }
 @container (min-width: 780px) { .br-b.two { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 10px 26px; } }
-@container (max-width: 480px) { .br-l summary, .br-l > div.s { grid-template-columns: minmax(0, 1fr) auto; } .br-l .br-lab { grid-column: 1; } .br-l .br-meta { grid-column: 2; grid-row: 1; } .br-l .br-tx { grid-column: 1 / -1; } .br-why { margin-left: 0; } .br-h { padding: 6px 12px; } .br-b { padding: 8px 12px 10px; } }
+@container (max-width: 480px) { .br-l summary, .br-l > div.s { grid-template-columns: minmax(0, 1fr) auto; } .br-l .br-lab { grid-column: 1; } .br-l .br-meta { grid-column: 2; grid-row: 1; } .br-l .br-tx { grid-column: 1 / -1; } .br-why { margin-left: 0; } .br-h { padding: 6px 12px; column-gap: 9px; font-size: var(--fs-foot); letter-spacing: -.01em; } .br-b { padding: 8px 12px 10px; } }
 @media (pointer: coarse) { .br-tb tbody.rb th a { display: inline-block; padding: 11px 5px 11px 0; margin: -11px 0; } .br-why a, .br-kv a { display: inline-block; padding: 14px 8px 14px 0; margin: -10px 0; } .br-h a.br-m { padding: 9px 6px 9px 0; margin: -9px 0; } }
 /* the page */
 .br-page { display: grid; gap: 12px; } .br-page > * { min-width: 0; }
@@ -504,7 +514,7 @@
     const size = o.size || "card", el = document.createElement("section");
     el.className = `br br-${size} ${b.ours ? b.alliance : ""}`; el.setAttribute("aria-label", `Brief for ${b.label || b.short}`);
     const tick = () => el.querySelectorAll(".br-cd").forEach(c => { const t = +c.dataset.t; if (!t) return;
-      const s = Math.round((t - (b.asof || Date.now() / 1000)) / 60); c.textContent = s > 2880 || s < -720 ? "" : s >= 90 ? `in ${Math.floor(s / 60)} h ${s % 60} min` : s >= 0 ? `in ${s} min` : `${-s} min past`; });
+      const s = Math.round((t - (b.asof || Date.now() / 1000)) / 60); c.textContent = s > 2880 || s < -720 ? "" : s >= 90 ? `in ${Math.floor(s / 60)} h ${s % 60} min` : s === 0 ? "now" : s > 0 ? `in ${s} min` : `${-s} min past`; });
     const paint = () => { el.innerHTML = matchHtml(b, size); tick();
       el.querySelectorAll("details[data-id]").forEach(x => { x.ontoggle = () => { if (x.open) OPEN.add(x.dataset.id); else OPEN.delete(x.dataset.id); if (x.open && x.dataset.k === "defend") why(b, x); }; }); };
     paint(); alive(b, paint);
@@ -540,7 +550,7 @@
 
     // ---- one sentence on what it does
     const hp = tj && typeof hubPhaseSummary === "function" && !(tj.verified_only === false) ? hubPhaseSummary(tj.analytics && tj.analytics.hub) : null, seen = hp && hp.on.n ? hp : null, low = t => t[0].toLowerCase() + t.slice(1), out = [];
-    if (seen) out.push(`${seen.on.label} while its hub is on, ${low(seen.off.label)} while it is off (n=${Math.max(seen.on.n, seen.off.n)}${seen.on.thin || seen.off.thin ? ", little video" : ""}).`);
+    if (seen) out.push(`${seen.on.label} while its hub is on, ${low(seen.off.label)} while it is off (${plural(Math.max(seen.on.n, seen.off.n), "match", "matches")}${seen.on.thin || seen.off.thin ? ", little video" : ""}).`);
     if (b.auto != null && b.teleop != null) out.push(`About ${n0(b.auto)} points in auto and ${n0(b.teleop)} in teleop.`);
     b.does = out.join(" ");
     const st = standings(teams, s); b.strong = st.strong; b.weak = st.weak;
@@ -604,16 +614,15 @@
   async function eventBrief(ev, asof) {
     const d = await api(asof ? `${ev}/dash/${asof}.json` : `${ev}/dashboard.json`), us = d.team, ref = asof || Date.now() / 1000;
     const [P, N] = await Promise.all([CS.picks ? soon(CS.picks(ev)) : null, CS.notesAll ? soon(CS.notesAll(ev)) : null]);
-    const rs = (d.ratings || []).slice().sort((x, y) => ((y.blend || {}).total ?? -1) - ((x.blend || {}).total ?? -1)), me = rs.find(r => r.team === us) || {}, ours = d.schedule || [], ps = plansOf(d);
+    const rs = d.ratings || [], me = rs.find(r => r.team === us) || {}, ours = d.schedule || [], ps = plansOf(d);
     const over = d.phase ? d.phase !== "quals" : !!(d.event && d.event.quals_total && d.event.quals_played >= d.event.quals_total), pj = (d.our_team && d.our_team.projection) || me.projection;
-    const has = (s, t) => !!(s && s.has && s.has(t)), order = P && P.order && P.order.length ? P.order : null, R = Object.fromEntries(rs.map(r => [r.team, r]));
-    const list = (order ? [...order.filter(t => R[t]), ...rs.map(r => r.team).filter(t => !order.includes(t))] : rs.map(r => r.team)).filter(t => t !== us && !has(P && P.dnp, t));
+    const has = (s, t) => !!(s && s.has && s.has(t)), R = Object.fromEntries(rs.map(r => [r.team, r])), { list, ordered } = CS.bestPicks(d, P);
     const vid = rs.map(r => (r.coverage && r.coverage.n) || 0);
     return { v: 1, ev, asof, us, name: (d.event && d.event.name) || ev, rank: me.rank ?? null, of: rs.length || null, record: me.record || "", rp: me.rp ?? null, rating: me.blend || null, projection: !over && pj && pj.rank_mean != null ? pj : null, over, phase: d.phase || null, open: d.next_playoff || null, ref,
       as_of: { ts: d.event && d.event.now, quals_played: d.event && d.event.quals_played, quals_total: d.event && d.event.quals_total },
       next: ours.filter(s => !s.played).map(s => { const p = ps.find(x => x.key === s.key), a = p && p.alliance || s.alliance, all = (p && p.teams) || null; return { key: s.key, short: s.short, when: clock((p && p.start_est) || s.time, ref), alliance: a, with: (all ? all[a] : [us, ...(s.partners || [])]).filter(t => t !== us), against: all ? all[other(a)] : s.opponents || [], win: wp5((p && p.prediction && p.prediction.win_prob) ?? s.win_prob), goal: p && p.queue && p.queue.mode === "goal" && p.queue.lever ? p.queue.lever.bonus : null }; }),
       results: ours.filter(s => s.played && s.result).map(s => ({ key: s.key, short: s.short, alliance: s.alliance, ours: s.result[s.alliance], theirs: s.result[other(s.alliance)], won: s.result.won, tie: s.result.tie, rp: s.comp_level === "qm" ? s.result.rp : null })),
-      picks: list.slice(0, 14).map(t => ({ team: t, number: tn(t), nickname: R[t].nickname || "", rank: R[t].rank, rating: (R[t].blend || {}).total, sd: (R[t].blend || {}).sd, auto: (R[t].blend || {}).auto, coverage: R[t].coverage, star: has(P && P.stars, t), taken: has(P && P.taken, t) })), ordered: !!order, picks_by: P && P.updated_by ? (P.updated_by.display_name || P.updated_by) : null,
+      picks: list.slice(0, 14).map(t => ({ team: t, number: tn(t), nickname: R[t].nickname || "", rank: R[t].rank, rating: (R[t].blend || {}).total, sd: (R[t].blend || {}).sd, auto: (R[t].blend || {}).auto, coverage: R[t].coverage, star: has(P && P.stars, t), taken: has(P && P.taken, t) })), ordered, picks_by: P && P.updated_by ? (P.updated_by.display_name || P.updated_by) : null,
       dnp: P && P.dnp ? [...P.dnp].map(t => ({ number: tn(t), reason: (!asof && P.reasons && P.reasons[t]) || "" })) : [],
       notes: ((N && N.list) || []).filter(x => x && x.text && !(asof && x.created_at > asof)).sort((x, y) => y.created_at - x.created_at).slice(0, 5).map(x => ({ team: x.team ? tn(x.team) : null, match: x.match ? shortKey(x.match) : null, text: x.text, by: (x.author && x.author.display_name) || "a scout", at: x.created_at })),
       video: vid.length ? { lo: Math.min(...vid), hi: Math.max(...vid), none: vid.filter(x => !x).length } : null };

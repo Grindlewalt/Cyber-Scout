@@ -23,6 +23,7 @@ const NAV_ITEMS = {
   admin: { label: "Admin", order: 130, group: "manage", icon: "admin", global: true },
   activity: { label: "Activity", order: 140, group: "manage", icon: "activity", global: true },
   settings: { label: "This device", order: 150, group: "manage", icon: "device", global: true },
+  words: { label: "What the words mean", order: 160, group: "manage", icon: "book", global: true },
 };
 CS.nav = item => {
   const it = Object.assign({}, item, NAV_ITEMS[item.key]), cur = item.key && CS.navItems.find(i => i.key === item.key);
@@ -67,7 +68,9 @@ const lazyRoute = (reg, k, script) => {
  *     movement:{distance_m,mean_speed,p95_speed,max_accel,pct_moving,zone:{own,neutral,opp},lanes:{bump,trench,open},near_side_pct,trench_capable},
  *     auto:{routine,start_xy,end_xy,distance_m,neutral_cross,shots,made,climb},
  *     defense:{time_s,contacts,pins,effect}, defended:{time_s,rate_retained,escape_s},
- *     endgame:{level:0-3,attempted,arrive_t,duration_s,stop_scoring_t}, reliability:{dead_s,dead,stalls,low_coverage},
+ *     endgame:{level:0-3,attempted,arrive_t,duration_s,stop_scoring_t},
+ *     reliability:{stops:[{t0 (match clock),s,shots,intakes}] (stood still for 15 s or more in teleop; null shots / intakes: not tracked),
+ *                  dead (a stop of 30 s or more without a shot or an intake; null = can't be told),dead_s,stalls,low_coverage},
  *     congestion, role:"scorer"|"feeder"|"collector"|"defender"|"hybrid", coverage:{feed_ok,observed} }
  *   periods[]  optional {name,t0,t1,active:{red,blue}}  match_t seconds (t0 = auto start); default 0/20/30/55/80/105/130/160,
  *              shifts 1,3 red-active, 2,4 blue-active. Replay-frame time of match_t: <20 -> t+0.5, else t_teleop_start+(t-20).
@@ -120,6 +123,7 @@ const fx = (v, d = 1) => v == null ? "–" : Number(v).toFixed(d);
 // (headers x-cs-src / x-cs-at), in client mode the local Cyber-Scout Client serves its mirror; CS.sync.seen() turns that
 // into the connection pill and the toolbar's "Saved copy · as of …".
 const API_MEMO = new Map(), API_TTL = 5000;
+CS.apiFresh = () => API_MEMO.clear();          // (newer files are here: the next page asks again)
 async function api(p) {
   const now = Date.now();
   let e = API_MEMO.get(p);
@@ -559,6 +563,7 @@ const withTs = (base, ts) => base + (ts ? "/" + ts : "");
 CS.nav({ key: "dash", href: (ev, ts) => withTs(`#/${ev}/dash`, ts), replay: true });
 CS.nav({ key: "teams", href: ev => `#/${ev}/teams` });
 CS.nav({ key: "notes", href: ev => `#/${ev}/notes`, show: () => !!CS.routes.notes });                 // notes.js
+CS.nav({ key: "words", href: () => "#/words" });
 CS.nav({ key: "machines", href: () => "#/machines", show: () => !!CS.globalRoutes.machines });         // machines.js
 // their scripts load when opened (CS.need); the scripts register the same keys again, with the badge
 CS.nav({ key: "admin", href: () => "#/admin", roles: ["admin"] });
@@ -611,7 +616,7 @@ function loadComps(force) {
   if (compsP) return compsP;
   const norm = e => ({ key: e.key, name: e.name || e.key, short_name: e.short_name || null, start_date: e.start_date || e.start || null,
     end_date: e.end_date || e.end || null, city: e.city || null, state_prov: e.state_prov || null, n_done: e.n_done ?? null, n_total: e.n_total ?? null,
-    needs_setup: e.needs_setup != null ? !!e.needs_setup : e.calibrated === false, updated: e.updated || null });
+    needs_setup: e.needs_setup != null ? !!e.needs_setup : e.calibrated === false, updated: e.updated || null, ready: e.ready ?? null, ready_line: e.ready_line || null });
   const src = CS.platform && CS.user ? CS.app("GET", "events") : api("events.json");
   compsP = src.then(l => { comps = (Array.isArray(l) ? l : []).filter(e => e && EVK.test(e.key || "")).map(norm); compsAt = Date.now(); compsFor = who; return comps; },
     () => (comps = comps || []))
@@ -640,6 +645,8 @@ function compStatusText(c) {
     return days <= 1 ? "Starts tomorrow" : days <= 14 ? `In ${days} days` : "Upcoming"; }
   return "Dates unknown";
 }
+/** what this competition still needs before its matches are tracked ("" when nothing, when it is over, or not known) */
+const compLeft = c => !c || c.other || !["live", "upcoming"].includes(compStatus(c)) ? "" : c.ready == null ? (c.needs_setup ? "Needs video setup" : "") : c.ready ? "" : c.ready_line || "Not ready yet";
 const compProgress = c => c && c.n_total ? `${c.n_done ?? 0} of ${c.n_total} tracked` : c && compStatus(c) === "upcoming" ? "no schedule yet" : "not built yet";
 /** where switching to ev2 lands: the same page type (Teams -> Teams, Picklist -> Picklist); a team page falls back to the
  * competition's team list, a match page to its dashboard; pages outside a competition -> its dashboard */
@@ -655,7 +662,7 @@ function activeKey(p) {
   if (!p.length) return null;
   if (CS.globalRoutes[p[0]]) return p[0];
   const s = p[1];
-  if (!s || s === "dash" || (s === "brief" && !p[2])) return "dash";
+  if (!s || s === "dash" || (s === "brief" && (!p[2] || TS_OK.test(p[2])))) return "dash";
   if (s === "t" || s === "specs") return "teams";
   if (["m", "a", "matches", "match", "brief"].includes(s)) return "schedule";
   if (s === "selection") return SEL_TABS.has(p[2]) ? p[2] : /^\d{9,}$/.test(p[2] || "") ? "odds" : "picklist";
@@ -719,12 +726,11 @@ function urlTs(p) {
 let shellEv = null, shellKey = null, shellPath = "";
 CS.markActive = k => {
   if (k === "matches") k = "schedule"; else if (k === "selection") k = activeKey(location.hash.replace(/^#\/?/, "").split("/").filter(Boolean));
-  shellKey = k;
-  document.querySelectorAll("[data-navkey]").forEach(a => { if (a.dataset.navkey === k) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
-  markGroups();
+  shellKey = k; markNav();
 };
-/** the More tab and the top bar's Manage button stand for the pages behind them */
-function markGroups() {
+/** the open page in every list of pages; the More tab and the top bar's Manage button stand for the pages behind them */
+function markNav() {
+  document.querySelectorAll("[data-navkey]").forEach(a => { if (a.dataset.navkey === shellKey) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   const on = (b, x) => { if (!b) return; if (x) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); };
   const tb = document.getElementById("tabbar"), mg = document.getElementById("sbmanage");
   on(document.getElementById("moretab"), !!shellKey && !!tb && !tb.querySelector('a[aria-current="page"]'));
@@ -765,8 +771,9 @@ function markGroups() {
 // CS.processing = {paused: bool|null, paused_by: "app"|"env"|null, worker_seen: unix|null, reason, why, worker_down} |
 // undefined before the first session answer. worker_down (server/workerstatus.py): null while the worker checks in, else
 // {never, since, quiet_s, docker?}; docker (admins, host updater installed) = its container {state, error, problem: {why, fix}}.
+// worker: {state: starting|running|paused|stopped|never, line}: the same as a sentence (CS.workerLine() in ready.js).
 // setup.js sets it from every session check (and a 60 s poll); pages read it (guard for undefined) and listen to the
-// window event "cs:processing" (fired when paused / the reason / worker-down changes). The notice above #app says it once.
+// window event "cs:processing" (fired when paused / the reason / the worker's state changes). The notice above #app says it once.
 // An older api (no worker_down): quiet for an hour, as before.
 const workerDown = p => !p ? null : p.worker_down !== undefined ? p.worker_down
   : p.worker_seen && p.paused !== true && Date.now() / 1000 - p.worker_seen > 3600 ? { never: false, since: p.worker_seen } : null;
@@ -776,17 +783,18 @@ const downSig = x => { const d = workerDown(x); return d ? (d.never ? "never" : 
 /** "last checked in 12 min ago" / "hasn't checked in since the server started, 15 min ago" */
 const downWhen = d => d.never ? `hasn't checked in since the server started ${esc(sinceTxt(Date.now() / 1000 - (d.quiet_s || 0)))}`
   : `last checked in ${esc(sinceTxt(d.since))}`;
-const IN_FOLDER = `on the server, in the Cyber-Scout folder (where <span class="code">docker-compose.yml</span> is, e.g. <span class="code">/opt/cyber-scout</span>)`;
 /** what to check when the worker isn't running and the updater can't tell us why (no updater, or it runs normally) */
-const DOWN_HOW = `<span class="hl"><b>What to check</b>, ${IN_FOLDER}:</span>
-  <span class="hl"><span class="code">docker compose ps -a</span>: the worker should say <i>Up</i>. <i>Created</i> or <i>Exited</i> means it isn't running.</span>
-  <span class="hl"><span class="code">docker compose up -d worker</span> starts it; if it can't, Docker prints why.</span>
-  <span class="hl"><span class="code">docker compose logs --tail 80 worker</span>: why it stopped, if it started and then quit.</span>
-  <span class="hl"><b>Common cause:</b> Docker can't pass the GPU in (<span class="code">nvidia-container-cli</span> or <span class="code">CDI</span> errors), often after a kernel, driver or NVIDIA toolkit update and a reboot. Re-running the installer tests every card and picks ones that work; setting <span class="code">GPU_IDS</span> to one card that works (e.g. <span class="code">0</span>) also does it.</span>
-  <span class="hl">With the host updater installed (<span class="code">sudo ./app/deploy/updater/install-updater.sh</span>), this notice shows Docker's own error and the fix.</span>`;
+const CMD = x => `<span class="code">${x}</span>`;
+const DOWN_FIX = `On the server, in a terminal: ${CMD("cyber-scout doctor")} checks everything and says how to fix it.`;
+const DOWN_HOW = `<span class="hl"><b>On the server, in a terminal:</b></span>
+  <span class="hl">${CMD("cyber-scout doctor")} checks everything and says how to fix what is wrong.</span>
+  <span class="hl">${CMD("cyber-scout logs worker")} shows why it stopped.</span>
+  <span class="hl">${CMD("cyber-scout restart worker")} starts it again.</span>
+  <span class="hl"><b>Common cause:</b> Docker can't use the graphics card any more, often after an update and a reboot. Running the installer again tests every card and picks the ones that work.</span>
+  <span class="hl"><b>No such command?</b> An older install: go to the Cyber-Scout folder (where ${CMD("docker-compose.yml")} is) and use ${CMD("docker compose ps -a")}, ${CMD("docker compose logs --tail 80 worker")} and ${CMD("docker compose up -d worker")}.</span>`;
 CS.setProcessing = p => {
-  const v = p && typeof p === "object" ? { paused: p.paused ?? null, paused_by: p.paused_by ?? null, worker_seen: p.worker_seen ?? null, reason: p.reason ?? null, why: p.why ?? null, worker_down: p.worker_down } : null;
-  const sig = x => x ? [x.paused, x.reason, downSig(x)].join("|") : "";
+  const v = p && typeof p === "object" ? { paused: p.paused ?? null, paused_by: p.paused_by ?? null, worker_seen: p.worker_seen ?? null, reason: p.reason ?? null, why: p.why ?? null, worker_down: p.worker_down, worker: p.worker ?? null } : null;
+  const sig = x => x ? [x.paused, x.reason, downSig(x), x.worker && x.worker.state].join("|") : "";
   const ch = sig(v) !== sig(CS.processing);
   CS.processing = v;
   renderNotice();
@@ -794,12 +802,15 @@ CS.setProcessing = p => {
 };
 const PAUSE_HOW = "To turn it back on: <a href=\"#/admin/settings\">Admin → Settings</a> → Processing → <b>Resume processing</b>. The worker picks it up within about 30 seconds, no restart needed. Video page jobs still run while it's paused.";
 CS.PAUSE_HOW = PAUSE_HOW;
+let stallSaid = false;                                                  // the page itself says why nothing is built (compNotBuilt)
 function renderNotice() {
   let el = document.getElementById("gnotice");
   if (!el) { el = document.createElement("div"); el.id = "gnotice"; el.setAttribute("role", "status"); el.hidden = true; $app.before(el); }
   const pr = CS.processing, p0 = location.hash.replace(/^#\/?/, "").split("/")[0], admin = CS.platform && CS.user && CS.can("admin");
   let html = "", sig = "";
-  if (CS.platform && CS.user && pr && !["login", "setup", "connect"].includes(p0)) {
+  // (a competition that is over gets nothing new: only the people who can fix it hear that the server stands still)
+  const over = !admin && compStatus(CS.compInfo(shellEv)) === "done";
+  if (CS.platform && CS.user && pr && !over && !stallSaid && !["login", "setup", "connect"].includes(p0)) {
     const seen = pr.worker_seen ? `<span class="hl">The worker last checked in ${esc(sinceTxt(pr.worker_seen))}.</span>` : "";
     const down = workerDown(pr);
     if (down) { sig = downSig(pr); html = downNotice(down, admin); }
@@ -824,11 +835,13 @@ CS.renderNotice = renderNotice;
 function downNotice(d, admin) {
   if (!admin) return `<b>The server isn't taking in new data right now:</b> its worker ${d.never ? "hasn't started" : `stopped ${esc(sinceTxt(d.since))}`}, so schedules, results and video stay as they are. Ask an admin to check the server.`;
   const dk = d.docker, pb = dk && dk.problem;
-  const lead = `<b>The worker isn't running</b> (it ${downWhen(d)}). Nothing new comes in until it does: no schedules or results from TBA, no video, no tracking. <a href="#/admin/worker">See its log</a>.`;
+  const lead = `<b>The worker isn't running</b> (it ${downWhen(d)}). No new results, video or tracking until it does. <a href="#/machines/log/worker">See its log</a>.`;
   if (pb) return `${lead}<div class="gn-why"><b>Why:</b> ${esc(pb.why)}</div><div class="gn-why"><b>Fix:</b> ${esc(pb.fix)}</div>${dk.error || dk.log ? `<details class="gn-raw"><summary>What Docker said</summary><span class="code">${esc(dk.error || dk.log)}</span></details>` : ""}`;
-  if (dk && dk.state === "running") return `${lead} Docker says its container is running, so it's stuck or can't write to the data folder. ${CS.help(`<span class="hl">${IN_FOLDER}: <span class="code">docker compose logs --tail 80 worker</span> shows what it's doing; <span class="code">docker compose restart worker</span> restarts it.</span>`, "What to check")}`;
-  return `${lead} Start it ${IN_FOLDER}: <span class="code">docker compose up -d worker</span>. If it can't start, Docker prints why. ${CS.help(DOWN_HOW, "What to check")}`;
+  return `${lead}${dk && dk.state === "running" ? " Docker says its container is running, so it's stuck or can't write to the data folder." : ""} ${DOWN_FIX} ${CS.help(DOWN_HOW, "What to check")}`;
 }
+
+/** draw a part of the shell only when it changed: a redraw takes the keyboard's place away from whoever is on a button in it */
+const paint = (el, html) => { if (el.csHtml !== html) { el.innerHTML = html; el.csHtml = html; } };
 
 function renderTopNav(p) {
   const el = document.getElementById("topnav"); if (!el) return;
@@ -846,7 +859,7 @@ function renderTopNav(p) {
   const items = CS.navItems.filter(i => i.key && (ev || i.global) && (!i.show || i.show(ev))).sort((a, b) => (a.order || 50) - (b.order || 50));
   const key = i => i.key;
   const badge = i => { const n = i.badge && ev && CS.platform && CS.user ? i.badge(ev) : 0; return n ? `<span class="nav-badge" aria-label="${n} waiting">${n}</span>` : ""; };
-  const link = (i, cls) => { const k = key(i), b = badge(i); return `<a class="${cls}" data-navkey="${esc(k)}" href="${esc(i.href(ev, i.replay ? ts : null))}" title="${esc(i.label)}${b ? ` (${i.badge(ev)} waiting)` : ""}"${k === shellKey ? ' aria-current="page"' : ""}>${CS.icon(i.icon)}<span>${esc(i.label)}</span>${b}</a>`; };
+  const link = (i, cls) => { const k = key(i), b = badge(i); return `<a class="${cls}" data-navkey="${esc(k)}" href="${esc(i.href(ev, i.replay ? ts : null))}" title="${esc(i.label)}${b ? ` (${i.badge(ev)} waiting)` : ""}">${CS.icon(i.icon)}<span>${esc(i.label)}</span>${b}</a>`; };
   // Manage is folded behind one button in the Top bar layout (style.css .sb-mbtn), where every section can't fit side by side
   const group = (its, g, t, cls) => { const l = its.filter(i => (i.group || "manage") === g); if (!l.length) return "";
     const links = l.map(i => link(i, "sb-item")).join("");
@@ -855,14 +868,14 @@ function renderTopNav(p) {
   const groups = NAV_GROUPS.map(([g, t]) => group(items, g, t)).join("");
   const acct = CS.platform && CS.user ? `<div class="sb-group" role="group" aria-label="Account"><div class="sb-h">Account</div><a class="sb-item" data-navkey="account" href="#/account">${CS.icon("account")}<span>${esc(CS.user.display_name || CS.user.username)}</span></a>
     <button type="button" class="sb-item ms-signout">${CS.icon("close")}<span>Sign out</span></button></div>` : "";
-  el.innerHTML = groups;
+  paint(el, groups);
   renderComp(ev);
   wireManage(el);
   // phone: four tabs + More (the sheet lists what the tabs don't)
   const tb = document.getElementById("tabbar");
   if (tb) {
     const tabs = items.filter(i => i.tab), rest = items.filter(i => !i.tab);
-    tb.innerHTML = tabs.map(i => link(i, "")).join("") + `<button id="moretab" type="button" aria-haspopup="dialog">${CS.icon("more")}<span>More</span></button>`;
+    paint(tb, tabs.map(i => link(i, "")).join("") + `<button id="moretab" type="button" aria-haspopup="dialog">${CS.icon("more")}<span>More</span></button>`);
     const ms = document.getElementById("moresheet"), body = document.getElementById("msbody");
     body.innerHTML = (ev && !bare ? `<div class="sb-group" role="group" aria-label="Competition"><div class="sb-h">Competition</div><button type="button" class="sb-item ms-comp ms-wide" aria-haspopup="dialog">${CS.icon("updown")}<span>${esc(compName(ev))}</span></button></div>` : "")
       + NAV_GROUPS.map(([g, t]) => group(rest, g, t, " ms-g")).join("") + acct;
@@ -873,7 +886,7 @@ function renderTopNav(p) {
     ms.onclick = e => { if (e.target === ms || e.target.closest("a")) ms.close(); };
     if (ms.open && key0 !== p.join("/")) ms.close();                      // Back with the sheet open: the page behind it changed
   }
-  markGroups();
+  markNav();
   renderTimebar(p, ev);
   renderNotice();
 }
@@ -897,7 +910,7 @@ addEventListener("resize", () => { if (CS.closeManage) CS.closeManage(); });
 const compDot = c => `<i class="cmp-dot ${compStatus(c)}" aria-hidden="true"></i>`;
 function compMeta(c) {
   if (!c) return "Switch competition";
-  return `${compDot(c)}<span>${esc(compStatusText(c))}${c.needs_setup ? " · needs video setup" : c.n_total ? " · " + esc(compProgress(c)) : ""}</span>`;
+  return `${compDot(c)}<span>${esc(compStatusText(c))}${c.n_total && c.n_done ? " · " + esc(compProgress(c)) : compLeft(c) ? " · not ready yet" : ""}</span>`;
 }
 function tbChip() {
   let b = document.getElementById("tbcomp"); if (b) return b;
@@ -911,9 +924,9 @@ function renderComp(ev) {
   const bare = CS.platform && !CS.user, sbe = document.getElementById("sbevent"), chip = tbChip();
   const admin = CS.platform && CS.user && CS.can("admin"), c = ev ? CS.compInfo(ev) : null;
   if (sbe) {
-    sbe.innerHTML = bare ? "" : ev ? `<button type="button" class="cmp-trig" aria-haspopup="dialog" aria-expanded="false" title="Switch competition">
+    paint(sbe, bare ? "" : ev ? `<button type="button" class="cmp-trig" aria-haspopup="dialog" aria-expanded="false" title="Switch competition">
         <span class="cmp-tx"><span class="vh">Competition: </span><b>${esc(compName(ev))}</b><span class="cmp-meta">${compMeta(c)}</span></span>${CS.icon("updown")}</button>`
-      : comps && !comps.length && admin ? `<button type="button" class="cmp-trig cmp-new" aria-haspopup="dialog">${CS.icon("plus")}<span class="cmp-tx"><b>Add competition</b></span></button>` : "";
+      : comps && !comps.length && admin ? `<button type="button" class="cmp-trig cmp-new" aria-haspopup="dialog">${CS.icon("plus")}<span class="cmp-tx"><b>Add competition</b></span></button>` : "");
     const t = sbe.querySelector(".cmp-trig"); if (t) t.onclick = () => openComps(t, !ev);
   }
   if (chip) {
@@ -990,12 +1003,12 @@ function drawCompList() {
   d.dataset.mode = "list"; d.classList.remove("wide");
   const l = sortComps(comps || []);
   if (cur && !l.some(c => c.key === cur)) l.unshift({ key: cur, name: cur, other: true });
-  const row = c => { const on = c.key === cur, place = placeOf(c);
+  const row = c => { const on = c.key === cur, place = placeOf(c), left = compLeft(c);
     return `<a class="cmp-row${on ? " on" : ""}" href="${esc(compHref(c.key))}" data-ev="${esc(c.key)}"${on ? ' aria-current="true"' : ""}>
       <span class="cmp-ck">${on ? CS.icon("check") : ""}</span>
-      <span class="cmp-main"><b>${esc(c.name)}</b><span class="cmp-sub">${c.other ? "not followed (data kept)" : esc([compDates(c), place].filter(Boolean).join(" · ") || c.key)}</span></span>
+      <span class="cmp-main"><b>${esc(c.name)}</b><span class="cmp-sub">${c.other ? "not followed (data kept)" : esc([compDates(c), place].filter(Boolean).join(" · ") || c.key)}</span>${left ? `<span class="cmp-sub warn">${esc(left)}</span>` : ""}</span>
       ${c.other ? "" : `<span class="cmp-side"><span class="cmp-st ${compStatus(c)}">${compDot(c)}${esc(compStatusText(c))}</span>
-        <span class="cmp-prog${c.needs_setup ? " warn" : ""}">${c.needs_setup ? "Needs video setup" : esc(compProgress(c))}</span></span>`}</a>`; };
+        ${left && !c.n_done ? "" : `<span class="cmp-prog">${esc(compProgress(c))}</span>`}</span>`}</a>`; };
   d.innerHTML = `<div class="cmp-in">${DLG_HEAD("Competitions")}
     <div class="cmp-list" role="list">${l.map(row).join("") || `<div class="cmp-none">No competitions followed yet.${admin ? "" : " An admin adds them."}</div>`}</div>
     ${admin ? `<div class="cmp-foot"><button type="button" class="cmp-act" data-add>${CS.icon("plus")}<span>Add competition…</span></button>
@@ -1052,7 +1065,7 @@ function drawCompAdded(ev) {
   d.innerHTML = `<div class="cmp-in">${DLG_HEAD("Competition added", true)}<div class="cmp-body">
     <p><b>Now following ${n}.</b> ${CS.processing && CS.processing.paused ? `Processing is paused on the server, so its schedule, rankings and predictions appear once an admin turns processing back on. ${CS.help(PAUSE_HOW, "How to turn processing back on")}`
       : "Its schedule, rankings and predictions appear within a few minutes (the worker's next pass, once The Blue Alliance lists its teams)."}</p>
-    <p class="cmp-note"><b>Next: its video.</b> Paste the event's stream or video link (YouTube or Twitch), then its field setup on the stream's card. Robots are tracked once that's done; each competition has its own setup.</p>
+    <p class="cmp-note"><b>Next: its video.</b> Paste the event's stream or video link (YouTube or Twitch). Robots are tracked once its cameras are set up; each competition has its own.</p>
     <div class="cmp-go"><a class="cmp-btn primary" href="#/${k}/sources" data-ev="${k}">${CS.icon("video")}Set up video</a>
       <a class="cmp-btn" href="#/${k}" data-ev="${k}">Open its dashboard</a><button type="button" class="cmp-btn" data-add>Add another</button></div></div></div>`;
   const f = d.querySelector(".cmp-btn.primary"); if (f) f.focus();
@@ -1065,13 +1078,27 @@ function readyTop(ev) {
   const el = document.createElement("div"); el.id = "readytop"; $app.before(el);
   CS.readyStrip(el, ev);
 }
+/** a scout's first look at the dashboard: one line with the three things people come for. Gone once one was used, it was closed, or it
+ *  was there three times */
+async function firstLook(p, ev) {
+  const old = document.getElementById("csnew"); if (old) old.remove();
+  const role = CS.platform && CS.user && CS.user.role, n = +(lsGet2(localStorage, "cs:new") || 0);
+  if (!ev || !["viewer", "scout"].includes(role) || n > 2 || urlTs(p) !== null) return;
+  const e = await api(`${ev}/event.json`).catch(() => null), here = location.hash; if (!e || document.getElementById("csnew") || activeKey(here.replace(/^#\/?/, "").split("/").filter(Boolean)) !== "dash") return;
+  const m = (e.matches || []).filter(x => x.state === "done").pop(), el = document.createElement("section");
+  el.id = "csnew"; el.setAttribute("aria-label", "New here?");
+  el.innerHTML = `<b>New here?</b><div class="qchips"><button type="button" class="chip" data-jump>Find a team</button>${role === "scout" ? `<a class="chip" href="#/${esc(ev)}/notes">Write a note</a>` : ""}${m ? `<a class="chip" href="#/${esc(ev)}/m/${esc(m.key)}">Watch a match</a>` : ""}${
+    role === "scout" ? "" : `<a class="chip" href="#/words">What the words mean</a>`}</div><button type="button" class="tb-btn" data-x aria-label="Close" title="Close">${CS.icon("close")}</button>`;
+  el.onclick = x => { const b = x.target.closest("button, a"); if (!b) return; lsSet2(localStorage, "cs:new", "9"); if (b.matches("[data-jump]")) CS.jump.open(); if (b.tagName === "BUTTON") { el.remove(); if (b.matches("[data-x]")) $app.focus({ preventScroll: true }); } };
+  lsSet2(localStorage, "cs:new", String(n + 1)); $app.before(el);
+}
 /** why nothing new is being built right now, as a sentence for empty states ("" when the worker is running normally) */
 function buildStall(admin) {
   const pr = CS.processing;
   if (pr && pr.paused) return `Processing is paused on the server, so the worker isn't building pages right now. ${admin ? `Turn it back on to build them. ${CS.help(PAUSE_HOW, "How to turn processing back on")}` : "Ask an admin to turn processing back on."}`;
   if (pr && pr.reason === "no_key") return admin ? `The server has no TBA key yet: <a href="#/admin/settings">set it in Admin → Settings</a>.` : "The server isn't set up yet (no TBA key): ask an admin.";
   const down = workerDown(pr);
-  if (down) return `The worker isn't running (it ${downWhen(down)}), so nothing new is built. ${admin ? `<a href="#/admin/worker">See its log</a>. ` : ""}${admin ? (down.docker && down.docker.problem ? esc(down.docker.problem.why) + " " + esc(down.docker.problem.fix) : `Start it ${IN_FOLDER}: <span class="code">docker compose up -d worker</span>. ${CS.help(DOWN_HOW, "What to check")}`) : "Ask an admin to check the server."}`;
+  if (down) return `The worker isn't running (it ${downWhen(down)}), so nothing new is built. ${admin ? `<a href="#/machines/log/worker">See its log</a>. ${down.docker && down.docker.problem ? esc(down.docker.problem.why) + " " + esc(down.docker.problem.fix) : `${DOWN_FIX} ${CS.help(DOWN_HOW, "What to check")}`}` : "Ask an admin to check the server."}`;
   return "";
 }
 CS.buildStall = buildStall;
@@ -1081,7 +1108,7 @@ function pageLabel(p) {
   if (CS.globalRoutes[p[0]]) return (NAV_ITEMS[p[0]] || {}).label || "";
   const s = p[1], a = (p[2] || "").split("?")[0];
   if (s === "m" || s === "a" || s === "match") return a ? `Match ${shortKey(a)}` : "Match";
-  if (s === "brief") return a ? `Brief for ${shortKey(a)}` : "Brief";
+  if (s === "brief") return a && !TS_OK.test(a) ? `Brief for ${shortKey(a)}` : "Brief";
   if (s === "t") return a ? `Team ${num(a)}` : "Team";
   return (NAV_ITEMS[activeKey(p)] || {}).label || "";
 }
@@ -1092,10 +1119,12 @@ async function compNotBuilt(ev, p) {
   const c = CS.compInfo(ev), admin = CS.platform && CS.user && CS.can("admin"), lab = p ? pageLabel(p) : "";
   crumbs(lab && lab !== "Dashboard" ? [[c ? c.name : ev, `#/${ev}`], [lab]] : [[c ? c.name : ev]]); $updated.textContent = "";
   const stall = c ? buildStall(admin) : "";
-  $app.innerHTML = `<div class="empty cs-notbuilt"><b>${c ? `${esc(c.name)} isn't ready yet` : `No competition “${esc(ev)}” here`}</b>${c ? `${stall || "The worker builds a competition's pages on its next pass (every few minutes) once The Blue Alliance lists its teams."}${c.needs_setup ? " Robots are tracked once its video is set up." : ""}`
+  $app.innerHTML = `<div class="empty cs-notbuilt"><b>${c ? `${esc(c.name)} isn't ready yet` : `No competition “${esc(ev)}” here`}</b>${c ? `${stall || "The worker builds a competition's pages on its next pass (every few minutes) once The Blue Alliance lists its teams."}`
     : "Cyber-Scout doesn't follow it, or the link has a typo. Pick a competition from the menu."}
-    <div class="acts">${c && c.needs_setup && admin ? `<a class="cmp-btn primary" href="#/${esc(ev)}/sources">Set up video</a>` : ""}${c ? "" : `<button type="button" class="primary" id="nbcomps">Choose a competition</button>`}<button type="button" id="routeretry">Try again</button></div></div>`;
+    <div class="acts">${c ? "" : `<button type="button" class="primary" id="nbcomps">Choose a competition</button>`}<button type="button" id="routeretry">Try again</button></div></div>${c && CS.readyStrip ? '<div class="cs-nbready"></div>' : ""}`;
+  const rs = $app.querySelector(".cs-nbready"); if (rs) CS.readyStrip(rs, ev, { full: true });
   document.getElementById("routeretry").onclick = () => route(false); if (!c) document.getElementById("nbcomps").onclick = e => openComps(e.currentTarget);
+  stallSaid = !!stall; renderNotice(); cleanup.push(() => { stallSaid = false; });
   const re = () => { if ($app.querySelector(".cs-notbuilt")) route(false); };
   addEventListener("cs:processing", re); cleanup.push(() => removeEventListener("cs:processing", re));
   return true;
@@ -1128,6 +1157,7 @@ async function renderTimebar(p, ev) {
   if (!ev || !p.length || CS.globalRoutes[p[0]]) { el.innerHTML = ""; return; }
   const ts = urlTs(p), k = activeKey(p);
   if (ts === undefined && !DATA_PAGES.has(k)) { el.innerHTML = ""; return; }      // video setup, robot check, notes
+  if (["brief", "match", "schedule"].includes(p[1]) && (TS_OK.test(p[3] || p[2] || "") || CS.asofGet(ev))) { el.innerHTML = ""; return; }      // these say themselves which moment they show
   let evj = null; try { evj = await api(`${ev}/event.json`); } catch (e) { }
   if (seq !== tbSeq) return;
   if (!evj) { el.innerHTML = ""; return; }                                        // not built yet: its page says so
@@ -1243,7 +1273,7 @@ function routeOk(p) {
   const [, s, a, b] = p;
   switch (s) {
     case undefined: return true;
-    case "brief": return !a || MKEY_OK.test(a);
+    case "brief": return !a || (TS_OK.test(a) ? !b : MKEY_OK.test(a) && (!b || TS_OK.test(b)));
     case "m": case "a": return MKEY_OK.test((a || "").split("?")[0]);
     case "match": return MKEY_OK.test(a || "") && !b;
     case "t": return TEAM_OK.test(a || "") && (!b || /^[a-z0-9_]{1,24}$/.test(b));
@@ -1260,7 +1290,7 @@ CS.routeOk = routeOk;
  *  Asked before the page opens; when event.json can't be read the page itself says what is wrong. */
 async function notHere(p) {
   const [ev, s, a, b] = p, team = s === "t" || s === "teams" ? a : s === "selection" && a === "defense" ? b : null;
-  const match = ["match", "m", "a", "schedule", "brief"].includes(s) && a ? a.split("?")[0] : null;
+  const match = ["match", "m", "a", "schedule", "brief"].includes(s) && a && !TS_OK.test(a) ? a.split("?")[0] : null;
   if (!(team && TEAM_OK.test(team)) && !match) return null;
   const e = await api(`${ev}/event.json`).catch(() => null); if (!e) return null;
   const at = e.short_name || e.name || ev;
@@ -1341,7 +1371,7 @@ async function route(scroll = true) {
   }
   const event = p.length && EVK.test(p[0]) && !CS.globalRoutes[p[0]] ? p[0] : null;
   document.body.dataset.page = activeKey(p) || ""; document.body.classList.toggle("listpage", !!event && isList(p));
-  if (!event || activeKey(p) !== "dash" || scroll) readyTop(null);
+  if (!event || activeKey(p) !== "dash" || scroll) { readyTop(null); const f = document.getElementById("csnew"); if (f) f.remove(); }
   if (scroll) try { prefetch(p); } catch (e) { }
   // the page you left doesn't stay up under the new title while a slow link loads (stepping through time keeps it: same page)
   if (scroll && stay == null) setTimeout(() => { if (here() && !me.root && $app.firstElementChild === me.from) $app.innerHTML = '<div class="loading">Loading…</div>'; }, 250);
@@ -1360,7 +1390,7 @@ async function route(scroll = true) {
     else if (p[1] === "t") await teamPage(p[0], p[2]);
     else throw new ReferenceError(`the ${pageLabel(p) || p[1]} page's file is missing`);
     if (!settled()) return;
-    if (event && activeKey(p) === "dash" && p[1] !== "brief") { if (!document.getElementById("readytop")) readyTop(event); }
+    if (event && activeKey(p) === "dash" && p[1] !== "brief") { if (!document.getElementById("readytop")) readyTop(event); if (scroll) firstLook(p, event); }
     dispatchEvent(new CustomEvent("cs:route", { detail: { p } }));      // jump.js: what was opened lately
   } catch (e) {
     if (!settled()) return;
@@ -1374,12 +1404,14 @@ async function route(scroll = true) {
     // the title is the page you asked for, whatever failed (not the previous page's)
     const lab = pageLabel(p);
     if (off) {
+      const late = ev && (urlTs(p) || CS.asofGet(ev));           // a past moment comes only with "Save this event"; the latest numbers are kept by themselves
       const down = CS.sync.clientDown && CS.sync.clientDown();
       crumbs([[down ? "Client not running" : "Not saved on this device"]]); $updated.textContent = "";
       const ao = document.getElementById("asof"); if (ao) { ao.textContent = ""; ao.title = ""; }      // nothing "as of" is shown
       const hint = CS.sync.offlineHint && CS.sync.offlineHint();
       $app.innerHTML = `<div class="empty err" role="alert">${hint || `<b>This page isn't saved on this device</b>You're not connected to the Cyber-Scout server, and this page wasn't opened or saved while you were.${CS.sync.mode === "browser" ? " Next time you're online, use “Save this event for offline” in the connection menu." : ""}`}
-        <div class="acts"><button type="button" id="routeretry">Try again</button></div></div>`;
+        <div class="acts">${late ? '<button type="button" class="primary" id="routenow">Show the latest numbers</button>' : ""}<button type="button" id="routeretry">Try again</button></div></div>`;
+      const rn = document.getElementById("routenow"); if (rn) rn.onclick = () => { CS.asofSet(ev, null); const h = `#/${p.filter((x, i) => i < 2 || !TS_OK.test(x)).join("/")}`; if (h !== location.hash) location.hash = h; else route(false); };
     } else {
       if (ev) crumbs(lab && lab !== "Dashboard" ? [[compName(ev), `#/${ev}`], [lab]] : [[compName(ev)]]); else if (lab) crumbs([[lab]]);
       $updated.textContent = "";
@@ -1411,7 +1443,8 @@ function prefetch(p) {
   const ok = s => /^[A-Za-z0-9_]{1,40}$/.test(s || "");
   if (!p.length || CS.globalRoutes[p[0]] || !EVK.test(p[0])) return;
   const ev = p[0], k = (p[2] || "").split("?")[0], want = [`${ev}/event.json`];
-  if (!p[1] || p[1] === "dash") want.push(ok(k) && k !== "live" ? `${ev}/dash/${k}.json` : `${ev}/dashboard.json`);
+  if (p[1] === "brief") { const t = [p[2], p[3]].find(x => TS_OK.test(x || "")) || CS.asofGet(ev); want.push(t ? `${ev}/dash/${t}.json` : `${ev}/dashboard.json`, `${ev}/schedule.json`); }
+  else if (!p[1] || p[1] === "dash") want.push(ok(k) && k !== "live" ? `${ev}/dash/${k}.json` : `${ev}/dashboard.json`);
   else if ((p[1] === "m" || p[1] === "a") && ok(k)) want.push(`${ev}/m/${k}.json`);
   else if (p[1] === "match") want.push(`${ev}/schedule.json`);
   else if (p[1] === "t" && ok(k)) want.push(`${ev}/t/${k}.json`, `${ev}/scout.json`);

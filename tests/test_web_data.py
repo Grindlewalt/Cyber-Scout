@@ -1,5 +1,6 @@
-"""web/picks.js, pull.js and notes.js without a browser: the picklist's save / merge / conflict steps against a small fake server,
-the spreadsheet and install lines, and the note tags. Needs node (skipped without it)."""
+"""web/picks.js, event.js, pull.js and notes.js without a browser: the picklist's save / merge / conflict steps against a small fake
+server, whose turn it is in alliance selection, when a compared value counts as better, the spreadsheet and install lines, the note
+tags and the match a new note starts at. Needs node (skipped without it)."""
 import json, shutil, subprocess
 from pathlib import Path
 
@@ -123,9 +124,50 @@ def test_copied_list_and_compare():
       list: [{ key: 'frc2', name: 'Two', rating: 80.4, sd: 9.2, n: 7, of: 9 }, { key: 'frc4911', name: 'Us' }, { key: 'frc3', name: 'Three' }, { key: 'frc4', name: 'Four' }, { key: 'frc5', name: 'Five', rest: true }] }).split('\\n');
     eq(t.slice(0, 7), ['4911 picklist · Test Event', 'Our order · set by Sam · Sat 2 PM', '', '1. 2 Two (star) · 80 ± 9 · video 7/9', 'Not placed yet, by our rating:', '2. 5 Five', '']);
     eq(t.slice(7, 9), ['Do not pick: 3 (tips over)', 'Taken: 4']); eq(t[t.length - 1], 'http://x/#/y');
-    for (const x of ['frc1', 'frc2', 'frc3', 'frc2']) await CS.compare.add(EV, x); eq(CS.compare.get(EV), ['frc1', 'frc2', 'frc3']);
-    CS.ask = async () => 'frc2'; await CS.compare.add(EV, 'frc7'); eq(CS.compare.get(EV), ['frc1', 'frc7', 'frc3']); CS.compare.clear(EV); eq(CS.compare.get(EV), []);
+    CS.setPick(EV, 'frc2', 'tier', 1); eq(CS.picksText({ list: [{ key: 'frc2', name: 'Two' }], picks: CS.picksNow(EV) }).includes('1. 2 Two (star) (1st pick)'), true, 'tiers are words too');
+    for (const x of ['frc1', 'frc2', 'frc3', 'frc2', 'frc5']) await CS.compare.add(EV, x); eq(CS.compare.get(EV), ['frc1', 'frc2', 'frc3', 'frc5'], 'up to four, nobody twice');
+    CS.ask = async () => 'frc2'; await CS.compare.add(EV, 'frc7'); eq(CS.compare.get(EV), ['frc1', 'frc7', 'frc3', 'frc5'], 'full: asks who goes');
+    CS.ask = async () => false; await CS.compare.add(EV, 'frc8'); eq(CS.compare.get(EV), ['frc1', 'frc7', 'frc3', 'frc5'], 'cancelled'); CS.compare.clear(EV); eq(CS.compare.get(EV), []);
     """, "picks.js")
+
+
+DRAFT = """
+    // the real selection of 2026wamil: the ranking after the last qual, and the 16 picks as they were called
+    const K = s => s.split(' ').map(n => 'frc' + n), N = l => l.map(x => x && +x.slice(3)), us = 'frc4911';
+    const rank = K('2910 2412 948 4089 9450 9023 9990 9993 2928 3663 1778 9988 10079 2990 9995 2930 488 4911 3219 7627 2557 6390 4682 3681 1294 4513 5941 9977 9180');
+    const said = K('4089 9023 9993 1778 3681 2990 4513 488 10079 4911 7627 9995 3219 1294 4682 2930'), D = (k, o) => CS.draftBoard(said.slice(0, k), rank, { us, ...o });
+"""
+
+
+def test_alliance_selection_follows_the_real_draft():
+    js(DRAFT + """
+    let b = D(0); eq([b.of, b.turn], [16, { pick: 1, round: 1, n: 1 }]); eq(N(b.alliances.map(a => a.captain)), [2910, null, null, null, null, null, null, null], 'only the one picking is certain');
+    eq(N(b.alliances.map(a => a.captain || a.likely)), [2910, 2412, 948, 4089, 9450, 9023, 9990, 9993]);
+    b = D(1); eq(N(b.alliances.map(a => a.captain || a.likely)), [2910, 2412, 948, 9450, 9023, 9990, 9993, 2928], '4089 picked: everyone below moves up');
+    b = D(8); eq(b.turn, { pick: 9, round: 2, n: 8 }, 'alliance 8 picks twice in a row');
+    b = D(10); eq(b.turn, { pick: 11, round: 2, n: 6 }); eq([b.ours, b.last.team], [7, us]); eq(b.next, [], 'our alliance has made both its picks');
+    b = D(16); eq(b.turn, null); eq(N(b.alliances.map(a => a.captain)), [2910, 2412, 948, 9450, 9990, 2928, 3663, 9988], 'the captains there really were');
+    eq(b.alliances.map(a => N(a.picks)), [[4089, 2930], [9023, 4682], [9993, 1294], [1778, 3219], [3681, 9995], [2990, 7627], [4513, 4911], [488, 10079]]);
+    b = CS.draftBoard([...said, 'frc2557'], rank, { us }); eq([b.extra, b.turn], [['frc2557'], null], 'a backup robot after the last pick');
+    """, "picks.js")
+
+
+def test_our_picks_double_marks_and_small_events():
+    js(DRAFT + """
+    const o = { us: 'frc2412' }; let b = D(0, o); eq([b.ours, b.next], [2, [2, 15]]); eq(D(1, o).turn.n, 2, 'our turn'); eq(D(2, o).next, [15]);
+    // a captain who gets marked as taken too is not a pick; the same team twice counts once
+    b = CS.draftBoard(K('2910 4089 4089 9023'), rank, o); eq([b.turn.pick, N(b.alliances[0].picks), N(b.alliances[1].picks)], [3, [4089], [9023]]);
+    b = CS.draftBoard([], rank.slice(0, 12), {}); eq([b.alliances.length, b.of], [4, 8], 'twelve teams: four alliances');
+    b = CS.draftBoard(K('1 2 3'), [], {}); eq(b.alliances.length, 1, 'no ranking yet: no crash');
+    """, "picks.js")
+
+
+def test_compare_names_a_best_only_when_the_gap_is_bigger_than_the_doubt():
+    js("""
+    const c = CS.clearBest, v = (...l) => l.map(([v, se]) => ({ v, se }));
+    eq(c(v([199, 11], [163, 10], [141, 12])), 0); eq(c(v([109, 11], [100, 11])), -1, 'inside the two together'); eq(c(v([12, 1], [9, 1]), -1), 1, 'lower is better');
+    eq(c(v([199, 11], [195, 10], [20, 3])), -1, 'clear of one, not of the other'); eq(c(v([50, null], [10, 2])), -1, 'no doubt known: not marked'); eq(c([{ v: 50, se: 1 }, null]), -1); eq(c(v([50, 1])), -1);
+    """, "event.js")
 
 
 def test_spreadsheet_cells_and_install_lines():
@@ -152,4 +194,13 @@ def test_note_tags():
     eq(JSON.parse(LS['cs:notes:' + EV]).uid, '1');
     CS.user = { id: 5 }; CS.app = async () => { throw new Error('offline'); }; let threw = 0; await CS.notesAll(EV).catch(() => { threw = 1; }); eq(threw, 1, "not another account's copy");
     CS.user = { id: 1 }; const c = await CS.notesAll(EV); eq([c.list.length, c.saved_at > 0], [2, true]);
+    """, "notes.js")
+
+
+def test_a_new_note_starts_at_the_match_on_the_field():
+    js("""
+    const T = 1e6, m = (key, t, played) => ({ key, t, played }), l = [m('q3', T + 1000), m('q1', T - 1000, true), m('q2', T)], at = t => CS.matchNow(l, t);
+    eq(at(T - 80), 'q2', 'about to start'); eq(at(T + 300), 'q2', 'on the field, or its score is late'); eq(at(T - 600), 'q1', 'still talking about the last one');
+    l[2].played = true; eq(at(T + 400), 'q2'); eq(at(T + 950), 'q3');
+    eq(at(T + 9000), '', 'long over: no guess'); eq(CS.matchNow([m('q1', T)], T - 1200), 'q1', 'the first of the day'); eq(CS.matchNow([m('q1', T)], T - 90000), '', 'not a day before'); eq(CS.matchNow([m('q1', null)], T), '');
     """, "notes.js")

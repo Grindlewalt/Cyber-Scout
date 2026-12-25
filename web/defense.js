@@ -1,123 +1,51 @@
 "use strict";
-// defense.js: DEFENSE, the last tab of Selection (#/<ev>/selection/defense[/<target team>|/defenders]; the old #/<ev>/defense links
-// redirect there). Default view = "Best defenders": a ranked list (points denied per match, episodes, contact time, the share of
-// its output a defended team kept), each defender expandable to its episodes as top-down clips. The library below it: "Defend a
-// team" answers and the strongest episodes. CS.defensePane(ev, target, host) draws it (rankings.js). Data: api/<ev>/defense.json from
-// live/scouting.py. Clips are top-down tracking replays drawn in the browser from the match data (embedded slice, or
-// fetched from m/<match>.json on demand), absolute field frame like the video (red end on the left).
-// Uses globals from app.js: api, esc, crumbs, FIELD, LEN, WID, cleanup, $app, $updated.
+// defense.js: the Defense page, #/<ev>/selection/defense[/<team>] (old #/<ev>/defense links lead there). Two questions: who defends
+// well (default), and how do we defend a team (its address, linked from the team's page and the match plan). Answers in words with
+// the evidence next to them; every one opens onto its episodes as short top-down clips, and those lead to the video.
+// CS.defensePane(ev, team, host) draws it (rankings.js). Data: api/<ev>/defense.json from live/scouting.py, clips from
+// defense_clips.json. Uses globals from app.js: api, esc, FIELD, LEN, WID, cleanup.
 (function () {
-  const H = s => esc(s);
-  const tn = k => String(k || "").replace("frc", "");
-  const f1 = (v, d = 1) => v == null ? "–" : Number(v).toFixed(d);
+  const H = s => esc(s), tn = k => String(k || "").replace("frc", "");
+  const f1 = (v, d = 1) => v == null ? "–" : Number(v).toFixed(d), n0 = v => f1(v, 0);
   const pc = v => v == null ? "–" : Math.round(v * 100) + "%";
-  const SH = s => ({ auto: "Auto", transition: "Trans", shift1: "S1", shift2: "S2", shift3: "S3", shift4: "S4", endgame: "End" }[s] || s);
-  const VERD = { success: ["clearly reduced", "good"], weak: ["reduced, not clear", "warn"], "no effect": ["no effect", "none"], untestable: ["nothing at stake", "none"], tracking: ["tracking unsure", "bad"] };
-  const METHODS = ["pin", "contact", "shadow", "zone-denial"];
+  const many = (n, one, more = one + "s") => `${n} ${n === 1 ? one : more}`;
+  const clock = s => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, "0")}`;
+  const PERIOD = { auto: "auto", transition: "transition", shift1: "shift 1", shift2: "shift 2", shift3: "shift 3", shift4: "shift 4", endgame: "endgame" };
+  const VERD = { success: ["clearly less", "good"], weak: ["less, may be chance", ""], "no effect": ["no effect", ""], untestable: ["nothing at stake", ""], tracking: ["tracking unsure", "warn"] };
+  const HOW = { pin: "pinning", contact: "contact", shadow: "shadowing", "zone-denial": "blocking its spot" };          // in a sentence
+  const TRY = { pin: "Pinning it", contact: "Pushing and contact", shadow: "Following it closely", "zone-denial": "Blocking its shooting spot" };
   const C_D = "#22d3ee", C_T = "#facc15";
   const CSS = `
-  .dx{display:flex;flex-direction:column;gap:14px}
-  .dx .titlebar{align-items:center}.dx h1{margin:0}
-  .dx-ev{font-size:var(--fs-body);color:var(--ink);line-height:1.5}
-  .dx .sc-banner{margin:0}
-  .dx-q{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
-  .dx-seg{width:auto;grid-template-columns:auto auto}.dx-seg button{padding:4px 14px}
-  .dx-pick{flex:1 1 240px;max-width:380px;min-width:0}.dx-pick select{min-height:36px;width:100%;font-size:var(--fs-body);padding:6px 8px}
-  .dx-ans{padding:16px 18px}
-  .dx-ah{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}.dx-ah h2{margin:0}
-  .dx-nick{font-weight:400;font-size:var(--fs-body)}.dx-small{margin-left:auto;font-size:var(--fs-foot);color:var(--ink-2)}
-  .dx-ret{display:grid;grid-template-columns:auto minmax(0,1fr);gap:20px;align-items:center;margin:4px 0 12px}
-  .dx-retn b{display:block;font-family:var(--font-num);font-stretch:var(--num-stretch);font-size:52px;font-weight:700;line-height:1;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
-  .dx-retn span{display:block;margin-top:var(--sp-1);font-size:var(--fs-foot);color:var(--ink-2);font-weight:500}
-  .dx-retb{max-width:420px}
-  .dx-rb{position:relative;height:10px;background:var(--surface-2);border-radius:5px}
-  .dx-rb .rg{position:absolute;top:0;bottom:0;background:var(--line-strong);border-radius:5px}
-  .dx-rb .one{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;background:var(--ink-3)}
-  .dx-rb .mn{position:absolute;top:-3px;width:16px;height:16px;margin-left:-8px;border-radius:50%;background:var(--ink);border:2px solid var(--surface)}
-  .dx-rb.sm{height:6px;width:120px;flex:none}.dx-rb.sm .mn{width:10px;height:10px;margin-left:-5px;top:-2px;border-width:1px}.dx-rb.sm .one{top:-3px;bottom:-3px}
-  .dx-rbl{position:relative;height:16px;font-size:11px;color:var(--ink-3);margin-top:4px}.dx-rbl span{position:absolute}.dx-rbl span:first-child{left:0}.dx-rbl span:last-child{right:0}.dx-rbl span:nth-child(2){transform:translateX(-50%)}
-  .dx-rett{font-size:var(--fs-foot);color:var(--ink-2);margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-  .dx-tag{font-size:11px;padding:0 6px;border-radius:var(--r-tag);border:1px dashed var(--ink-2);white-space:nowrap;color:var(--ink-2)}.dx-tag.measured{border-style:solid;color:var(--ink)}
-  .dx-adv{margin:0 0 10px;padding-left:18px;font-size:var(--fs-body);line-height:1.6}
-  .dx-defs{font-size:var(--fs-foot);margin-bottom:8px}
-  .dx-more2 summary{cursor:pointer;font-size:var(--fs-foot);font-weight:600;padding:6px 0;color:var(--ink)}
-  .dx-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-top:6px}
-  .dx-rank{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:2px 16px}.dx-rank li{min-width:0}
-  .dx-rank button{display:flex;align-items:center;gap:10px;width:100%;min-height:40px;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:6px 4px;text-align:left;color:var(--ink);font-size:var(--fs-body)}
-  .dx-rank button:hover{background:var(--hover)}
-  .dx-rk{font-family:var(--font-num);font-stretch:var(--num-stretch);font-size:var(--fs-callout);font-weight:700;min-width:44px;font-variant-numeric:tabular-nums}.dx-rank .dx-nick{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-foot)}
-  .dx-rv{min-width:96px;text-align:right;font-size:var(--fs-foot)}
-  .dx-clips{display:flex;flex-direction:column;gap:10px}
-  .dx-ch{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.dx-ch h2{margin:0}.dx-sp{flex:1}
-  .dx-all{margin-left:auto}
-  .dx-vt{width:auto;grid-template-columns:auto auto}.dx-vt button{padding:2px 12px;min-height:28px}
-  .dx-fp{width:min(300px,calc(100vw - 16px))}
-  .dx-fr{display:grid;grid-template-columns:80px minmax(0,1fr);align-items:center;gap:8px;margin-bottom:6px}.dx-fr span{color:var(--ink-2)}.dx-fr select{width:100%}
-  .dx-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px}
-  .dx-clip{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-m);overflow:hidden;min-width:0}
-  .dx-clip.success{border-color:color-mix(in srgb,var(--good) 55%,transparent)}.dx-clip.focus{box-shadow:0 0 0 2px var(--accent)}
-  .dx-clip canvas{display:block;width:100%;aspect-ratio:16/10;background:#2b3038;cursor:pointer}
-  .dx-cb{padding:var(--sp-2) var(--sp-3) var(--sp-3);font-size:12.5px;display:flex;flex-direction:column;gap:4px}
-  .dx-ct{display:flex;justify-content:space-between;gap:6px;align-items:center}
-  .dx-ct b{font-variant-numeric:tabular-nums}
-  .dx-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 4px 0 2px;vertical-align:0;box-shadow:0 0 0 1px color-mix(in srgb,var(--ink) 25%,transparent)}
-  .dx-cs{color:var(--muted);font-size:12px}
-  .dx-ce{display:flex;gap:8px;align-items:center;font-variant-numeric:tabular-nums;font-size:12px;flex-wrap:wrap}
-  .dx-cl{display:flex;gap:8px;align-items:center;font-size:12.5px}
-  .dx-v{display:inline-block;padding:0 6px;border-radius:var(--r-tag);font-size:11px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
-  .dx-v.good{color:var(--good);border-color:currentColor}.dx-v.warn{color:var(--warn);border-color:var(--caution-line)}.dx-v.bad{color:var(--bad);border-color:currentColor}
-  .dx-v.sig{background:color-mix(in srgb,var(--good) 15%,transparent)}
-  .dx-tbl td,.dx-tbl th{padding:5px 6px;font-size:12.5px}
-  .dx-tbl tr.clk{cursor:pointer}
-  .dx-more{display:block;margin:4px auto;padding:6px 16px}.dx-defall{margin-top:8px}
-  .dxd-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
-  .dxd{position:relative;border:1px solid var(--line);border-radius:var(--r-m);background:var(--surface);overflow:hidden;transition:border-color .15s var(--ease)}
-  .dxd:hover{border-color:var(--line-strong)}.dxd.open{border-color:var(--accent)}.dxd.thin .dxd-main,.dxd.thin .dxd-s{opacity:.72}
-  .dxd-row{position:relative;display:grid;grid-template-columns:34px minmax(150px,1.3fr) minmax(170px,1.5fr) 82px 92px 118px auto 22px;align-items:center;gap:0 12px;padding:10px 14px;min-height:56px}
-  .dxd-rk{font-family:var(--font-num);font-stretch:var(--num-stretch);font-size:var(--fs-t3);font-weight:700;color:var(--ink-2);font-variant-numeric:tabular-nums}
-  .dxd-tog{all:unset;cursor:pointer;display:inline-flex;align-items:baseline;gap:8px;min-width:0;max-width:100%}
-  .dxd-tog::after{content:"";position:absolute;inset:0;border-radius:var(--r-m)}.dxd-tog:focus-visible::after{outline:2px solid var(--accent);outline-offset:-2px}
-  .dxd-tog b{font-family:var(--font-num);font-stretch:var(--num-stretch);font-size:21px;font-weight:700;font-variant-numeric:tabular-nums}
-  .dxd-tog .dx-nick{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-foot)}
-  .dxd-us{font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:1px 6px;border-radius:var(--r-tag);background:var(--accent-fill);color:var(--on-accent)}
-  .dxd-main{display:flex;flex-direction:column;gap:5px;min-width:0}.dxd-v b{font-family:var(--font-num);font-stretch:var(--num-stretch);font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
-  .dxd-v small{margin-left:6px;font-size:var(--fs-cap);color:var(--ink-2)}
-  .dxd-bar{display:block;height:6px;border-radius:3px;background:var(--surface-3);overflow:hidden}.dxd-bar i{display:block;height:100%;background:var(--g-def,color-mix(in srgb,var(--caution) 55%,var(--bad)));border-radius:3px}
-  .dxd-s{display:flex;flex-direction:column;font-variant-numeric:tabular-nums;font-size:var(--fs-body)}.dxd-s b{font-weight:600}.dxd-s b small,.dxd-s>small{font-size:var(--fs-cap);color:var(--ink-2);font-weight:400}
-  .dxd-keep .dx-rb.sm{width:100%;margin-top:6px}.dxd-t{justify-self:end;position:relative;z-index:1}
-  .dxd-ch{color:var(--ink-3);display:grid;place-items:center;transition:transform .2s var(--ease)}.dxd-ch svg{width:18px;height:18px}.dxd.open .dxd-ch{transform:rotate(90deg);color:var(--accent)}
-  .dxd-p{padding:6px 14px 14px;border-top:1px dashed var(--line-strong)}
-  .dxd-facts{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:var(--fs-foot);color:var(--ink-2);padding:8px 0 12px}.dxd-facts a{font-weight:600}
-  @media (max-width:1000px){.dxd-row{grid-template-columns:30px minmax(0,1fr) minmax(130px,1.2fr) 80px 22px;}.dxd-ct,.dxd-keep,.dxd-t{display:none}}
-  @media (max-width:640px){.dxd-row{grid-template-columns:28px minmax(0,1fr) auto 22px;grid-template-areas:"rk who ep ch" "rk main main main";gap:6px 10px}.dxd-rk{grid-area:rk;align-self:start;padding-top:2px}.dxd-who{grid-area:who}.dxd-main{grid-area:main}.dxd-ct,.dxd-keep,.dxd-t{display:none}.dxd-ep{grid-area:ep;text-align:right}.dxd-ch{grid-area:ch}}
-  @media (max-width:640px){.dx-ret{grid-template-columns:1fr;gap:8px}.dx-retn b{font-size:38px}.dx-rank{grid-template-columns:minmax(0,1fr)}.dx-rb.sm{width:70px}.dx-grid{grid-template-columns:1fr}.dx-all{margin-left:0}}
-  `;
+  .dx{container-type:inline-size;display:grid;gap:var(--sp-3);min-width:0;--def:color-mix(in srgb,var(--caution) 55%,var(--bad))}.dx>*{min-width:0;margin:0}.dx h2{margin:0;font-size:var(--fs-callout)}.dx a{overflow-wrap:anywhere}
+  .dx-q{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-3);align-items:center}.dx-seg{width:auto;grid-template-columns:auto auto;background:var(--surface-3);border-radius:var(--r-p)}.dx-seg button{padding:4px 14px;min-height:36px}.dx-q select{flex:1 1 220px;max-width:340px;min-width:0;min-height:40px;font-size:16px}
+  .dx-say{font-size:var(--fs-foot);color:var(--ink-2);line-height:1.5}.dx-next{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:var(--fs-foot);color:var(--ink-2)}.dx-next a{display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border:1px solid var(--line-strong);border-radius:var(--r-p);background:var(--surface);font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink);text-decoration:none}.dx-next a[aria-current]{background:var(--accent-fill);color:var(--on-accent);border-color:var(--accent-fill)}
+  .dx-tag{font-size:11px;font-weight:600;padding:0 6px;border-radius:var(--r-tag);border:1px dashed var(--ink-3);white-space:nowrap;color:var(--ink-2)}.dx-tag.measured{border-style:solid;color:var(--good);border-color:currentColor}
+  .dx-list{list-style:none;margin:0;padding:0}.dxd{border-top:1px solid var(--line)}.dxd:first-child{border-top:0}
+  .dxd-row{display:grid;grid-template-columns:26px minmax(170px,1fr) 250px 86px auto 28px;grid-template-areas:"n who val rate pick ch" ". ev ev ev ev .";gap:0 14px;align-items:center;padding:10px 0;cursor:pointer}.dxd-row:hover{background:var(--hover)}
+  .dxd-n{grid-area:n;font-family:var(--font-num);font-stretch:var(--num-stretch);font-size:var(--fs-t3);font-weight:700;color:var(--ink-2);text-align:center}.dxd-who{grid-area:who;display:flex;gap:7px;align-items:baseline;min-width:0}.dxd-who a{flex:none;font-family:var(--font-num);font-stretch:var(--num-stretch);font-size:21px;font-weight:700}.dxd-who span:not(.dx-tag){color:var(--ink-2);font-size:var(--fs-foot);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dxd-val{grid-area:val;display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 8px;align-items:center}.dxd-val b{font-family:var(--font-num);font-stretch:var(--num-stretch);font-size:24px;line-height:1.1}.dxd-val small{color:var(--ink-2);font-size:var(--fs-cap)}.dxd-val i{grid-column:1/3;display:block;height:6px;border-radius:3px;background:linear-gradient(var(--def),var(--def)) 0/var(--w) 100% no-repeat var(--surface-3)}
+  .dxd-rate{grid-area:rate;font-size:var(--fs-foot);color:var(--ink-2);line-height:1.35}.dxd-rate b{color:var(--ink)}.dxd-pick{grid-area:pick}.dxd-ev{grid-area:ev;font-size:var(--fs-foot);color:var(--ink-2);line-height:1.45;padding-top:3px}.dxd-ch{grid-area:ch;width:32px;height:40px;min-height:0;padding:0;border:0;background:none;color:var(--ink-3);display:grid;place-items:center}.dxd-ch svg{width:18px;height:18px}.dxd-ch[aria-expanded=true] svg{transform:rotate(90deg)}
+  .dxd-p{display:grid;gap:var(--sp-2);padding:0 0 var(--sp-4)}.dxd-p>p{margin:0;font-size:var(--fs-foot);color:var(--ink-2)}.dxd-p .dxd-pick{display:none}
+  .dx-thin{list-style:none;margin:0;padding:0}.dx-thin li{padding:7px 0;border-top:1px solid var(--line);font-size:var(--fs-foot)}.dx-thin b{font-size:var(--fs-body)}
+  .dx-ah{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}.dx-ah h2{font-size:var(--fs-t2)}.dx-ah h2 span{font-weight:400;color:var(--ink-2);font-size:var(--fs-body)}.dx-ah p{margin:0;color:var(--ink-2);font-size:var(--fs-foot)}
+  .dx-do{margin:var(--sp-3) 0;padding:0;list-style:none;display:grid;gap:8px;font-size:var(--fs-body);line-height:1.45}.dx-do li{padding-left:12px;border-left:4px solid var(--def)}.dx-do small{color:var(--ink-2)}
+  .dx-c3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:var(--sp-3) var(--sp-5)}.dx-c3 h3{margin:0 0 4px;font-size:var(--fs-foot);color:var(--ink-2)}.dx-c3 ul{list-style:none;margin:0;padding:0;font-size:var(--fs-foot);line-height:1.5}.dx-c3 li{display:flex;gap:10px;justify-content:space-between;border-top:1px solid var(--line);padding:4px 0}.dx-c3 li span:last-child{text-align:right;color:var(--ink-2)}.dx-c3 li.few span:last-child{font-style:italic}
+  .dx-rb{position:relative;display:block;height:10px;max-width:420px;margin:6px 0 16px;background:var(--surface-3);border-radius:5px}.dx-rb i{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--def) 40%,var(--surface-3));border-radius:5px}.dx-rb b{position:absolute;top:-3px;bottom:-3px;width:4px;margin-left:-2px;border-radius:2px;background:var(--ink)}.dx-rb u{position:absolute;top:-4px;bottom:-4px;left:66.7%;width:1px;background:var(--ink-3)}.dx-rb u::after{content:"no effect";position:absolute;top:100%;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:11px;color:var(--ink-2)}
+  .dx-ch{display:flex;align-items:center;gap:var(--sp-2) var(--sp-3);flex-wrap:wrap}.dx-ch .actrow{margin-left:auto}.dx-fil{display:flex;flex-wrap:wrap;gap:var(--sp-2)}.dx-fil select{flex:1 1 130px;max-width:220px;min-width:0;min-height:40px;font-size:16px}
+  .dx-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(290px,100%),1fr));gap:var(--sp-3)}
+  .dx-clip{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-m);overflow:hidden;min-width:0;margin:0}.dx-clip canvas{display:block;width:100%;aspect-ratio:16/10;background:#2b3038;cursor:pointer}.dx-clip .none{display:grid;place-items:center;aspect-ratio:16/10;padding:16px;text-align:center;background:var(--surface-3);color:var(--ink-2);font-size:var(--fs-foot)}
+  .dx-clip figcaption{padding:8px 12px 10px;font-size:var(--fs-foot);display:grid;gap:3px;line-height:1.45}.dx-clip figcaption>span:first-child{display:flex;justify-content:space-between;gap:8px;font-size:var(--fs-body)}.dx-clip small{color:var(--ink-2)}.dx-clip a{display:inline-flex;align-items:center;min-height:32px;font-weight:600}
+  .dx-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px;box-shadow:0 0 0 1px color-mix(in srgb,var(--ink) 25%,transparent)}
+  .dx-v{font-weight:600}.dx-v.good{color:var(--good)}.dx-v.warn{color:var(--caution)}
+  @container (max-width:820px){.dxd-row{grid-template-columns:22px minmax(0,1fr) 28px;grid-template-areas:"n who ch" ". val val" ". ev ev";gap:2px 10px}.dxd-row>.dxd-pick,.dxd-row>.dxd-rate{display:none}.dxd-p .dxd-pick{display:block}.dxd-n{text-align:left}.dx-seg{flex:1 1 100%}.dx-q select{max-width:none}}
+  @media (pointer:coarse){.dx-next a,.dx-seg button{min-height:44px}.dx-clip a{min-height:44px}.dxd-ch{width:40px;height:44px;margin-right:-8px}}
+  @media print{.dx canvas,.dx-clip,.dx-q,.dx-next,.dx-ch{display:none!important}}`;
   function css() { if (!document.getElementById("dx-css")) { const s = document.createElement("style"); s.id = "dx-css"; s.textContent = CSS; document.head.appendChild(s); } }
 
-  // ------------------------------------------------------------------ effect glyph: null 90% band, expected tick, observed dot
-  function effGlyph(ef) {
-    const m = ef.metric === "attempts" ? "att" : "pts";
-    const exp = ef[m + "_exp"], ci = ef[m + "_ci"], obs = ef[m + "_obs"];
-    if (exp == null || !ci) return "";
-    const mx = Math.max(1, ci[1], obs, exp) * 1.1, X = v => 2 + v / mx * 96;
-    const col = obs < ci[0] ? "#3fb950" : obs > ci[1] ? "#f85149" : "#e6edf3";
-    return `<svg width="100" height="14" viewBox="0 0 100 14" aria-label="observed vs expected"><rect x="0" y="6" width="100" height="2" fill="#263040"/>
-      <rect x="${X(ci[0])}" y="3" width="${Math.max(1.5, X(ci[1]) - X(ci[0]))}" height="8" rx="2" fill="#3a4a62"/>
-      <rect x="${X(exp) - 1}" y="1" width="2" height="12" fill="#8b98a8"/><circle cx="${X(obs)}" cy="7" r="3.6" fill="${col}"/></svg>`;
-  }
-  function effText(ef) {
-    if (ef.metric === "points") return `${ef.pts_obs} pts vs ${f1(ef.pts_exp)} exp <span class="muted">(90% ${f1(ef.pts_ci[0], 0)}–${f1(ef.pts_ci[1], 0)})</span>`;
-    if (ef.metric === "attempts") return `${ef.att_obs} shots vs ${f1(ef.att_exp)} exp <span class="muted">(hub inactive)</span>`;
-    return `<span class="muted">${ef.pts_exp != null ? `${f1(ef.pts_exp)} pts expected — too little at stake` : "no baseline"}</span>`;
-  }
-  const pOf = ef => ef.metric === "points" ? ef.pts_p : ef.metric === "attempts" ? ef.att_p : null;
-  function vpill(e) {
-    const [t, c] = VERD[e.verdict] || [e.verdict, "none"];
-    return `<span class="dx-v ${c}${e.sig ? " sig" : ""}" title="${e.sig ? "significant: p ≤ 0.05 and survives Benjamini-Hochberg q ≤ 0.2" : ""}">${t}${e.sig ? " ✓" : ""}</span>`;
-  }
-
   // ------------------------------------------------------------------ clips
-  const mCache = {};
+  // The tracks of the clips are a file of their own (defense_clips.json, {episode id: clip}), fetched when the first clip is drawn.
+  // Older data has them inside defense.json; without either they are cut out of the match's own file.
+  const mCache = {}, cCache = {};
   function clipFromMatch(m, e) {            // same slice live/scouting.py embeds
     const hz = m.hz || 10, v0 = m.t_start - 0.5, step = 2, N = m.tracks[0].xy.length;
     const f0 = Math.max(0, Math.round((e.clip.v0 - v0) * hz)), f1_ = Math.min(N - 1, Math.round((e.clip.v1 - v0) * hz));
@@ -133,7 +61,9 @@
   }
   async function getClip(ev, e) {
     if (e.clip.data) return e.clip.data;
-    const m = await (mCache[e.key] || (mCache[e.key] = api(`${ev}/m/${e.key}.json`)));
+    const all = await (cCache[ev] || (cCache[ev] = api(`${ev}/defense_clips.json`).catch(err => { if (!/\b404\b/.test(err.message)) delete cCache[ev]; return null; })));
+    if (all && all[e.id]) return (e.clip.data = all[e.id]);
+    const m = await (mCache[e.key] || (mCache[e.key] = api(`${ev}/m/${e.key}.json`).catch(err => { delete mCache[e.key]; throw err; })));
     return (e.clip.data = clipFromMatch(m, e));
   }
 
@@ -222,272 +152,125 @@
   }
 
   // ------------------------------------------------------------------ page
-  // Built around the strategist's two questions: "how do I defend team X?" (pick a team, get the answer + best clips) and
-  // "who defends well?". Event-level statistics are one honest line with the details behind "?"; filters live in one popover.
-  async function page(ev, target, host) {
+  async function page(ev, target, root) {
     css();
-    const root = host || $app, base = `#/${ev}/selection/defense`;
-    const [d, e, scd] = await Promise.all([api(`${ev}/defense.json`), api(`${ev}/event.json`).catch(() => null), scoutData(ev)]);
-    const mode = !target || target === "defenders" ? "defenders" : "team";
-    if (target === "defenders" || target === "team") target = "";
-    const nick = {}; ((e && e.teams) || []).forEach(t => nick[t.key] = t.nickname);
-    const eps = d.episodes || [], G = d.global || {}, PL = G.placebo || {}, TM = d.teams_meta || {}, EVR = TM.event || null;
-    const RET = Object.fromEntries((d.teams || []).filter(t => t.retention).map(t => [t.team, t.retention]));
-    const uniq = k => [...new Set(eps.map(x => x[k]))].sort((a, b) => (+tn(a) || 0) - (+tn(b) || 0) || String(a).localeCompare(String(b)));
-    const zones = [...new Set(eps.map(x => x.zone + " · " + x.side))].sort();
-    const F = { target: target || "", defender: "", zone: "", shift: "", method: "", verdict: "", sort: "denied", view: "clips" };
-    const targets = Object.entries(d.targets || {}).filter(([, t]) => t.received && t.received.n).map(([k]) => k).sort((a, b) => +tn(a) - +tn(b));
-    const nm = k => `${tn(k)}${nick[k] ? " " + nick[k] : ""}`;
+    const here = CS.here(), base = `#/${ev}/selection/defense`;
+    const [d, e, scd, sched] = await Promise.all([api(`${ev}/defense.json`), api(`${ev}/event.json`).catch(() => null), scoutData(ev), api(`${ev}/schedule.json`).catch(() => null)]);
+    if (!here()) return;
+    const team = /^frc\d/.test(target) ? target : "", us = (sched && sched.team) || "", T = Object.fromEntries(((e && e.teams) || []).map(t => [t.key, t])), nick = k => (T[k] || {}).nickname || "";
+    const eps = d.episodes || [], G = d.global || {}, TM = d.teams_meta || {}, EVR = TM.event || null, P = d.params || {}, RET = Object.fromEntries((d.teams || []).filter(t => t.retention).map(t => [t.team, t.retention]));
+    const sc = k => (scd && scd.by[k]) || {}, tracked = k => (sc(k).coverage || {}).n || 0, rate = k => { const r = sc(k).rating || {}; return r.blend == null ? "" : `<b>${n0(r.blend)}</b> ±${n0(r.sd)}`; };
+    const cap = t => t.charAt(0).toUpperCase() + t.slice(1), and = l => l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`;
 
-    // one honest line for the whole event; every number and the method behind "?"
-    const evHelp = `<span class="hl"><b>What counts as defense:</b> an opponent stayed within ${d.params?.radius_m ?? 1.5} m of a robot in its own scoring area for ≥ ${d.params?.min_s ?? 2} s. Each episode is scored against that robot's own output in comparable undefended time (same zone mix and hub state). Both robots must have verified identity (frames with identity confidence ≥ ${d.params?.id_conf_min ?? 0.5}).</span>
-      <span class="hl"><b>This event:</b> ${G.n ?? 0} episodes detected · ${G.tested ?? 0} with ≥ 2 pts at stake (testable) · ${G.succ ?? 0} clearly reduced output · ${G.sig ?? 0} significant after multiple testing · defended output ${pc(G.ratio)} of expected (${G.ratio_ci ? pc(G.ratio_ci[0]) + "–" + pc(G.ratio_ci[1]) : "–"}, bootstrap 90%)${EVR ? ` · placebo-controlled retention ${pc(EVR.est)} (${pc(EVR.lo)}–${pc(EVR.hi)}) over ${TM.placebo_windows} placebo windows` : ""} · placebo windows score ${pc(PL.pooled_ratio)} with ${pc(PL.rate)} false "clearly reduced" calls (calibration).</span>
-      <span class="hl"><b>Read per-team numbers as anecdotes until n ≥ 3.</b> ${TM.discoveries ?? 0} of ${TM.tests ?? 0} team estimates are significant after multiple testing.</span>
-      <span class="hl"><b>Matches used (${(d.matches || []).length} verified):</b> ${esc((d.matches || []).map(shortKey).join(", "))}.</span>`;
-    // the event-wide claim needs evidence behind it: below 3 testable episodes there is no headline number (MATCH-17, SETUP-11);
-    // an interval that still includes "no effect" says so; the interval is only printed when there is one
-    const nT = G.tested ?? 0, eps_ = n => `${n} testable episode${n === 1 ? "" : "s"}`;
-    const ci = EVR ? [EVR.lo, EVR.hi] : G.ratio_ci || null, est = EVR ? EVR.est : G.ratio;
-    const evLine = nT < 3 || est == null
-      ? `<b>Too few defended episodes to say how much defense slows scorers here</b> <span class="muted">(${eps_(nT)}${nT ? "; at least 3 are needed for an estimate" : ""})</span>. The clips below are single examples, not a measurement. ${CS.help(evHelp, "How the defense numbers are measured")}`
-      : `Defended scorers kept <b>${pc(est)}</b> of their expected output across the event <span class="muted">(${ci ? `${pc(ci[0])}–${pc(ci[1])}${EVR ? ", placebo-controlled" : ""}; ` : ""}${eps_(nT)}${ci && ci[1] >= 1 ? "; not significant: the range includes no effect" : ""})</span>${TM.discoveries === 0 ? `; no single team's effect is significant yet` : ""}. ${CS.help(evHelp, "How the defense numbers are measured")}`;
-    const effHelp = `<span class="hl">Each clip is a top-down replay of the episode: the <i class="dx-dot" style="background:${C_D}" aria-hidden="true"></i><b>defender</b> and the <i class="dx-dot" style="background:${C_T}" aria-hidden="true"></i><b>target</b> are circled, the yellow strip on the time bar is the episode. Click a clip to pause.</span>
-      <span class="hl"><b>Effect bar:</b> the grey band is the 90% range of the target's points in comparable undefended windows of the same length, the tick is their mean (expected), the dot is what it actually scored while defended (green = below the band).</span>
-      <span class="hl"><b>Clearly reduced</b> = ≥ 2 points expected, ≤ 50% scored, one-sided p ≤ 0.10; <b>✓ significant</b> = p ≤ 0.05 and Benjamini-Hochberg q ≤ 0.2 across all testable episodes. With ~2 matches per team single episodes are noisy: on placebo windows the "clearly reduced" rule fires ${pc(PL.rate)} of the time. Inactive-hub episodes are judged on shot attempts.</span>`;
+    // ---- what defense does here at all. Below 3 episodes with points at stake there is no number (MATCH-17, SETUP-11), and an
+    // interval that includes "no effect" says so
+    const nT = G.tested ?? 0, ci = EVR ? [EVR.lo, EVR.hi] : G.ratio_ci || null, est = EVR ? EVR.est : G.ratio, none = nT < 3 || est == null, clearEv = !none && ci && ci[1] < 1;
+    const evHelp = `<span class="hl"><b>An episode</b> is a robot staying within ${P.radius_m ?? 1.5} m of an opponent in that opponent's scoring area for ${P.min_s ?? 2} s or more. We compare what the opponent scored then with what it usually scores in a window as long when nobody is near it.</span>
+      <span class="hl"><b>Points denied</b> = expected minus scored, added up and divided by the matches we tracked. With about ${n0(nT / Math.max(1, Object.keys(d.defenders || {}).length))} episodes a robot this is a hint, not a measurement: ${TM.discoveries ? `${TM.discoveries} of ${TM.tests} team results are` : "no team's result is"} clear of chance.</span>
+      <span class="hl"><b>This event:</b> ${G.n ?? 0} episodes in ${(d.matches || []).length} tracked matches, ${nT} with at least 2 points at stake, ${G.succ ?? 0} where the robot scored clearly less.${G.placebo ? ` The same test on moments without a defender calls ${pc(G.placebo.rate)} of them "clearly less" by chance.` : ""}</span>`;
+    const evLine = `${none ? `Too few defended moments (${nT}) to say how much defense slows robots here. The clips are examples, not proof.` : `Overall, a defended robot still scores <b>${pc(est)}</b> of its usual${ci ? ` (somewhere from ${pc(ci[0])} to ${pc(ci[1])})` : ""}${clearEv ? "." : ", so defense has no clear effect yet at this event. Use this page to find clips, not as proof."}`} ${CS.help(evHelp, "How we measure defense")}`;
 
-    root.innerHTML = `<div class="dx">
-      <div class="dx-ev">${evLine}</div>
-      ${dataBanner(scd)}
-      <div class="dx-q">
-        <div class="mv-seg dx-seg" role="radiogroup" aria-label="Question">
-          <button type="button" role="radio" aria-checked="${mode === "defenders"}" data-mode="defenders">Best defenders</button>
-          <button type="button" role="radio" aria-checked="${mode === "team"}" data-mode="team">Defend a team</button>
-        </div>
-        ${mode === "team" ? `<label class="dx-pick"><span class="vh">Team to defend</span><select id="dxTeam"><option value="">Choose a team…</option>${targets.map(k => `<option value="${H(k)}"${F.target === k ? " selected" : ""}>${H(nm(k))}</option>`).join("")}</select></label>` : ""}
-      </div>
-      <div id="dxAnswer"></div>
-      <section class="dx-clips" id="dxClips"></section>
-    </div>`;
+    // our next match's opponents first: that is who the drive team asks about
+    const nxt = us && ((sched && sched.matches) || []).filter(m => !m.played && (m.red.includes(us) || m.blue.includes(us)))[0], opp = nxt ? (nxt.red.includes(us) ? nxt.blue : nxt.red) : [];
+    const targets = Object.keys(d.targets || {}).filter(k => k !== us).sort((a, b) => +tn(a) - +tn(b)), one = team || target === "team";
+    root.innerHTML = `<div class="dx">${dataBanner(scd)}
+      <div class="dx-q"><div class="mv-seg dx-seg" role="radiogroup" aria-label="Question"><button type="button" role="radio" aria-checked="${!one}" data-do="mode" data-v="">Best defenders</button><button type="button" role="radio" aria-checked="${!!one}" data-do="mode" data-v="team">How to defend a team</button></div>
+        ${one ? `<label class="vh" for="dxTeam">Team to defend</label><select id="dxTeam"><option value="">Choose a team</option>${targets.map(k => `<option value="${H(k)}"${team === k ? " selected" : ""}>${tn(k)} ${H(nick(k))}</option>`).join("")}</select>` : ""}</div>
+      ${one && opp.length ? `<div class="dx-next">Against us in ${H(nxt.short || shortKey(nxt.key))}: ${opp.map(k => `<a href="${base}/${H(k)}"${k === team ? ' aria-current="page"' : ""}>${tn(k)}</a>`).join("")}</div>` : ""}
+      <div id="dxAnswer"></div><p class="dx-say">${evLine}</p><section id="dxClips"></section></div>`;
+    const box = root.querySelector("#dxAnswer"), clips = root.querySelector("#dxClips");
 
-    let succOnly = false, shown = 3, focus = null, expanded = false, defAll = false;
-    const obs = new IntersectionObserver(ents => ents.forEach(en => { const p = en.target.__player; if (p) en.isIntersecting ? p.play() : p.stop(); }), { rootMargin: "100px" });
-    cleanup.push(() => { obs.disconnect(); document.querySelectorAll(".dx-clip canvas").forEach(c => c.__player && c.__player.stop()); });
-
-    const filtered = () => {
-      let r = eps.filter(x => (!F.target || x.target === F.target) && (!F.defender || x.defender === F.defender) && (!F.zone || x.zone + " · " + x.side === F.zone)
-        && (!F.shift || x.shift === F.shift) && (!F.method || x.method === F.method) && (!F.verdict || x.verdict === F.verdict) && (!succOnly || x.verdict === "success"));
-      const key = {
-        denied: x => -(x.effect.denied ?? -1e9), rate: x => x.effect.d_rate ?? 1e9, p: x => pOf(x.effect) ?? 2,
-        match: x => x.id, dur: x => -x.dur,
-      }[F.sort];
-      return r.sort((a, b) => { const p = key(a), q = key(b); return p < q ? -1 : p > q ? 1 : 0; });
-    };
-    function cardHTML(x) {
-      return `<div class="dx-clip ${x.verdict === "success" ? "success" : ""}${focus === x.id ? " focus" : ""}" id="dx-${x.id}">
-        <canvas data-id="${x.id}" title="click to pause"></canvas>
-        <div class="dx-cb"><div class="dx-ct"><span><i class="dx-dot" style="background:${C_D}" aria-hidden="true"></i><b>${tn(x.defender)}</b> on <i class="dx-dot" style="background:${C_T}" aria-hidden="true"></i><b>${tn(x.target)}</b></span>${vpill(x)}</div>
-          <div class="dx-cs">${x.m} · ${SH(x.shift)}${x.active ? "" : " (hub inactive)"} · ${f1(x.dur)} s · ${x.method} · ${H(x.zone)} ${x.side}${x.double ? " · double-team" : ""}${x.maybe_collecting ? ` · <span class="dx-v warn" title="defender spent most of the episode in the target's outpost corner with little contact: it may have been collecting spilled fuel rather than defending">maybe collecting</span>` : ""}</div>
-          <div class="dx-ce">${effGlyph(x.effect)}<span>${effText(x.effect)}</span></div>
-          <div class="dx-cl"><a href="#/${ev}/a/${x.key}?t=${f1(x.clip.v0)}">Watch at ${f1(x.t_match, 0)} s</a>
-            ${CS.help(`p ${f1(pOf(x.effect), 2)}${x.effect.q != null ? ` · q ${f1(x.effect.q, 2)}` : ""} · contact ${f1(x.feat.contact_s)} s${x.disp.pushed_m ? ` · pushed ${f1(x.disp.pushed_m)} m` : ""}${x.cycle.delta != null ? ` · cycle ${x.cycle.delta > 0 ? "+" : ""}${f1(x.cycle.delta)} s` : ""}`, "Episode statistics")}</div></div></div>`;
-    }
-    async function mount(cv) {
-      const x = eps.find(y => y.id === cv.dataset.id); if (!x) return;
+    // ---- clips play while they are on screen
+    const obs = new IntersectionObserver(l => l.forEach(x => { const p = x.target.__player; if (p) x.isIntersecting ? p.play() : p.stop(); }), { rootMargin: "100px" });
+    const stop = el => el && el.querySelectorAll("canvas").forEach(c => { if (c.__player) c.__player.stop(); obs.unobserve(c); });
+    cleanup.push(() => { obs.disconnect(); stop(root); });
+    const place = x => `${x.zone}${x.side ? `, ${x.side} side` : ""}`;
+    const result = x => { const ef = x.effect, m = ef.metric === "attempts" ? "att" : ef.metric === "points" ? "pts" : ""; return !m ? "Too little at stake to judge." : `${m === "pts" ? `Scored ${n0(ef.pts_obs)}` : `Took ${n0(ef.att_obs)} shots (its hub was off)`}, we expected ${n0(ef[m + "_exp"])}${ef[m + "_ci"] ? ` (${n0(ef[m + "_ci"][0])} to ${n0(ef[m + "_ci"][1])})` : ""}.`; };
+    const verd = x => { const [t, c] = VERD[x.verdict] || [x.verdict, ""]; return `<span class="dx-v ${c}">${H(cap(t))}${x.sig ? ", clear of chance" : ""}</span>`; };
+    const card = x => `<figure class="dx-clip"><canvas data-id="${H(x.id)}" title="Tap to pause" role="img" aria-label="Replay from above: ${tn(x.defender)} defends ${tn(x.target)}"></canvas><figcaption><span><span><i class="dx-dot" style="background:${C_D}"></i><b>${tn(x.defender)}</b> on <i class="dx-dot" style="background:${C_T}"></i><b>${tn(x.target)}</b></span><small>${H(x.m)} at ${clock(x.t_match)}</small></span>
+      <span>${result(x)} ${verd(x)}</span><small>${H(cap(HOW[x.method] || x.method))} for ${n0(x.dur)} s, ${H(place(x))}, ${H(PERIOD[x.shift] || x.shift)}${x.double ? ", two defenders" : ""}${x.maybe_collecting ? ". Maybe only collecting FUEL there" : ""}</small><a href="#/${ev}/m/${H(x.key)}?t=${f1(x.clip.v0)}&r=${+x.d_k}">Watch it on the video</a></figcaption></figure>`;
+    const mount = el => el && el.querySelectorAll("canvas[data-id]").forEach(async cv => {
+      const x = !cv.__player && eps.find(y => y.id === cv.dataset.id); if (!x) return; cv.__player = { play() { }, stop() { }, once() { } };
       try { const c = await getClip(ev, x); if (!cv.isConnected) return; cv.__player = clipPlayer(cv, c, x); cv.__player.once(); obs.observe(cv); }
-      catch (err) { const g = cv.getContext("2d"); cv.width = 320; cv.height = 200; g.fillStyle = "#8b98a8"; g.font = "12px system-ui"; g.fillText("clip unavailable", 12, 20); }
-    }
+      catch (err) { if (cv.isConnected) cv.outerHTML = `<div class="none">${navigator.onLine === false || (CS.sync && CS.sync.online === false) ? "This clip isn't saved on this device. It loads when the connection is back." : "This clip couldn't be loaded."}</div>`; }
+    });
+    const byDenied = l => [...l].sort((a, b) => (b.effect.denied ?? -1e9) - (a.effect.denied ?? -1e9));
 
-    // ---- the answer for one team
-    const retBar = (r, est) => {   // 0..150% scale, 100% = defense made no difference
-      const X = v => Math.max(0, Math.min(100, v / 1.5 * 100)).toFixed(1);
-      return `<div class="dx-rb" role="img" aria-label="keeps ${pc(r ? r.est : est)}${r ? `, 90% range ${pc(r.lo)} to ${pc(r.hi)}` : ""}">
-        ${r ? `<i class="rg" style="left:${X(r.lo)}%;width:${Math.max(1, X(r.hi) - X(r.lo))}%"></i>` : ""}<i class="one" style="left:${X(1)}%"></i><i class="mn" style="left:${X(r ? r.est : est)}%"></i></div>
-        <div class="dx-rbl"><span>0%</span><span style="left:${X(1)}%">no effect</span><span>150%</span></div>`;
-    };
+    // ================================================================ best defenders
+    const TAG = `<span class="dx-tag"${tipA("An assumption, not a measurement: no robot's defense is clear of chance yet. Read it as a pointer to its clips.")}>assumption</span>`;
+    const DEF = Object.entries(d.defenders || {}).map(([k, p]) => { const n = tracked(k) || (p.matches || []).length; return { k, p, n, v: n && p.denied != null ? p.denied / n : null, mine: byDenied(eps.filter(x => x.defender === k)) }; })
+      .filter(r => r.p.n).sort((a, b) => (b.v ?? -99) - (a.v ?? -99));
+    const good = DEF.filter(r => (r.p.tested || 0) >= 3 && r.v > 0), rest = DEF.filter(r => !good.includes(r)), most = Math.max(1, ...good.map(r => r.v)), shown = {}, open = new Set();
+    const ways = p => and(Object.entries(p.methods || {}).filter(([, c]) => c).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([m]) => HOW[m] || m));
+    const evidence = r => { const p = r.p, m = (p.matches || []).length; return `Defended in ${m} of ${many(r.n, "tracked match", "tracked matches")}${ways(p) ? `, mostly ${H(ways(p))}` : ""}. ${(p.tested || 0) >= 3 ? `Robots it guarded scored ${pc(p.ratio)} of what we expected${p.ci ? ` (${pc(p.ci[0])} to ${pc(p.ci[1])})` : ""}.` : `Only ${many(p.tested || 0, "episode")} with points at stake: too few to judge.`}`; };
+    const picks = k => k === us ? `<span class="dx-tag">us</span>` : `<span class="dxd-pick" data-pb="${H(k)}"></span>`;
+    const row = (r, i) => { const { k } = r, on = open.has(k); return `<li class="dxd" data-k="${H(k)}"><div class="dxd-row" data-do="open"><span class="dxd-n">${i + 1}</span><span class="dxd-who"><a href="#/${ev}/t/${H(k)}">${tn(k)}</a><span>${H(nick(k))}</span>${k === us ? '<span class="dx-tag">us</span>' : ""}</span>
+      <span class="dxd-val"><b>${f1(r.v)}</b><small>points denied a match ${TAG}</small><i style="--w:${Math.max(3, r.v / most * 100).toFixed(0)}%" aria-hidden="true"></i></span><span class="dxd-rate">${rate(k)}<br>rank ${(T[k] || {}).rank ?? "–"}</span>${k === us ? "" : picks(k)}
+      <button type="button" class="dxd-ch" data-do="open" aria-expanded="${on}" aria-label="Clips of ${tn(k)}">${CS.icon("chevR")}</button><span class="dxd-ev">${evidence(r)}</span></div>${on ? panel(r) : ""}</li>`; };
+    const panel = r => { const n = shown[r.k] || 3, tg = Object.entries(r.p.targets || {}).sort((a, b) => b[1] - a[1]); return `<div class="dxd-p"><p>Our rating ${rate(r.k) || "–"}, rank ${(T[r.k] || {}).rank ?? "–"}. ${many(r.p.tested || 0, "episode")} with points at stake, ${n0(r.p.secs)} s in all${r.p.succ ? `; its target scored clearly less in ${r.p.succ}` : ""}. Guarded ${tg.map(([t, c]) => `<a href="${base}/${H(t)}">${tn(t)}</a>${c > 1 ? ` (${c} times)` : ""}`).join(", ") || "nobody"}.</p>${k2(r.k)}<div class="dx-grid">${r.mine.slice(0, n).map(card).join("")}</div>${r.mine.length > n ? `<div class="actrow"><button type="button" data-do="more" data-k="${H(r.k)}">Show ${Math.min(6, r.mine.length - n)} more of ${r.mine.length}</button></div>` : ""}</div>`; };
+    const k2 = k => k === us ? "" : `<div>${picks(k)}</div>`;
+    function defenders() {
+      stop(box);
+      box.innerHTML = DEF.length ? `<section class="card"><h2>Best defenders</h2>${good.length ? `<ol class="dx-list">${good.map(row).join("")}</ol>` : `<p class="muted">Nobody has 3 defended episodes with points at stake yet.</p>`}</section>
+        ${rest.length ? `<details class="fold card" style="margin-top:12px"><summary><b>Also seen defending (${rest.length})</b><span class="fold-s">too few episodes, or no sign that it helped</span></summary><ul class="dx-thin">${rest.map(r => `<li><a href="#/${ev}/t/${H(r.k)}"><b>${tn(r.k)}</b></a> ${H(nick(r.k))}${r.k === us ? " (us)" : ""}: ${evidence(r)}</li>`).join("")}</ul></details>` : ""}` : `<div class="empty"><b>No defense seen yet</b>Defense is found in tracked matches, so it shows up as more of them are tracked.</div>`;
+      wire();
+    }
+    const wire = () => { root.querySelectorAll("[data-pb]").forEach(s => { const b = CS.pickButtons(ev, s.dataset.pb, { compact: true }); b.classList.add("dxd-pick"); s.replaceWith(b); }); mount(box); };
+    function redraw(k) { const li = box.querySelector(`.dxd[data-k="${k}"]`), i = good.findIndex(r => r.k === k), had = li.contains(document.activeElement); stop(li); li.outerHTML = row(good[i], i); wire(); if (had) box.querySelector(`.dxd[data-k="${k}"] .dxd-ch`).focus({ preventScroll: true }); }
+
+    // ================================================================ how to defend one team
+    // the sentences on where it drives and how it shoots come from the worker (live/scouting.py); what was tried is told below
+    const tips = l => (l || []).filter(t => !/^(Undefended|Pin |Contact |Shadow |Zone-denial |Most effective|Never defended)/.test(t)).map(t => t.replace("mostly via", "most often through").replace(/ \((\d+)\/(\d+) own-side crossings\) - a place to meet it/, " ($1 of $2 times): meet it there").replace(/ \((\d+)% moving, n=(\d+)\)/, " ($1% of $2 volleys were on the move)"));
+    const tried = (o, name) => Object.entries(o || {}).filter(([, p]) => p.n).sort((a, b) => (b[1].tested >= 3) - (a[1].tested >= 3) || (a[1].ratio ?? 9) - (b[1].ratio ?? 9)).map(([m, p]) => `<li class="${(p.tested || 0) < 3 ? "few" : ""}"><span>${H(name(m))}</span><span>${p.tested ? `scored ${pc(p.ratio)}, ${many(p.tested, "try", "tries")}` : `${many(p.n, "try", "tries")}, nothing at stake`}</span></li>`).join("");
+    /** the answer: {head, basis: "measured" | "assumption" | "", do: [...]}; also what Copy sends to the drive team */
+    function plan(k) {
+      const t = (d.targets || {})[k] || {}, R = t.received || {}, B = t.baseline || {}, rr = RET[k], ppm = B.pts_per_active_s != null ? B.pts_per_active_s * 60 : null, sure = !!(rr && rr.significant), use = EVR || (G.ratio != null && nT >= 3 ? { est: G.ratio } : null);
+      const head = sure && rr.est < 1 ? `Defense works on ${tn(k)}: it keeps only ${pc(rr.est)} of its scoring (${pc(rr.lo)} to ${pc(rr.hi)}).` : rr ? `No clear answer yet: when defended, ${tn(k)} scored ${pc(rr.est)} of its usual, but that could be anything from ${pc(rr.lo)} to ${pc(rr.hi)}.` : R.n ? `${tn(k)} was defended only ${many(R.n, "time")} in the matches we tracked: too few to say if it works.` : `Nobody has defended ${tn(k)} in the matches we tracked.`;
+      const worth = ppm == null ? "" : `Left alone it scores about ${n0(ppm)} points a minute while its hub is on${ppm < 10 ? ": probably not worth a defender" : ""}.`;
+      return { t, R, rr, sure, head, basis: sure ? "measured" : "assumption", lines: [worth, ...tips(t.advice), !sure && use ? `Plan with the whole event's number: a defended robot keeps about ${pc(use.est)} of its scoring (assumption).` : ""].filter(Boolean) };
+    }
+    const planText = k => { const p = plan(k); return [`How to defend ${tn(k)} ${nick(k)}`, p.head, ...p.lines.map(l => `- ${l}`)].join("\n"); };
     function answer() {
-      const el = document.getElementById("dxAnswer");
-      if (mode === "defenders") { el.innerHTML = defendersPanel(); wireDefenders(); return; }
-      if (!F.target) { el.innerHTML = overview(); el.querySelectorAll("[data-pick]").forEach(b => b.onclick = () => pick(b.dataset.pick)); return; }
-      const t = (d.targets || {})[F.target];
-      if (!t) { el.innerHTML = `<div class="card dx-ans"><h2>How to defend ${tn(F.target)}</h2><div class="muted">No tracked defense data for this team.</div></div>`; return; }
-      const R = t.received || {}, B = t.baseline || {}, rr = RET[F.target];
-      const meas = rr && rr.significant;
-      const tag = rr ? (meas ? `<span class="dx-tag measured" title="significant after adjusting for ${TM.tests} team tests">measured</span>` : `<span class="dx-tag" title="not significant: plan with the event-wide ${EVR ? pc(EVR.est) : ""} instead">not significant</span>`)
-        : `<span class="dx-tag" title="fewer than 3 testable episodes">too few episodes</span>`;
-      const retHelp = rr ? `<span class="hl">Placebo-controlled retention ${pc(rr.est)} (90% CI ${pc(rr.lo)}–${pc(rr.hi)}; adjusted for ${TM.tests} team tests ${pc(rr.lo_adj)}–${pc(rr.hi_adj)}; n_eff ${rr.n_eff}; ${rr.n_testable} testable of ${rr.n_episodes} episodes).</span>
-          <span class="hl">${meas ? "Measured: defense reliably cuts this team's output." : `Not significant: use the event-wide ${EVR ? pc(EVR.est) : ""} (an assumption) rather than this team's own number.`}</span>`
-        : `<span class="hl">Fewer than 3 testable episodes: no team-specific estimate${EVR ? `; plan with the event-wide placebo-controlled retention ${pc(EVR.est)} (${pc(EVR.lo)}–${pc(EVR.hi)}), an assumption` : ""}.</span>`;
-      const base = `<span class="hl">Baseline: ${B.pts_per_active_s != null ? f1(B.pts_per_active_s * 60) : "–"} pts per active-hub minute over ${f1(B.active_s, 0)} s of free active time (${f1(B.free_s, 0)} s free teleop). Defended: ${R.n} episodes, output ${pc(R.ratio)} of expected${R.ci ? ` (90% CI ${pc(R.ci[0])}–${pc(R.ci[1])})` : ""}.</span>`;
-      const defs = (t.defenders || []).filter(x => x.tested >= 3).sort((a, b) => (a.ratio ?? 9) - (b.ratio ?? 9)).slice(0, 3);
-      const thin = (t.defenders || []).filter(x => x.tested && x.tested < 3);
-      const row = (k, p) => `<tr><td>${H(k)}</td><td class="num">${p.n}</td><td class="num">${p.tested}</td><td class="num">${p.succ}${p.sig ? ` (${p.sig}✓)` : ""}</td><td class="num">${p.obs}/${f1(p.exp)}</td><td class="num">${pc(p.ratio)}</td></tr>`;
-      const tbl = (title, obj) => { const e2 = Object.entries(obj || {}).filter(([, p]) => p.n); return e2.length ? `<div class="tablewrap"><table class="dx-tbl"><thead><tr><th>${title}</th><th class="num" title="episodes">Ep.</th><th class="num" title="testable episodes">Test.</th><th class="num" title="clearly reduced">Clear</th><th class="num">Pts obs/exp</th><th class="num">Output</th></tr></thead><tbody>${e2.map(([k, p]) => row(k, p)).join("")}</tbody></table></div>` : ""; };
-      el.innerHTML = `<section class="card dx-ans" aria-labelledby="dxAnsH">
-        <div class="dx-ah"><h2 id="dxAnsH">How to defend ${tn(F.target)} <span class="muted dx-nick">${H(nick[F.target] || "")}</span></h2>
-          <a class="dx-small" href="#/${ev}/teams/${F.target}">All fields of ${tn(F.target)}</a></div>
-        <div class="dx-ret"><div class="dx-retn"><b>${rr ? pc(rr.est) : pc(R.ratio)}</b><span>of its scoring kept when defended</span></div>
-          <div class="dx-retb">${retBar(rr, R.ratio ?? 1)}<div class="dx-rett">${rr ? `90% range ${pc(rr.lo)}–${pc(rr.hi)}` : `raw, ${R.tested ?? 0} testable episode${R.tested === 1 ? "" : "s"}`} ${tag} ${CS.help(retHelp + base, "How sure is this?")}</div></div></div>
-        ${(t.advice || []).length ? `<ul class="dx-adv">${t.advice.map(a => `<li>${H(a)}</li>`).join("")}</ul>` : ""}
-        ${defs.length ? `<div class="dx-defs"><span class="muted">Defenders that slowed it most:</span> ${defs.map(x => `<b>${tn(x.team)}</b> <span class="muted">${pc(x.ratio)} kept, ${x.tested} testable</span>`).join(" · ")}</div>`
-          : thin.length ? `<div class="dx-defs"><span class="muted">Defended by</span> ${thin.map(x => `<b>${tn(x.team)}</b>`).join(", ")} <span class="muted">(${thin.length === 1 ? "only" : "each"} fewer than 3 testable episodes: too few to rank who slowed it most)</span></div>` : ""}
-        <details class="dx-more2"><summary>By method, place and hub state</summary><div class="dx-3">${tbl("Method", t.by_method)}${tbl("Where", t.by_zone)}${tbl("Hub state", t.by_state)}</div></details>
-      </section>`;
+      const p = plan(team), defs = (p.t.defenders || []).filter(x => x.n).sort((a, b) => (b.tested >= 3) - (a.tested >= 3) || (b.denied || 0) - (a.denied || 0)), X = v => Math.max(0, Math.min(100, v / 1.5 * 100)).toFixed(1);
+      if (!(d.targets || {})[team]) { box.innerHTML = `<div class="empty"><b>Nothing tracked on ${tn(team)} yet</b>Its page may still help: <a href="#/${ev}/t/${H(team)}">${tn(team)} ${H(nick(team))}</a>.</div>`; return; }
+      box.innerHTML = `<section class="card"><div class="dx-ah"><h2>How to defend ${tn(team)} <span>${H(nick(team))}</span></h2><p>Our rating ${rate(team) || "–"}, rank ${(T[team] || {}).rank ?? "–"} · <a href="#/${ev}/t/${H(team)}">Full team page</a></p></div>
+        <ul class="dx-do">${p.lines.map(l => `<li>${H(l)}</li>`).join("")}</ul>
+        <p style="margin:0"><b>${H(p.head)}</b> <span class="dx-tag${p.sure ? " measured" : ""}">${p.sure ? "measured" : p.rr ? "not clear of chance" : "too few episodes"}</span></p>${p.rr ? `<span class="dx-rb" aria-hidden="true"><i style="left:${X(p.rr.lo)}%;width:${Math.max(1, X(p.rr.hi) - X(p.rr.lo)).toFixed(1)}%"></i><u></u><b style="left:${X(p.rr.est)}%"></b></span>` : ""}
+        ${p.R.n ? `<div class="dx-c3" style="margin-top:14px"><div><h3>What was tried</h3><ul>${tried(p.t.by_method, m => TRY[m] || cap(m))}</ul></div><div><h3>Where</h3><ul>${tried(p.t.by_zone, z => cap(z.replace(/ (left|right|center|middle)$/, ", $1 side")))}</ul></div>
+          <div><h3>Who defended it</h3><ul>${defs.slice(0, 6).map(x => `<li class="${(x.tested || 0) < 3 ? "few" : ""}"><span><a href="#/${ev}/t/${H(x.team)}">${tn(x.team)}</a> ${H(nick(x.team))}</span><span>${x.tested ? `scored ${pc(x.ratio)}, ${many(x.tested, "try", "tries")}` : many(x.n, "try", "tries")}</span></li>`).join("")}</ul></div></div><p class="dx-say" style="margin:8px 0 0">Scored = share of what we expected it to score in those moments. <i>Slanted: fewer than 3 tries, so a single lucky moment can decide it.</i></p>` : ""}
+        <div class="actrow" style="margin-top:12px"><button type="button" data-do="copy">${CS.icon("copy")}Copy</button><button type="button" data-do="share">${CS.icon("share")}Share</button><button type="button" data-do="print">${CS.icon("print")}Print</button></div></section>`;
     }
+    /** nobody chosen: whom defense slowed most, with the honest range next to it */
     function overview() {
-      const rows = Object.entries(RET).filter(([k]) => (d.targets || {})[k]).sort((a, b) => a[1].est - b[1].est);
-      const X = v => Math.max(0, Math.min(100, v / 1.5 * 100)).toFixed(1);
-      if (!rows.length) return `<section class="card dx-ans"><div class="dx-ah"><h2>Who is easiest to slow down</h2></div>
-        <p class="muted">No team has 3 or more testable defended episodes yet, so there's no per-team estimate.${targets.length ? " Pick a team above to see the episodes that were found." : ""}</p></section>`;
-      return `<section class="card dx-ans"><div class="dx-ah"><h2>Who is easiest to slow down</h2>${CS.help("Teams with at least 3 testable defended episodes, lowest placebo-controlled retention first. The bar is the 90% range; the tick at 100% means defense made no difference. Wide bars are honest: most teams have only a few episodes.", "How to read this list")}</div>
-        <ol class="dx-rank">${rows.slice(0, 8).map(([k, r]) => `<li><button type="button" data-pick="${H(k)}"><span class="dx-rk">${tn(k)}</span><span class="dx-nick muted">${H(nick[k] || "")}</span>
-          <span class="dx-rb sm" aria-hidden="true"><i class="rg" style="left:${X(r.lo)}%;width:${Math.max(1, X(r.hi) - X(r.lo))}%"></i><i class="one" style="left:${X(1)}%"></i><i class="mn" style="left:${X(r.est)}%"></i></span>
-          <span class="dx-rv"><b>${pc(r.est)}</b> kept${r.significant ? "" : ' <span class="muted">· n.s.</span>'}</span></button></li>`).join("")}</ol>
-        ${rows.length > 8 ? `<div class="muted small">Pick any team above for the rest (${rows.length} with an estimate).</div>` : ""}</section>`;
+      const l = Object.entries(RET).filter(([k]) => k !== us && (d.targets || {})[k]).sort((a, b) => a[1].est - b[1].est);
+      box.innerHTML = `<section class="card"><h2>Who was slowed down most</h2>${l.length ? `<p class="dx-say" style="margin:4px 0 6px">${l.some(([, r]) => r.significant) ? "" : "None of these is clear of chance yet. "}Pick a team for the full answer.</p><ul class="dx-thin">${l.slice(0, 10).map(([k, r]) => `<li><a href="${base}/${H(k)}"><b>${tn(k)}</b></a> ${H(nick(k))}: scored ${pc(r.est)} of its usual when defended (${pc(r.lo)} to ${pc(r.hi)}), ${r.n_testable} episodes${r.significant ? ' <span class="dx-tag measured">measured</span>' : ""}</li>`).join("")}</ul>` : `<p class="muted" style="margin-bottom:0">No team has 3 defended episodes with points at stake yet. Choose a team to see what we know about it.</p>`}</section>`;
     }
-    function pick(k) {
-      F.target = k || ""; F.defender = ""; shown = 3; expanded = false; focus = null;
-      history.replaceState(null, "", `${base}${F.target ? "/" + F.target : ""}`);
-      const s = document.getElementById("dxTeam"); if (s) s.value = F.target;
-      answer(); body();
-    }
-    // ---- Best defenders: ranked by points denied per match; each row opens onto that defender's episodes as clips.
-    // Honesty (CLAUDE.md): no team's own effect clears the multiple-testing bar, so every number here is labelled "assumption"
-    // (a "measured" tag appears only when episodes of that defender are individually significant); thin rows say so.
-    const nOf = k => { const c = scd && scd.by && scd.by[k] && scd.by[k].coverage; return c && c.n ? c.n : null; };
-    const DEF = Object.entries(d.defenders || {}).map(([k, p]) => {
-      const mine = eps.filter(x => x.defender === k), contact = mine.reduce((a, x) => a + (x.feat && x.feat.contact_s || 0), 0), nm_ = nOf(k) || (p.matches || []).length || null;
-      return { k, p, mine, contact, perMatch: nm_ && p.denied != null ? p.denied / nm_ : null, nMatch: nm_ };
-    }).filter(r => r.p.n).sort((a, b) => (b.perMatch ?? -9) - (a.perMatch ?? -9) || (b.p.denied ?? 0) - (a.p.denied ?? 0));
-    const open = new Set(F.defender ? [F.defender] : []), shownBy = {};
-    function defTag(r) {
-      const sig = r.p.sig || 0;
-      return sig ? `<span class="dx-tag measured" title="${sig} of its episodes are individually significant (p ≤ 0.05 and q ≤ 0.2), but no per-team effect has been tested as significant, so the size is still an assumption">${sig} episode${sig === 1 ? "" : "s"} significant</span>`
-        : `<span class="dx-tag" title="Assumption, not measured: per-team defense effects need at least 3 testable episodes and to survive a multiple-testing correction; none do yet. Read it as a pointer to the clips, not a measured effect.">assumption</span>`;
-    }
-    function defRow(r, i, mx) {
-      const { k, p } = r, isOpen = open.has(k), thin = (p.tested || 0) < 3, kept = p.ratio, X = v => Math.max(0, Math.min(100, v / 1.5 * 100)).toFixed(1);
-      const bar = r.perMatch != null ? Math.max(3, Math.round(Math.max(0, r.perMatch) / mx * 100)) : 0;
-      return `<li class="dxd${isOpen ? " open" : ""}${thin ? " thin" : ""}" data-k="${H(k)}"><div class="dxd-row">
-        <span class="dxd-rk">${i + 1}</span>
-        <span class="dxd-who"><button type="button" class="dxd-tog" aria-expanded="${isOpen}"${isOpen ? ` aria-controls="dxd-${H(k)}"` : ""}><b>${tn(k)}</b><span class="dx-nick muted">${H(nick[k] || "")}</span></button>${k === (e && e.team) ? ' <span class="dxd-us">us</span>' : ""}</span>
-        <span class="dxd-main"><span class="dxd-v"><b>${r.perMatch != null ? f1(r.perMatch) : "–"}</b><small>pts denied / match</small></span><span class="dxd-bar" aria-hidden="true"><i style="width:${bar}%"></i></span></span>
-        <span class="dxd-s dxd-ep" data-l="Episodes"><b>${p.n}</b><small>${p.tested} testable</small></span>
-        <span class="dxd-s dxd-ct" data-l="Contact"><b>${f1(r.contact, 0)}<small> s</small></b><small>${r.nMatch ? `over ${r.nMatch} matches` : "total"}</small></span>
-        <span class="dxd-s dxd-keep" data-l="Victims kept"><b>${pc(kept)}</b>${p.ci && !thin ? `<span class="dx-rb sm" aria-hidden="true"><i class="rg" style="left:${X(p.ci[0])}%;width:${Math.max(1, X(p.ci[1]) - X(p.ci[0]))}%"></i><i class="one" style="left:${X(1)}%"></i><i class="mn" style="left:${X(kept)}%"></i></span>` : `<small>${thin ? "too few" : ""}</small>`}</span>
-        <span class="dxd-t">${defTag(r)}</span><span class="dxd-ch" aria-hidden="true">${CS.icon("chevR")}</span></div>${isOpen ? defPanel(r) : ""}</li>`;
-    }
-    function defPanel(r) {
-      const { k, p, mine } = r, sh = shownBy[k] || (shownBy[k] = 3), list = mine.slice().sort((a, b) => (b.effect.denied ?? -1e9) - (a.effect.denied ?? -1e9));
-      const tg = Object.entries(p.targets || {}).sort((a, b) => b[1] - a[1]);
-      return `<div class="dxd-p" id="dxd-${H(k)}" role="region" aria-label="Episodes of ${tn(k)}">
-        <div class="dxd-facts"><span><b>${p.succ}</b> of ${p.tested} testable episodes clearly reduced output</span><span>methods: ${Object.entries(p.methods || {}).map(([m, c]) => `${m} ${c}`).join(", ") || "–"}</span>
-          <span>against ${tg.map(([t, c]) => `<a href="${base}/${H(t)}">${tn(t)}</a>${c > 1 ? "×" + c : ""}`).join(" · ") || "–"}</span>
-          <span><a href="#/${ev}/teams/${H(k)}">All fields of ${tn(k)}</a></span></div>
-        ${list.length ? `<div class="dx-grid">${list.slice(0, sh).map(cardHTML).join("")}</div>${list.length > sh ? `<button type="button" class="dx-more" data-more="${H(k)}">Show ${Math.min(6, list.length - sh)} more (${list.length - sh} left)</button>` : ""}` : `<div class="empty">No episodes found for this defender.</div>`}</div>`;
-    }
-    function defendersPanel() {
-      const rows = defAll ? DEF : DEF.slice(0, 12), mx = Math.max(1, ...DEF.map(r => r.perMatch || 0));
-      if (!DEF.length) return `<section class="card dx-ans"><div class="dx-ah"><h2>Best defenders</h2></div><p class="muted">No defended episodes have been found yet at this event.</p></section>`;
-      return `<section class="card dx-ans"><div class="dx-ah"><h2>Best defenders ${CS.help(`<span class="hl">Ranked by <b>points denied per match</b>: for every testable episode, the points the defended robot was expected to score in that window minus what it did score, summed per defender and divided by its verified matches.</span>
-        <span class="hl"><b>Victims kept</b> = the share of expected output the defended teams still scored (lower = better defense; the bar is the 90% range, the tick at 100% means no effect). <b>Contact</b> = seconds of robot-to-robot contact over its episodes.</span>
-        <span class="hl"><b>These are assumptions, not measurements.</b> Expected output comes from each target's own undefended time; with about two matches per team no individual defender's effect survives a multiple-testing correction. Use the list to find clips worth watching.</span>`, "How to read the defender ranking")}</h2>
-        <span class="muted small">${DEF.length} defender${DEF.length === 1 ? "" : "s"} with episodes</span></div>
-        <ol class="dxd-list">${rows.map((r, i) => defRow(r, i, mx)).join("")}</ol>
-        ${DEF.length > 12 ? `<button type="button" class="mv-sm dx-defall" id="dxDefAll">${defAll ? "Show top 12" : `Show all ${DEF.length}`}</button>` : ""}</section>`;
-    }
-    function wireDefenders() {
-      const da = document.getElementById("dxDefAll"); if (da) da.onclick = () => { defAll = !defAll; answer(); };
-      document.querySelectorAll(".dxd-tog").forEach(b => b.onclick = () => {
-        const li = b.closest(".dxd"), k = li.dataset.k;
-        li.querySelectorAll("canvas").forEach(c => { c.__player && c.__player.stop(); obs.unobserve(c); });
-        if (open.has(k)) open.delete(k); else open.add(k);
-        const r = DEF.find(x => x.k === k), i = DEF.indexOf(r);
-        li.outerHTML = defRow(r, i, Math.max(1, ...DEF.map(x => x.perMatch || 0)));
-        wireDefenders(); mountIn(document.querySelector(`.dxd[data-k="${k}"]`));
-      });
-      document.querySelectorAll("[data-more]").forEach(b => b.onclick = () => { const k = b.dataset.more; shownBy[k] = (shownBy[k] || 3) + 6; const li = b.closest(".dxd"); li.querySelectorAll("canvas").forEach(c => { c.__player && c.__player.stop(); obs.unobserve(c); });
-        const r = DEF.find(x => x.k === k); li.outerHTML = defRow(r, DEF.indexOf(r), Math.max(1, ...DEF.map(x => x.perMatch || 0))); wireDefenders(); mountIn(document.querySelector(`.dxd[data-k="${k}"]`)); });
-      mountIn(document.querySelector("#dxAnswer"));
-    }
-    const mountIn = el => el && el.querySelectorAll(".dx-clip canvas").forEach(c => { if (!c.__player) mount(c); });
 
-    // ---- clips: a few best ones up front; everything else behind "All episodes" with one Filter popover
-    const FL = [["defender", "Defender", () => uniq("defender"), tn], ["zone", "Place", () => zones, x => x], ["shift", "Period", () => ["transition", "shift1", "shift2", "shift3", "shift4", "endgame"], SH],
-      ["method", "Method", () => METHODS, x => x], ["verdict", "Verdict", () => Object.keys(VERD), v => VERD[v][0]]];
-    const nAct = () => FL.filter(f => F[f[0]] && !(f[0] === "defender" && mode === "defenders")).length + (succOnly ? 1 : 0);
-    function body() {
-      const r = filtered(), el = document.getElementById("dxClips");
-      document.querySelectorAll(".dx-clip canvas").forEach(c => { c.__player && c.__player.stop(); obs.unobserve(c); });
-      const who = F.defender ? `${tn(F.defender)}'s defense${F.target ? ` on ${tn(F.target)}` : ""}` : F.target ? `Defense on ${tn(F.target)}` : "Strongest episodes";
-      if (!expanded) {
-        el.innerHTML = `<div class="dx-ch"><h2>${who}</h2>${CS.help(effHelp, "How to read a clip")}<span class="muted small">${r.length} episode${r.length === 1 ? "" : "s"}</span>
-            ${r.length > shown ? `<button type="button" class="dx-all" id="dxAll">All ${r.length} episodes</button>` : ""}</div>
-          ${r.length ? `<div class="dx-grid">${r.slice(0, shown).map(cardHTML).join("")}</div>` : `<div class="empty">No defended episodes${F.target ? ` against ${tn(F.target)}` : ""}.</div>`}`;
-        el.querySelectorAll(".dx-clip canvas").forEach(mount);
-        const all = document.getElementById("dxAll"); if (all) all.onclick = () => { expanded = true; shown = 12; body(); };
-        return;
-      }
-      const fpop = `<div class="dx-fw"><button type="button" class="dx-fb" id="dxFB" aria-haspopup="dialog" aria-expanded="false" aria-controls="dxFP">Filter${nAct() ? ` · ${nAct()}` : ""}</button>
-        <div class="mv-pop dx-fp" id="dxFP" role="dialog" aria-label="Filter episodes" hidden>
-          ${FL.filter(f => !(f[0] === "defender" && mode === "defenders")).map(([k, lab, vals, fmt]) => `<label class="dx-fr"><span>${lab}</span><select data-f="${k}"><option value="">Any</option>${vals().map(v => `<option value="${H(v)}"${F[k] === v ? " selected" : ""}>${H(fmt(v))}</option>`).join("")}</select></label>`).join("")}
-          <label class="dx-fr"><span>Sort</span><select data-f="sort">${[["denied", "Points denied"], ["rate", "Δ rate"], ["p", "p-value"], ["match", "Match"], ["dur", "Duration"]].map(([v, t]) => `<option value="${v}"${F.sort === v ? " selected" : ""}>${t}</option>`).join("")}</select></label>
-          <label class="mv-ck"><input type="checkbox" id="dxSucc"${succOnly ? " checked" : ""}> Clearly reduced only</label>
-          ${nAct() ? `<button type="button" class="mv-sm" id="dxClr">Clear filters</button>` : ""}</div></div>`;
-      el.innerHTML = `<div class="dx-ch"><h2>${who}</h2>${CS.help(effHelp, "How to read a clip")}<span class="muted small">${r.length} episode${r.length === 1 ? "" : "s"}</span>
-          <span class="dx-sp"></span>${fpop}
-          <div class="mv-seg dx-vt" role="radiogroup" aria-label="Show as"><button type="button" role="radio" aria-checked="${F.view === "clips"}" data-v="clips">Clips</button><button type="button" role="radio" aria-checked="${F.view === "table"}" data-v="table">Table</button></div>
-          <button type="button" class="mv-sm" id="dxLess">Show fewer</button></div>
-        <div id="dxBody"></div>`;
-      const bodyEl = document.getElementById("dxBody");
-      if (F.view === "clips") {
-        bodyEl.innerHTML = r.length ? `<div class="dx-grid">${r.slice(0, shown).map(cardHTML).join("")}</div>${r.length > shown ? `<button class="dx-more" id="dxMore">Show ${Math.min(12, r.length - shown)} more (${r.length - shown} left)</button>` : ""}`
-          : `<div class="empty">No episodes match these filters.</div>`;
-        bodyEl.querySelectorAll(".dx-clip canvas").forEach(mount);
-        const mb = document.getElementById("dxMore"); if (mb) mb.onclick = () => { shown += 12; body(); };
-        if (focus) { const fc = document.getElementById("dx-" + focus); fc && fc.scrollIntoView({ block: "center" }); }
-      } else {
-        bodyEl.innerHTML = `<div class="tablewrap"><table class="dx-tbl"><thead><tr><th>Defender</th><th>Target</th><th class="num" data-pri="80" title="observed / expected points (or attempts when the hub was inactive)">Obs/Exp</th><th data-pri="70">Verdict</th><th data-pri="75">Match</th><th class="num" data-pri="60">Clock</th><th data-pri="55">Period</th><th class="num" data-pri="50">Dur</th><th data-pri="45">Method</th><th data-pri="40">Place</th>
-          <th class="num" data-pri="0">Δ /s</th><th class="num" data-pri="0">p</th><th class="num" data-pri="0">q</th><th class="num" data-pri="0">Contact s</th><th class="num" data-pri="0">Pushed m</th><th class="num" data-pri="0">Cycle Δ</th><th data-pri="0">Video</th></tr></thead>
-          <tbody>${r.map(x => { const ef = x.effect, m = ef.metric === "attempts" ? "att" : "pts";
-            return `<tr class="clk" data-id="${x.id}"><td>${tn(x.defender)}</td><td>${tn(x.target)}</td><td class="num">${ef[m + "_obs"]}/${f1(ef[m + "_exp"])}</td><td>${vpill(x)}</td><td>${x.m}</td><td class="num">${f1(x.t_match, 0)}</td>
-            <td>${SH(x.shift)}${x.active ? "" : " (inact.)"}</td><td class="num">${f1(x.dur)}</td><td>${x.method}</td><td>${H(x.zone)} ${x.side}</td>
-            <td class="num">${f1(ef.d_rate, 2)}</td><td class="num">${f1(pOf(ef), 2)}</td><td class="num">${f1(ef.q, 2)}</td><td class="num">${f1(x.feat.contact_s)}</td><td class="num">${f1(x.disp.pushed_m)}</td><td class="num">${f1(x.cycle.delta)}</td>
-            <td><a href="#/${ev}/a/${x.key}?t=${f1(x.clip.v0)}">video</a></td></tr>`; }).join("")}</tbody></table></div>`;
-        bodyEl.querySelectorAll("tr.clk").forEach(tr => tr.onclick = ev_ => { if (ev_.target.closest("a,button")) return; focus = tr.dataset.id; F.view = "clips";
-          const r2 = filtered(), i = r2.findIndex(y => y.id === focus); if (i >= shown) shown = i + 1; body(); });
-      }
-      wireFilter();
-      el.querySelectorAll(".dx-vt button").forEach(b => b.onclick = () => { F.view = b.dataset.v; body(); });
-      document.getElementById("dxLess").onclick = () => { expanded = false; shown = 3; body(); el.scrollIntoView({ block: "nearest" }); };
+    // ---- the clips under the answer: the best three, then all of them with filters
+    const F = { zone: "", shift: "", method: "", verdict: "" }; let all = false, upto = 3;
+    const pool = byDenied(team ? eps.filter(x => x.target === team) : eps), uniq = f => [...new Set(pool.map(f))].filter(Boolean).sort();
+    const FL = [["method", "Any way", x => x.method, v => cap(HOW[v] || v)], ["zone", "Any place", place, cap], ["shift", "Any period", x => x.shift, v => cap(PERIOD[v] || v)], ["verdict", "Any result", x => x.verdict, v => cap((VERD[v] || [v])[0])]];
+    function drawClips() {
+      const l = pool.filter(x => FL.every(([k, , g]) => !F[k] || g(x) === F[k])); stop(clips);
+      clips.innerHTML = !pool.length ? "" : `<div class="dx-ch"><h2>${team ? `Watch ${tn(team)} being defended` : "The strongest episodes"} ${CS.help(`Seen from above. <i class="dx-dot" style="background:${C_D}"></i><b>Blue ring</b>: the defender. <i class="dx-dot" style="background:${C_T}"></i><b>Yellow ring</b>: the robot it guards. The yellow strip under the clip is the episode. Tap a clip to pause it.`, "How to read a clip")}</h2>
+        <div class="actrow">${all ? `<button type="button" data-do="csv">Spreadsheet</button><button type="button" data-do="less">Show fewer</button>` : pool.length > 3 ? `<button type="button" data-do="all">All ${pool.length} episodes</button>` : ""}</div></div>
+        ${all ? `<div class="dx-fil" style="margin-top:10px">${FL.map(([k, any, g, name]) => `<select data-f="${k}" aria-label="${any}"><option value="">${any}</option>${uniq(g).map(v => `<option value="${H(v)}"${F[k] === v ? " selected" : ""}>${H(name(v))}</option>`).join("")}</select>`).join("")}</div>` : ""}
+        <div class="dx-grid" style="margin-top:10px">${l.slice(0, upto).map(card).join("") || `<p class="muted">No episode like that.</p>`}</div>${all && l.length > upto ? `<div class="actrow" style="margin-top:10px"><button type="button" data-do="page">Show ${Math.min(12, l.length - upto)} more of ${l.length}</button></div>` : ""}`;
+      mount(clips);
     }
-    let fpOpen = false;
-    function wireFilter() {
-      const b = document.getElementById("dxFB"), p = document.getElementById("dxFP"); if (!b) return;
-      const place = () => { if (p.hidden) return; const r = b.getBoundingClientRect(), vw = document.documentElement.clientWidth, pw = p.offsetWidth;
-        p.style.left = Math.max(8, Math.min(r.left, vw - pw - 8)) + "px"; p.style.top = (r.bottom + 6) + "px"; };
-      const open = on => { fpOpen = on; p.hidden = !on; b.setAttribute("aria-expanded", on); if (on) { place(); const f = p.querySelector("select"); f && f.focus(); } };
-      if (fpOpen) open(true);
-      b.onclick = () => open(p.hidden);
-      p.onkeydown = e => { if (e.key === "Escape") { e.stopPropagation(); open(false); b.focus(); } };
-      p.onchange = e => { const s = e.target;
-        if (s.id === "dxSucc") succOnly = s.checked; else if (s.dataset.f) F[s.dataset.f] = s.value || (s.dataset.f === "sort" ? "denied" : "");
-        shown = 12; focus = null; body(); };
-      const clr = document.getElementById("dxClr"); if (clr) clr.onclick = () => { FL.forEach(f => { if (!(f[0] === "defender" && mode === "defenders")) F[f[0]] = ""; }); succOnly = false; body(); };
-      fpPlace = place; fpClose = () => open(false);
-    }
-    let fpPlace = () => { }, fpClose = () => { };
-    const fpAway = e => { const p = document.getElementById("dxFP"), b = document.getElementById("dxFB"); if (p && !p.hidden && !p.contains(e.target) && !b.contains(e.target)) fpClose(); };
-    const fpScroll = () => fpPlace();
-    document.addEventListener("pointerdown", fpAway, true); addEventListener("scroll", fpScroll, true);
-    cleanup.push(() => { document.removeEventListener("pointerdown", fpAway, true); removeEventListener("scroll", fpScroll, true); });
-
-    document.querySelectorAll(".dx-seg button").forEach(b => b.onclick = () => { location.hash = b.dataset.mode === "defenders" ? base : `${base}/${F.target || "team"}`; });
-    const sel = document.getElementById("dxTeam"); if (sel) sel.onchange = () => pick(sel.value);
-    const onR = () => document.querySelectorAll(".dx-clip canvas").forEach(c => c.__player && c.__player.once());
-    window.addEventListener("resize", onR); cleanup.push(() => window.removeEventListener("resize", onR));
-    FIELD.complete || FIELD.addEventListener("load", onR, { once: true });
-    answer(); body();
+    const csv = () => [["Match", "Seconds", "Period", "Defender", "Target", "How", "Place", "Duration s", "Points", "Points expected", "Low", "High", "Shots", "Shots expected", "Points denied", "Result", "p", "q", "Contact s", "Pushed m"],
+      ...pool.map(x => { const q = x.effect; return [x.m, f1(x.t_match), x.shift, tn(x.defender), tn(x.target), x.method, place(x), f1(x.dur), q.pts_obs ?? "", q.pts_exp ?? "", (q.pts_ci || [])[0] ?? "", (q.pts_ci || [])[1] ?? "", q.att_obs ?? "", q.att_exp ?? "", q.denied ?? "", (VERD[x.verdict] || [x.verdict])[0], (q.metric === "attempts" ? q.att_p : q.pts_p) ?? "", q.q ?? "", (x.feat || {}).contact_s ?? "", (x.disp || {}).pushed_m ?? ""]; })];
+    const DO = {
+      mode(b) { location.hash = b.dataset.v ? `${base}/team` : base; }, open(b) { const k = b.closest(".dxd").dataset.k; if (open.has(k)) open.delete(k); else open.add(k); redraw(k); }, more(b) { const k = b.dataset.k; shown[k] = (shown[k] || 3) + 6; redraw(k); },
+      copy(b) { CS.copy(planText(team), b); }, share(b) { CS.share({ title: `How to defend ${tn(team)}`, text: planText(team), hash: `${base}/${team}` }, b); }, print() { CS.print(box.querySelector(".card"), `How to defend ${tn(team)}, ${(e && e.name) || ev}`); },
+      all() { all = true; upto = 12; drawClips(); }, less() { all = false; upto = 3; FL.forEach(f => { F[f[0]] = ""; }); drawClips(); }, page() { upto += 12; drawClips(); }, csv() { CS.csv(`${ev}-defense${team ? "-" + tn(team) : ""}`, csv()); },
+    };
+    root.onclick = x => { const b = x.target.closest("[data-do]"), a = x.target.closest("a, button, [data-tip]"); if (b && root.contains(b) && (!a || a === b || !b.contains(a))) DO[b.dataset.do](b); };
+    root.onchange = x => { const s = x.target; if (s.id === "dxTeam") location.hash = `${base}/${s.value || "team"}`; else if (s.dataset.f) { F[s.dataset.f] = s.value; upto = 12; drawClips(); const f = clips.querySelector(`[data-f="${s.dataset.f}"]`); if (f) f.focus(); } };
+    const again = () => root.querySelectorAll("canvas").forEach(c => c.__player && c.__player.once());
+    addEventListener("resize", again); cleanup.push(() => removeEventListener("resize", again)); FIELD.complete || FIELD.addEventListener("load", again, { once: true });
+    if (team) { answer(); drawClips(); } else if (one) overview(); else defenders();
   }
 
-  CS.defensePane = (ev, target, host) => page(ev, target, host);
+  CS.defensePane = page;
 })();
