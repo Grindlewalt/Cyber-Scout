@@ -6,15 +6,33 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import audit, db as DB
+from .. import audit, db as DB, readiness
 from ..config import SESSION_COOKIE
 from ..deps import EVENT_RE, PASSWORDLESS, User, lockdown_state, passwordless_policy, public_name, require_role
 from ..security import token_hash
 from .events import apply_events_state
 from .scouting import apply_note_state, apply_override_state, apply_picklist_state, scout_overrides_mode
 from .settings import apply_settings_state, settings_snap
+from .sources import Check, Next
 
 router = APIRouter(tags=["admin"])
+
+
+# ------------------------------------------------------------------ is the server healthy?
+class HealthOut(BaseModel):
+    ok: bool = Field(description="nothing needs a person")
+    headline: str
+    next: Next | None = Field(description="what a person has to do first (with ok true: worth a look)")
+    checks: list[Check]
+    at: float
+
+
+@router.get("/admin/health", response_model=HealthOut, summary="Is everything on the server working, or what is missing? (admin)")
+def get_health(user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
+    """The server's tracker, the TBA key, the robot detector file, free disk space (app data, videos), the recorder,
+    helping machines, the updater, and each competition that is on or starts soon (its video set-up and the streams of its
+    later days).  The setup wizard's last step and Admin poll it, so rows turn green while things start."""
+    return readiness.health(db)
 
 
 # ------------------------------------------------------------------ security switches

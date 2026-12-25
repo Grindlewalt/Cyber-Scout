@@ -10,7 +10,7 @@ from . import audit, db as DB, workerconf
 from .idempotency import IdempotencyMiddleware
 from .config import cfg, PREFIX, CSRF_COOKIE, CSRF_HEADER
 from .deps import EVENT_RE, User, load_session, require_role
-from .routers import admin, auth, events, jobs, logs, processing, scouting, settings, sources, sync, update, users
+from .routers import admin, auth, events, jobs, logs, machines, processing, scouting, settings, sources, sync, update, users
 from .security import consteq
 
 log = logging.getLogger("cyberscout.api")
@@ -71,9 +71,20 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def guard(request: Request, call_next):
         # Safety net: every mutating API call must carry the double-submit CSRF token (routes also check the
-        # session-bound token via require_role).
-        if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith(PREFIX):
-            if not consteq(request.headers.get(CSRF_HEADER), request.cookies.get(CSRF_COOKIE)):
+        # session-bound token via require_role).  Two exceptions, neither of which looks at a cookie: spending a machine
+        # key, and a machine token on the routes that take one (machines.require_processor).
+        path = request.scope["path"]             # what the router matches (request.url also holds the Host header)
+        if request.method not in ("GET", "HEAD", "OPTIONS") and path.startswith(PREFIX):
+            join = path == PREFIX + "/machines/join"
+            if join or path == PREFIX + "/machines/checkin":      # small bodies only, known before one is read
+                n = request.headers.get("content-length") or ""
+                if not n.isdecimal() or "transfer-encoding" in request.headers:
+                    return JSONResponse({"detail": "send a Content-Length"}, status_code=411)
+                if len(n) > 9 or int(n) > machines.MAX_BODY:
+                    return JSONResponse({"detail": "too large"}, status_code=413)
+            if join or (machines.bearer(request) is not None and machines.token_route(path)):
+                pass
+            elif not consteq(request.headers.get(CSRF_HEADER), request.cookies.get(CSRF_COOKIE)):
                 return JSONResponse({"detail": "missing or bad CSRF token (send the cs_csrf cookie value as X-CSRF-Token)"},
                                     status_code=403)
         resp = await call_next(request)
@@ -112,7 +123,7 @@ def create_app() -> FastAPI:
         return {"ok": True, "version": VERSION}
 
     for r in (auth.router, users.router, settings.router, events.router, scouting.router, sources.router, admin.router,
-              update.router, sync.router, processing.router, logs.router, jobs.router):
+              update.router, sync.router, processing.router, machines.router, logs.router, jobs.router):
         app.include_router(r, prefix=PREFIX)
     return app
 

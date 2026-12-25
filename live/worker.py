@@ -35,6 +35,9 @@ deploy/macos CS_PROCESSORS): extra instances that only claim and track matches, 
 TBA-time cuts, reconcile or preview proxies: the main worker keeps doing those, wakes up when a new
 matches/<key>.json appears (rebuilds the site), and leaves tracking to the processors while one is alive
 (WORKER_TRACK=auto, default; 1 = always track here too, 0 = never).  See process_only() below.
+
+One machine can be paused on the Machines page (server/routers/machines.py -> DATA/config/machines.json {"paused":
+["server" | <PROCESSOR_TAG>, ...]}): it finishes its match and takes no new one; the rest carries on.
 """
 import json, os, re, signal, socket, sys, threading, time, traceback, shutil
 import numpy as np
@@ -115,6 +118,7 @@ import claims as CL
 PROCESS_ONLY = os.environ.get("PROCESS_ONLY") == "1"      # (or --process-only, see main)
 WORKER_ID = os.environ.get("WORKER_ID") or (
     f"{os.environ.get('PROCESSOR_TAG') or 'proc'}-{socket.gethostname()}" if PROCESS_ONLY else socket.gethostname())
+MACHINES_CONF = os.path.join(DATA, "config", "machines.json")   # written by the api: machines paused on the Machines page
 CLAIM_S = CL.CLAIM_S
 BEAT_S = float(os.environ.get("PROC_BEAT_S", "30"))      # claim + processor heartbeat while a match is tracked
 PROC_ALIVE_S = 180.0                                     # a processor heartbeat this fresh = processor alive
@@ -154,13 +158,28 @@ def _safe_id(x=None):
 def _proc_file(pid=None): return os.path.join(DATA, "processors", f"{_safe_id(pid)}.json")
 
 
+def machine_tag():
+    """The name this process has on the Machines page, stable across restarts: "server" for the main worker, else the
+    container's PROCESSOR_TAG ("gpu1": all jobs on one card are one machine), else the processor's own id."""
+    return "server" if not PROCESS_ONLY else os.environ.get("PROCESSOR_TAG") or WORKER_ID
+
+
+def machine_paused():
+    """An admin paused this machine on the Machines page."""
+    d = jload(MACHINES_CONF)
+    v = d.get("paused") if isinstance(d, dict) else None
+    return isinstance(v, list) and machine_tag() in v
+
+
 def proc_beat(**state):
-    """Processor heartbeat DATA/processors/<WORKER_ID>.json {id, at, pid, gpu, state, current, ...}: the main
-    worker counts live processors from these (WORKER_TRACK=auto), and a claim of a processor whose file went stale
-    (killed, container recreated) is void (_void_dead_claim)."""
+    """Processor heartbeat DATA/processors/<WORKER_ID>.json {id, at, pid, gpu, tag, host_gpu, state, current, ...}: the
+    main worker counts live processors from these (WORKER_TRACK=auto), and a claim of a processor whose file went stale
+    (killed, container recreated) is void (_void_dead_claim).  gpu = the card as this container numbers it, host_gpu =
+    its number on the server when compose says so (HOST_GPU)."""
     try:
         jsave(_proc_file(), dict(id=WORKER_ID, at=time.time(), pid=os.getpid(), host=socket.gethostname(),
                                  gpu=None if os.environ.get("FORCE_CPU") == "1" else os.environ.get("GPU_DEVICE", "0"),
+                                 tag=machine_tag(), host_gpu=os.environ.get("HOST_GPU") or None,
                                  started=_STARTED, **state))
     except OSError:
         pass
@@ -190,28 +209,12 @@ def dead_processor(by, now=None):
 
 
 def _void_dead_claim(ev, key):
-    """A claim held by a dead local processor -> removed (True).  Renamed away first, so of two processors that
-    see it at once only one removes it, and a claim that turns out to be live after all is put back."""
+    """A claim held by a dead local processor -> removed (True).  Only while it is still that one's (claims.release)."""
     c = CL.read(DATA, ev, key)
-    if not c or c.get("unreadable") or not dead_processor(c.get("by")):
+    if not c or c.get("unreadable") or not dead_processor(c.get("by")) or not CL.release(DATA, ev, key, c["by"]):
         return False
-    p = CL.claim_path(DATA, ev, key)
-    tmp = f"{p}.void-{os.getpid()}-{_safe_id()}"
-    try:
-        os.rename(p, tmp)
-    except OSError:
-        return True                                    # someone else voided it first
-    c = jload(tmp, {}) or {}
-    if dead_processor(c.get("by")):
-        log(f"{key}: claim of stopped processor {c.get('by')} voided")
-        os.remove(tmp)
-        return True
-    try:                                               # not the dead one's claim any more: back where it was
-        os.link(tmp, p)
-    except OSError:
-        pass
-    os.remove(tmp)
-    return False
+    log(f"{key}: claim of stopped processor {c['by']} voided")
+    return True
 
 
 def _what(m, live):
@@ -310,7 +313,10 @@ def process_match(ev, m, cfg, status, meta_cache, live=None):
     if not tries:
         st.update(state="no_video", at=time.time()); return False
     cache = os.environ.get("VIDEO_CACHE") or os.path.join(DATA, "cache"); os.makedirs(cache, exist_ok=True)
-    st.update(state="processing", at=time.time(), video=tries[0][1]["id"], attempts=st.get("attempts", 0) + 1)
+    t_start = time.time()
+    st.update(state="processing", at=t_start, video=tries[0][1]["id"], attempts=st.get("attempts", 0) + 1,
+              by=WORKER_ID, machine=machine_tag())      # who: the Machines page
+    st.pop("took_s", None); st.pop("live_why", None)
     save_status(ev, status, m["key"])
     import process
     best, best_path, best_cam, errors, paths = None, None, None, [], []
@@ -431,7 +437,8 @@ def process_match(ev, m, cfg, status, meta_cache, live=None):
         # the match file last (like the api's processor uploads): whoever sees it (the main worker rebuilds the
         # site when one appears) finds the shots, analytics and the kept video already there
         jsave(os.path.join(ev_dir(ev), "matches", f"{m['key']}.json"), best)
-        st.update(state="done", at=time.time(), error=None, video=best["video"]["id"], source=best.get("source", "upload"))
+        st.update(state="done", at=time.time(), error=None, video=best["video"]["id"], source=best.get("source", "upload"),
+                  took_s=round(time.time() - t_start, 1))
         st.pop("note", None)
         log(f"{m['key']}: done ({best['video']['id']}, coverage {best['feed_ok']:.0%})")
         return True
@@ -607,33 +614,47 @@ GRID = 0.5   # heatmap cell, metres
 SETUP_NOTE = "waiting for video setup (camera calibration on the Video page)"
 
 
-def row_wait(state, st, m, played, setup, live_ready, only_live, have_model):
+NOT_TRACKABLE = "stream not trackable: "            # liveingest wait_reason: the stream's own setup is missing
+STILL_TRUE = ("GPU out of memory", "livestream clip failed", "clip ready")   # notes that hold with a clip waiting
+
+
+def row_wait(state, st, m, played, setup, live_ready, only_live, have_model, upload_cam=True):
     """Why an untracked match isn't tracked yet, for the site row (Matches tab) -> (wait, note).
     wait: not_played | setup | video | queued | model | retry | stream | failed, None while tracked / being tracked;
     note: the reason in plain words (row state_note) or None.  state: the row's state (done / processing / ...);
     st: the match's status.json entry; played: TBA posted it, the stream saw it, or it started (actual_time);
-    setup: the video setup tracking needs is missing (uploads: the upload camera, camera.json; livestream only: any
-    camera); live_ready: a trackable livestream clip is waiting (uploads mode needs no camera.json for it)."""
+    setup: no camera at all is calibrated; upload_cam: the uploads' own (camera.json) is; live_ready: a trackable
+    livestream clip is waiting (it needs no camera.json).  st["live_why"] (uploads mode, sync): why the livestream
+    can't stand in for the missing upload."""
     if state in ("done", "processing"): return None, None
     sst = st.get("state") or "pending"
     note = str(st["note"]) if st.get("note") and sst in ("waiting_live", "failed") else None
+    if sst == "waiting_live" and live_ready and note and not note.startswith(STILL_TRUE):
+        note = None                                    # written before the clip was there
     if sst == "failed":
         return "failed", note or f"tracking failed after {st.get('attempts') or MAX_ATTEMPTS} tries; see the worker log"
     if not played: return "not_played", None
-    if only_live:                                      # the reason the livestream-only loop wrote (note_wait)
-        if note and note.startswith("stream not trackable: "):
-            return "setup", f"waiting for video setup ({note[len('stream not trackable: '):]})"
+    if only_live and not live_ready:                   # the reason the livestream-only loop wrote (note_wait)
+        if note and note.startswith(NOT_TRACKABLE):
+            return "setup", f"waiting for video setup ({note[len(NOT_TRACKABLE):]})"
         if setup: return "setup", SETUP_NOTE
         return "stream", note or "waiting for the livestream clip"
     if not live_ready:
-        if setup: return "setup", SETUP_NOTE           # sync() skips it until the upload camera is calibrated
+        if setup: return "setup", SETUP_NOTE           # sync() skips it until a camera is calibrated
+        why = str(st.get("live_why") or "") if sst in ("pending", "no_video", "waiting_live") else ""
+        if why.startswith(NOT_TRACKABLE):              # calibrated, but tracking still can't use the stream
+            return "setup", f"no uploaded video yet, and the livestream needs video setup ({why[len(NOT_TRACKABLE):]})"
+        if not upload_cam:                             # only the stream is set up: it is the one video there can be
+            return "stream", why or "waiting for the livestream clip"
         if not is_played(m):                           # the stream saw it; uploads are looked up once TBA posts
             return "video", "TBA hasn't posted this match yet: its video is looked up once it does"
     if not have_model: return "model", "robot tracking waits for the detector model"
     if sst == "error":
         return "retry", f"tracking failed (try {st.get('attempts') or 1} of {MAX_ATTEMPTS}); retried on the next pass"
     if sst == "no_video" and not live_ready:
-        return "video", f"no match video yet: checked again every {max(1, round(RETRY_NO_VIDEO / 60))} min"
+        why = st.get("live_why")
+        return "video", f"no match video yet: checked again every {max(1, round(RETRY_NO_VIDEO / 60))} min" + \
+            (f" (livestream: {why})" if why else "")
     return "queued", note or "queued: tracked in match order"
 
 
@@ -685,7 +706,7 @@ def build_site(ev, tba):
     nx, ny = int(np.ceil(L / GRID)), int(np.ceil(W / GRID))
     match_rows = []
     only_live = ev_video_mode(ev) == "livestream"
-    setup = not (is_calibrated(ev) if only_live else os.path.exists(ev_file(ev, "camera.json")))
+    setup, upload_cam = not is_calibrated(ev), os.path.exists(ev_file(ev, "camera.json"))
     have_model, now = os.path.exists(MODEL), time.time()
     for m in ms:
         k = m["key"]; r = results.get(k); st = status.get(k, {})
@@ -699,9 +720,11 @@ def build_site(ev, tba):
             lv.decorate_row(row, m)                    # row["live"]; stream teams/score until TBA posts
         if not r:                                      # why it isn't tracked yet: Matches tab pill + header
             played = is_played(m) or bool(row.get("live")) or bool(m.get("actual_time") and now > m["actual_time"])
-            ready = not only_live and played and live_input(lv, m, is_played(m), status) is not None
-            w, note = row_wait(row["state"], st, m, played, setup, ready, only_live, have_model)
+            ready = played and (_live_only(lv, m, is_played(m), set(st.get("live_skip") or [])) if only_live else
+                                live_input(lv, m, is_played(m), status)) is not None
+            w, note = row_wait(row["state"], st, m, played, setup, ready, only_live, have_model, upload_cam)
             if w: row["wait"] = w
+            if w in ("queued", "retry"): row["live_ready"] = bool(ready)    # true: a clip is cut, Clients can take it
             if note: row["state_note"] = str(note)[:200]
         if r:
             lab = ids.get(k, {})
@@ -904,7 +927,7 @@ def build_site(ev, tba):
         import scouting                                # the Selection pitch cards read scout.json)
         runlog.doing(f"building the site for {ev}: spec sheets and defense")
         scouting.site_build_extra(DATA, ev, log=log)
-        _run_logged([sys.executable, "-m", "live.scouting", DATA, ev, "--snapshots"], timeout=900)   # replay snapshots, ~3 s each
+        scout_snapshots(ev)
     except Exception:
         traceback.print_exc()
     try:                                               # rankings, district points, season goal, schedule, selection
@@ -923,6 +946,46 @@ def build_site(ev, tba):
     except Exception:
         traceback.print_exc()
     log(f"{ev}: site rebuilt ({n_done}/{len(match_rows)} matches tracked)")
+
+
+_SNAP_SIG = {}            # (event, snapshot time) -> what that snapshot was last made from (a restart makes them all again)
+
+
+def _snapshot_inputs(ev):
+    """-> {t: digest of everything scout/<t>.json is made from}, for every dash/<t>.json (live/scouting.py build_asof: the
+    teams, the matches up to t as TBA has them, those that are tracked, the dashboard snapshots up to t)."""
+    import hashlib, scouting
+    d = os.path.join(API, ev)
+    h = lambda x: hashlib.sha256(x if isinstance(x, bytes) else json.dumps(x, sort_keys=True, default=str).encode()).hexdigest()
+
+    def of_file(*p):
+        try:
+            with open(os.path.join(d, *p), "rb") as f:
+                return h(f.read())
+        except OSError:
+            return None
+    teams = h([{k: v for k, v in t.items() if k not in ("rank", "opr")} for t in (jload(os.path.join(d, "event.json")) or {}).get("teams") or []])
+    ms = []
+    for m in scouting._tba_matches(DATA, ev):
+        t = m.get("actual_time") or m.get("time") or 0
+        ms.append((t, h([m["key"], t, m.get("comp_level"), m.get("alliances"), m.get("score_breakdown"), of_file("m", f"{m['key']}.json")])))
+    ms.sort()
+    dash = sorted(int(n[:-5]) for n in (os.listdir(os.path.join(d, "dash")) if os.path.isdir(os.path.join(d, "dash")) else [])
+                  if n[:-5].isdigit() and n.endswith(".json"))
+    snaps = [(t, of_file("dash", f"{t}.json")) for t in dash]
+    return {t: h([teams, [x for x in ms if x[0] <= t], [x for x in snaps if x[0] <= t]]) for t in dash}
+
+
+def scout_snapshots(ev):
+    """Replay snapshots scout/<t>.json (~2 s each), only those whose inputs changed: a match tracked late changes every
+    snapshot after it, a new one just the last few, a build with no news none (they all were made again every time)."""
+    now, out = _snapshot_inputs(ev), os.path.join(API, ev, "scout")
+    todo = [t for t, sig in now.items() if _SNAP_SIG.get((ev, t)) != sig or not os.path.exists(os.path.join(out, f"{t}.json"))]
+    if not todo and os.path.exists(os.path.join(out, "index.json")): return
+    runs = [["--asof", str(t)] for t in todo] if 0 < len(todo) <= len(now) // 2 else [["--snapshots"]]
+    for a in runs:
+        if _run_logged([sys.executable, "-m", "live.scouting", DATA, ev, *a], timeout=900) != 0: return    # next build again
+        _SNAP_SIG.update({(ev, t): now[t] for t in (todo if a[0] == "--snapshots" else [int(a[1])])})
 
 
 # ------------------------------------------------------------------ livestream (live/liveingest.py)
@@ -1044,6 +1107,16 @@ def live_only_input(ev, lv, m, played, status):
     return live, lv, None if live else (lv.wait_reason(m, skip) if lv else why2)
 
 
+def note_live_why(status, key, why):
+    """Uploads mode: remember why the livestream can't stand in for a missing upload (row_wait shows it; the match's
+    state stays, so the uploads are still looked up).  True if it changed."""
+    st = status.setdefault(key, {})
+    if (st.get("live_why") or None) == (why or None): return False
+    if why: st["live_why"] = why
+    else: st.pop("live_why", None)
+    return True
+
+
 def note_wait(status, key, why):
     """livestream-only mode: mark a match as waiting for its clip (with the reason); True if status changed."""
     st = status.setdefault(key, {})
@@ -1155,14 +1228,17 @@ _DELEGATING = [None]
 
 def delegating():
     """The main worker leaves match tracking to the process-only processors: WORKER_TRACK=0 always, 1 never,
-    auto (default) while at least one healthy processor is alive (DATA/processors/*.json)."""
+    auto (default) while at least one healthy processor is alive (DATA/processors/*.json).  Always while an admin
+    paused this machine on the Machines page."""
     w = os.environ.get("WORKER_TRACK", "auto").strip().lower()
-    ids = [] if w in ("1", "on", "yes") else ["WORKER_TRACK=0"] if w in ("0", "off", "no") else processors_alive()
+    ids = ["paused on the Machines page"] if machine_paused() else [] if w in ("1", "on", "yes") else \
+        ["WORKER_TRACK=0"] if w in ("0", "off", "no") else processors_alive()
     on = bool(ids)
     if on != _DELEGATING[0]:
         if on or _DELEGATING[0] is not None:
-            log(f"match tracking left to the processors ({', '.join(ids)})" if on else "tracking matches here")
+            log(f"match tracking left to the other machines ({', '.join(ids)})" if on else "tracking matches here")
         _DELEGATING[0] = on
+        _status_write()                                # "tracks_here" (Machines page)
     return on
 
 
@@ -1185,13 +1261,14 @@ def sync(ev, tba, max_new=None, track=True):
     cfg = video_plan(ev, tba, tba_ms, cfg, uploads=not only_live)
     meta_cache = jload(os.path.join(DATA, "cache", "ytmeta.json"), {}) or {}
     has_cam = os.path.exists(ev_file(ev, "camera.json"))
+    can_cut = is_calibrated(ev) and _recorded(ev)       # a set-up stream is enough (camera_<source>.json)
     if not has_cam and ev not in _NEEDS_SETUP_LOGGED:            # once per event: not an error, just not set up yet
         _NEEDS_SETUP_LOGGED.add(ev)
         log(f"{ev}: needs Video setup (no camera calibration): match tracking waits; results/rankings still published")
     elif has_cam:
         _NEEDS_SETUP_LOGGED.discard(ev)
     done_any = False; n = 0; more = False; dirty = False
-    if track and (only_live or (has_cam and _recorded(ev))):
+    if track and (only_live or can_cut):
         lv = cut_ahead(ev, ms, lv, status)
     for m in ms:
         played = is_played(m)
@@ -1229,13 +1306,16 @@ def sync(ev, tba, max_new=None, track=True):
                 break                                  # GPU full: the next match would fail the same way
             continue
         live = live_input(lv, m, played, status)       # trackable livestream clip: process now, TBA or not
-        if live is None and played and has_cam and _recorded(ev) and not (m.get("videos") or []) \
+        why = None
+        if live is None and played and can_cut and not (m.get("videos") or []) \
                 and not os.path.exists(os.path.join(ev_dir(ev), "matches", f"{m['key']}.json")) \
                 and status.get(m["key"], {}).get("state") != "failed":
             # no match upload and the stream analyser missed it: cut it from the recording by TBA's start time, as
             # livestream-only mode does (2026wamil: the stream shows no running clock during a match, so only Q1 was
             # found and 15 played matches sat "queued" in auto mode)
-            live, lv, _ = live_only_input(ev, lv, m, played, status)
+            live, lv, why = live_only_input(ev, lv, m, played, status)
+        if played and (why or status.get(m["key"], {}).get("live_why")):
+            dirty = note_live_why(status, m["key"], why) or dirty        # the row says what is missing
         if not has_cam and live is None: continue
         if not played and live is None: continue
         if os.path.exists(os.path.join(ev_dir(ev), "matches", f"{m['key']}.json")): continue
@@ -1411,7 +1491,9 @@ def process_only():
                 os.environ["GPU_DEVICE"] = gpu         # this instance's card, whatever Admin's gpu_device says
             if tidy:
                 _tidy_claims(events); tidy = False
+            off = machine_paused()
             why = (paused_why() if PAUSED[0] else
+                   "paused on the Machines page" if off else
                    "no events followed" if not events else
                    f"no detector model ({MODEL})" if not os.path.exists(MODEL) else
                    f"{fails} failed matches in a row: paused until {time.strftime('%H:%M', time.localtime(pause_until))}"
@@ -1419,7 +1501,8 @@ def process_only():
             if why:
                 if why != waiting: log("waiting:", why)
                 waiting = why
-                proc_beat(state="unhealthy" if time.time() < pause_until else "waiting", note=why)
+                proc_beat(state="unhealthy" if time.time() < pause_until else "waiting", note=why,
+                          paused=bool(PAUSED[0] or off))    # (paused: the main worker doesn't count on this card)
                 if os.environ.get("ONCE") == "1": return
                 _sleep(30, events, why=f"waiting: {why}"); continue
             if waiting:
@@ -1520,8 +1603,11 @@ def load_config():
 
 
 def _conf_mtime():
-    try: return os.path.getmtime(WORKER_CONF)
-    except OSError: return None
+    out = []
+    for p in (WORKER_CONF, MACHINES_CONF):
+        try: out.append(os.path.getmtime(p))
+        except OSError: out.append(None)
+    return tuple(out)
 
 
 def _live_sig(events):
@@ -1562,19 +1648,21 @@ _TRACK_LOGGED = [None]
 
 
 _BEAT = {"reason": None, "thr": None}
-BEAT_S = 120
+_STATUS_LOCK = threading.Lock()
+STATUS_BEAT_S = 30                                     # (not BEAT_S: that is the claim + processor heartbeat, above)
 
 
 def status_beat(reason):
-    """DATA/worker-status.json {at, paused, reason, paused_by}: written every pass (every 30 s while waiting), so the web app can
-    say "processing is paused" / when the worker last checked in (GET app/v1/session -> processing).  A daemon thread
-    re-writes it every BEAT_S with the last reason, so an hour-long pass (a tracking backlog) never reads as stale."""
+    """DATA/worker-status.json {at, paused, reason, paused_by, tracks_here}: written every pass, so the web app can say
+    "processing is paused" / when the worker last checked in (GET app/v1/session -> processing).  A daemon thread re-writes
+    it every STATUS_BEAT_S with the last reason, so an hour-long pass (a tracking backlog) never reads as stale.
+    tracks_here false: tracking is left to the processors (delegating); null: not known yet."""
     _BEAT["reason"] = reason
     _status_write()
     if _BEAT["thr"] is None:
         def run():
             while True:
-                time.sleep(BEAT_S)
+                time.sleep(STATUS_BEAT_S)
                 _status_write()
         _BEAT["thr"] = threading.Thread(target=run, name="status-beat", daemon=True)
         _BEAT["thr"].start()
@@ -1585,10 +1673,12 @@ def paused_why():
 
 
 def _status_write():
-    r = _BEAT["reason"]
+    r, d = _BEAT["reason"], _DELEGATING[0]
     try:
-        jsave(os.path.join(DATA, "worker-status.json"), dict(at=time.time(), paused=r == "paused", reason=r,
-                                                             paused_by=PAUSED[1] if r == "paused" else None))
+        with _STATUS_LOCK:                             # (main loop + beat thread)
+            jsave(os.path.join(DATA, "worker-status.json"), dict(at=time.time(), paused=r == "paused", reason=r,
+                                                                 paused_by=PAUSED[1] if r == "paused" else None,
+                                                                 tracks_here=None if d is None else not d))
     except OSError:
         pass
 

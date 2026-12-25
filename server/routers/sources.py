@@ -13,13 +13,15 @@ Files (DATA = cfg.DATA):
   events/<ev>/calib_wizard/<target>.json, frames/*.jpg   wizard state / sample frames
   jobs/sources/<id>.json         job queue
 """
-import json, os, re, shutil, sys, time
+import json, os, re, shutil, time
+
+from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from .. import audit, db as DB
+from .. import audit, db as DB, readiness as RD
 from ..config import cfg
 from ..deps import User, require_role, valid_event
 from ..security import atomic_write_json
@@ -27,17 +29,7 @@ from .settings import tba_call, tba_key_or_409
 
 router = APIRouter(tags=["sources"])
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-for _p in (os.path.join(_HERE, "..", "..", "live"), "/srv/live", "/app/live"):
-    _p = os.path.normpath(_p)
-    if os.path.isdir(_p) and _p not in sys.path:
-        sys.path.append(_p)
-try:
-    import sources as SRC          # live/sources.py
-    import layout as LY            # live/layout.py
-except Exception as _e:            # pragma: no cover - only when the image lacks live/
-    SRC = LY = None
-    _IMPORT_ERR = repr(_e)
+SRC, LY = RD.SRC, RD.LY            # live/sources.py, live/layout.py (None when the image lacks live/)
 try:
     import videoplan as VP         # live/videoplan.py (stdlib at import): the per-match video plan
 except Exception:                  # pragma: no cover
@@ -113,9 +105,14 @@ class SourcePatch(BaseModel):
 
 
 @router.get("/events/{ev}/sources", summary="Video sources of an event (viewer+)")
-def list_sources(ev: str = Depends(valid_event), user: User = Depends(require_role("viewer"))):
+def list_sources(ev: str = Depends(valid_event), user: User = Depends(require_role("viewer")), db=Depends(DB.get_db)):
+    """Each livestream carries `setup` {state: ok | waiting | warn | bad, detail, href, action, needed}: can its matches
+    be tracked, what is missing and what happens by itself (server/readiness.py); needed false = its matches are tracked
+    from another video anyway.  `camera` {file, auto, checked_at, checked_by, accepted_at, accepted_by, verdict,
+    can_undo}: the camera in use; auto without checked_at = set up automatically, not checked by a person yet."""
     S, L = _mods()
     doc = _doc(ev)
+    row = db.execute("SELECT * FROM events WHERE key=?", (ev,)).fetchone()
     lay = _layout_doc(ev) or {}
     for s in doc.get("sources", []):
         s["has_layout"] = s["id"] in (lay.get("sources") or {})
@@ -131,11 +128,12 @@ def list_sources(ev: str = Depends(valid_event), user: User = Depends(require_ro
                 a = None
             if a: s["auto_setup"] = _auto_brief(a)
             if not a or not (a.get("running") or a.get("status") in ("ok", "no_camera")):
-                k, why = S.setup_ready(ev, s)
+                k, why = S.setup_ready(ev, s, RD.live_root())
                 s["auto_ready"] = dict(media=k, why=why)
-            c = S.stream_calibration(_evd(ev), s["id"])
-            s["calibration"] = os.path.basename(c) if c else None
-    st = _stream_source(doc)
+            s["camera"] = S.auto_camera(_evd(ev), s["id"])
+            s["calibration"] = (s["camera"] or {}).get("file")
+            if s["kind"] == "livestream": s["setup"] = RD.source_setup(ev, doc, s, row)
+    st = RD.stream_now(ev, doc, row)
     return dict(event=ev, sources=doc.get("sources", []), discovered_at=doc.get("discovered_at"),
                 stream_source=st["id"] if st else None, stations=list(S.STATIONS),
                 roles=list(S.ROLES), kinds=L.KINDS, jobs_inline=S.vision_available(),
@@ -143,113 +141,44 @@ def list_sources(ev: str = Depends(valid_event), user: User = Depends(require_ro
                 livestream=S.livestream_url(doc), video_mode=S.video_mode(doc))
 
 
+# ------------------------------------------------------------------ ready?
+class Check(BaseModel):
+    key: str
+    label: str
+    state: Literal["ok", "waiting", "warn", "bad"] = Field(description="waiting = happens by itself; warn = works, worth a "
+                                                                       "look; bad = no tracking until somebody acts")
+    detail: str
+    href: str | None = Field(None, description="the page that fixes it")
+
+
+class Next(BaseModel):
+    text: str
+    detail: str
+    href: str | None = None
+    action: str | None = Field(None, description="button text for href")
+
+
+class ReadinessOut(BaseModel):
+    event: str
+    ready: bool = Field(description="a match played now is tracked (after the event: its matches were)")
+    headline: str = Field(description="one sentence: ready, what we wait for, or the one thing left to do")
+    next: Next | None = Field(description="what a person has to do first; with ready true: worth a look, not needed")
+    checks: list[Check]
+    phase: Literal["before", "on", "after"] = Field(description="on = the days the recorder records (event dates +- 1 day)")
+    at: float
+
+
+@router.get("/events/{ev}/readiness", response_model=ReadinessOut, summary="Is this competition ready, or what is missing? (viewer+)")
+def get_readiness(ev: str = Depends(valid_event), user: User = Depends(require_role("viewer")), db=Depends(DB.get_db)):
+    """The whole chain from the server's tracker to today's stream, its recorder and its camera, checked with the
+    tracker's own rule (live/liveingest.py trackable): `ready`, or `next` = the one thing left.  See server/readiness.py."""
+    return RD.readiness(db, ev)
+
+
 # ------------------------------------------------------------------ match video mode
 class VideoModeIn(BaseModel):
     video_mode: str = Field(..., description="auto = per-match uploads + livestream | livestream = livestream only "
                                              "(TBA gives the match list; no upload is looked up)")
-
-
-def _stream_source(doc):
-    """The livestream source the recorder records first (liveingest.live_sources order, without dates)."""
-    ls = [s for s in doc.get("sources", []) if s.get("kind") == "livestream" and s.get("url") and s.get("enabled", True)]
-    ls.sort(key=lambda s: (not (s.get("primary") or s.get("role") == "wide"), s.get("origin") != "admin"))
-    return ls[0] if ls else None
-
-
-def _live_status(ev):
-    try:
-        st = json.load(open(os.path.join(_evd(ev), "livestream.json")))
-    except (OSError, ValueError):
-        return None
-    st["age_s"] = round(time.time() - float(st.get("updated") or 0), 1)
-    return st
-
-
-def _readiness(ev, doc):
-    """Checklist for livestream-only mode: stream source, recorder, layout field box, calibration, TBA matches.
-    Each item {key, label, state: ok | warn | bad, detail, tab}."""
-    out = []
-    add = lambda key, label, state, detail, tab=None: out.append(dict(key=key, label=label, state=state, detail=detail, tab=tab))
-    src = _stream_source(doc)
-    if src is None:
-        add("source", "Livestream source", "bad", "add the event's livestream URL (YouTube / Twitch) below", "sources")
-    else:
-        S_, _ = _mods()
-        feed = S_.dynamic_on(src)                 # a program feed tracked from every camera is a tracked stream too
-        tracked = src.get("primary") or src.get("role") == "wide" or feed
-        add("source", "Livestream source", "ok" if tracked else "warn",
-            (src.get("label") or src.get("url") or src["id"]) + (" · program feed: robots tracked from every camera" if feed
-             else "" if tracked else " · set its camera role to wide (or mark it Tracked) so it is the stream that is calibrated"),
-            "sources")
-    st = _live_status(ev)
-    if src is None:
-        pass
-    elif not st:
-        add("recorder", "Recorder", "bad", "no status from the recorder service (is the `recorder` container running?)")
-    else:
-        stale = st["age_s"] > LIVE_STALE_S
-        state = st.get("state")
-        if stale and state in ("recording", "waiting", "starting"):
-            add("recorder", "Recorder", "bad", f"not reporting for {st['age_s']:.0f} s (is the `recorder` container running?)")
-        elif state == "recording":
-            b = st.get("behind_live_s")
-            add("recorder", "Recorder", "ok", "recording" + (f", {b:.0f} s behind live" if isinstance(b, (int, float)) else ""))
-        elif state in ("waiting", "starting", "idle", "stream_over"):
-            add("recorder", "Recorder", "warn", st.get("message") or state.replace("_", " "))
-        else:
-            add("recorder", "Recorder", "bad", st.get("message") or str(state))
-    lay = (_layout_doc(ev) or {}).get("sources") or {}
-    sid = src["id"] if src else None
-    regs = {r.get("kind") for r in (lay.get(sid) or {}).get("regions", [])} if sid else set()
-    if sid:
-        if regs & {"field", "overhead"}:
-            add("layout", "Layout: field box", "ok", "drawn")
-        else:
-            add("layout", "Layout: field box", "bad", "draw the field box on a frame of the stream", "layout")
-        add("clock", "Layout: clock box", "ok" if "clock" in regs else "warn",
-            "drawn" if "clock" in regs else "optional: the analyser looks for the FIRST overlay clock at its usual place", "layout")
-        cam = None
-        for d in _event_dirs(ev):
-            if os.path.exists(os.path.join(d, f"camera_{sid}.json")): cam = f"camera_{sid}.json"; break
-            p = os.path.join(d, "camera.json")
-            if os.path.exists(p):
-                try:
-                    if (json.load(open(p)) or {}).get("source") == sid: cam = "camera.json"; break
-                except (OSError, ValueError):
-                    pass
-        if cam:
-            add("calibration", "Calibration", "ok", f"stream camera calibrated ({cam})")
-        else:
-            other = os.path.exists(os.path.join(_evd(ev), "camera.json"))
-            S, _ = _mods()
-            a = S.auto_state(_evd(ev), sid, cfg.DATA) if src.get("kind") in S.AUTO_KINDS else None
-            if a and a.get("running"):
-                hint = "being set up automatically from the recording"
-            elif a and a.get("status") == "ok":
-                hint = "an automatic set-up is ready: check it and Accept it on the stream's card"
-            elif a and a.get("status") == "no_camera":
-                hint = f"automatic set-up: {a.get('message') or 'no fixed camera found'} · calibrate by hand (Field setup)"
-            else:
-                hint = "calibrate the stream camera (Field setup on its card)"
-            add("calibration", "Calibration", "bad", hint + (" · camera.json was made on another video" if other else ""), "calib")
-    try:
-        sj = json.load(open(os.path.join(cfg.DATA, "site", "api", ev, "event.json")))
-        ms = sj.get("matches") or []
-        add("tba", "TBA match list", "ok" if ms else "warn",
-            f"{len(ms)} match{'es' if len(ms) != 1 else ''} listed" if ms else
-            "no matches on TBA yet: matches found on the stream are added from its overlay")
-    except (OSError, ValueError):
-        add("tba", "TBA match list", "warn", "no site data yet (the worker builds it on its next poll)")
-    return out
-
-
-def _event_dirs(ev):
-    """The data dir first (cfg.DATA), then the repo's shipped events/<ev>/ (like _calib_status)."""
-    _, L = _mods()
-    try:
-        return [_evd(ev)] + list(L.event_dirs(ev))[1:]
-    except Exception:
-        return [_evd(ev)]
 
 
 OFFSEASON_TYPES = {99: "offseason", 100: "preseason"}       # TBA event_type
@@ -290,16 +219,17 @@ def _suggest_mode(ev, db):
 def get_video_mode(ev: str = Depends(valid_event), user: User = Depends(require_role("viewer")), db=Depends(DB.get_db)):
     """video_mode: auto (per-match uploads, plus the livestream clip when the stream is trackable) or livestream
     (offseason: TBA gives the match list; every match is tracked from the recorded livestream, never an upload).
-    checks: what livestream-only mode needs (stream source, recorder, layout field box, calibration, TBA).
+    checks: GET .../readiness checks.
     suggested / suggested_why: the default the Video page offers (livestream for an offseason event without
     match videos on TBA); chosen: an admin has set the mode (else the event runs on the default, auto)."""
     S, _ = _mods()
     doc = _doc(ev)
-    src = _stream_source(doc)
+    row = db.execute("SELECT * FROM events WHERE key=?", (ev,)).fetchone()
+    src = RD.stream_now(ev, doc, row)
     sug, why = _suggest_mode(ev, db)
     return dict(event=ev, video_mode=S.video_mode(doc), modes=list(S.VIDEO_MODES), at=doc.get("video_mode_at"),
                 by=doc.get("video_mode_by"), chosen=bool(doc.get("video_mode_at")), suggested=sug, suggested_why=why,
-                stream_source=src["id"] if src else None, checks=_readiness(ev, doc))
+                stream_source=src["id"] if src else None, checks=RD.readiness(db, ev, row)["checks"])
 
 
 @router.put("/events/{ev}/video-mode", summary="Set the match video mode (admin)")
@@ -460,7 +390,7 @@ def frame_jpg(sid: str, ev: str = Depends(valid_event), user: User = Depends(req
 # ------------------------------------------------------------------ automatic set-up of a stream (live/sources.py)
 AUTO_BRIEF = ("status", "at", "message", "media", "media_kind", "program_feed", "feed", "fixed", "scoreboard", "clock",
               "field", "graphics", "vs_saved", "accepted_at", "accepted_by", "accepted_file", "running", "job", "W", "H",
-              "seconds", "auto", "last_error")
+              "seconds", "auto", "last_error", "accepted_auto", "checked_at", "checked_by", "undone_at", "undone_by", "clip_try")
 
 
 def _auto_brief(a):
@@ -492,7 +422,7 @@ def auto_setup_state(sid: str, ev: str = Depends(valid_event), user: User = Depe
     S, _ = _mods()
     _auto_source(ev, sid)
     a = S.auto_state(_evd(ev), sid, cfg.DATA)
-    kind, why = S.setup_ready(ev, S.get(_doc(ev), sid))
+    kind, why = S.setup_ready(ev, S.get(_doc(ev), sid), RD.live_root())
     return dict(event=ev, source=sid, auto_setup=_auto_brief(a) if a else None, ready=dict(media=kind, why=why))
 
 
@@ -505,7 +435,7 @@ def auto_setup_run(sid: str, ev: str = Depends(valid_event), user: User = Depend
     a = S.auto_state(_evd(ev), sid, cfg.DATA)
     if a and a.get("running"):
         raise HTTPException(409, "an automatic set-up of this stream is already running")
-    kind, why = S.setup_ready(ev, s)
+    kind, why = S.setup_ready(ev, s, RD.live_root())
     if kind is None:
         raise HTTPException(409, f"{why}: the stream sets itself up once the recorder has a few minutes of it")
     j = S.submit_auto_setup(cfg.DATA, ev, sid, by=user.display_name or f"Teammate #{user.id}", inline=False)
@@ -548,6 +478,39 @@ def auto_setup_accept(sid: str, request: Request, ev: str = Depends(valid_event)
         audit.record(db, request, user, "sources.auto_setup_accept", sid, ev,
                      {"camera": os.path.basename(before) if before else None}, out)
     return dict(out, auto_setup=_auto_brief(S.auto_state(_evd(ev), sid, cfg.DATA) or {}))
+
+
+@router.post("/events/{ev}/sources/{sid}/auto-setup/confirm", summary="A person checked the automatic set-up in use (admin)")
+def auto_setup_confirm(sid: str, request: Request, ev: str = Depends(valid_event), user: User = Depends(require_role("admin")),
+                       db=Depends(DB.get_db)):
+    """"Looks right": the camera that was accepted by itself (a "good" result; Admin option auto_accept) is no longer
+    labelled "not checked by a person yet", and no later automatic run replaces it."""
+    S, _ = _mods()
+    _auto_source(ev, sid)
+    try:
+        cam = S.confirm_auto(_evd(ev), sid, user.display_name or f"Teammate #{user.id}")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    with DB.tx(db):
+        audit.record(db, request, user, "sources.auto_setup_confirm", sid, ev, None, {"camera": cam["file"]})
+    return dict(camera=cam, auto_setup=_auto_brief(S.auto_state(_evd(ev), sid, cfg.DATA) or {}))
+
+
+@router.post("/events/{ev}/sources/{sid}/auto-setup/undo", summary="Take the accepted automatic set-up back (admin)")
+def auto_setup_undo(sid: str, request: Request, ev: str = Depends(valid_event), user: User = Depends(require_role("admin")),
+                    db=Depends(DB.get_db)):
+    """Puts the camera, boxes, view and carried pose back to what they were before the automatic set-up (or none: the
+    stream isn't tracked then).  Its result stays as a candidate to accept by hand; it isn't accepted by itself again.
+    Matches tracked with it keep their results."""
+    S, _ = _mods()
+    _auto_source(ev, sid)
+    try:
+        out = S.undo_auto(_evd(ev), sid, user.display_name or f"Teammate #{user.id}")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    with DB.tx(db):
+        audit.record(db, request, user, "sources.auto_setup_undo", sid, ev, None, out)
+    return dict(out, in_use=S.auto_camera(_evd(ev), sid), auto_setup=_auto_brief(S.auto_state(_evd(ev), sid, cfg.DATA) or {}))
 
 
 # ------------------------------------------------------------------ layout
@@ -631,9 +594,9 @@ def suggest(sid: str, body: dict = Body(default={}), ev: str = Depends(valid_eve
 
 
 # ------------------------------------------------------------------ calibration
-def _calib_status(ev, target):
+def _calib_status(ev, target, name=None):
     _, L = _mods()
-    name = "camera.json" if target == "overhead" else f"{target}.json"
+    name = name or ("camera.json" if target == "overhead" else f"{target}.json")
     out = dict(target=target, file=name, saved=False)
     for d, where in ((_evd(ev), "data"), *[(x, "repo") for x in L.event_dirs(ev)[1:]]):
         p = os.path.join(d, name)
@@ -731,9 +694,20 @@ class CalibAcceptIn(BaseModel):
     force: StrictBool = Field(False, description="save a fit whose verdict is bad (the page asks first; audited)")
 
 
+def _camera_source(p):
+    """The source a saved camera file was calibrated on, or None."""
+    try:
+        return (json.load(open(p)) or {}).get("source")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 @router.post("/events/{ev}/calibration/{target}/accept", summary="Save the fitted camera for the pipeline (admin)")
 def calib_accept(target: str, request: Request, body: CalibAcceptIn | None = None, ev: str = Depends(valid_event),
                  user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
+    """overhead: saved for the video it was made on (`file`, `source`): a livestream's goes to camera.json when that is
+    free or its own, else to camera_<sid>.json, so calibrating a second video never replaces the first one's camera.  A
+    livestream without a field box gets one from the fitted camera (field_box_added): the tracker needs both."""
     _target(target)
     w = os.path.join(_evd(ev), "calib_wizard", f"{target}.json")
     try:
@@ -750,12 +724,23 @@ def calib_accept(target: str, request: Request, body: CalibAcceptIn | None = Non
     if verdict == "bad" and not force:
         raise HTTPException(409, "This fit can't be trusted (its check says bad): calibrate by hand, or confirm "
                                  "Save anyway.")
-    name = "camera.json" if target == "overhead" else f"{target}.json"
-    dst = os.path.join(_evd(ev), name)
+    S, _ = _mods()
+    evd, ts, by = _evd(ev), int(time.time()), user.display_name or f"Teammate #{user.id}"    # never the username (it can be a credential)
+    name, sid, box = "camera.json" if target == "overhead" else f"{target}.json", st.get("source"), False
+    if target == "overhead":
+        # every video keeps its own camera: a stream's goes where the tracker looks for it (never over the uploads'
+        # camera), and a stream's camera.json moves to its own name before the uploads' takes its place
+        doc = _doc(ev)
+        old = _camera_source(os.path.join(evd, name))
+        if (S.get(doc, sid) or {}).get("kind") in S.AUTO_KINDS:
+            name = S.accept_target(evd, sid)
+        elif old and old != sid and (S.get(doc, old) or {}).get("kind") in S.AUTO_KINDS:
+            mine = os.path.join(evd, f"camera_{old}.json")
+            if not os.path.exists(mine): shutil.copy2(os.path.join(evd, name), mine)
+    dst = os.path.join(evd, name)
     if os.path.exists(dst):
-        shutil.copy2(dst, f"{dst}.bak-{int(time.time())}")
-    cam = dict(cam); cam.setdefault("calib", {})["accepted_by"] = user.display_name or f"Teammate #{user.id}"   # never the username (it can be a credential)
-    cam["calib"]["accepted_at"] = time.time()
+        shutil.copy2(dst, f"{dst}.bak-{ts}")
+    cam = dict(cam, calib=dict(cam.get("calib") or {}, accepted_by=by, accepted_at=time.time()))
     cam["calib"]["verdict"] = verdict
     atomic_write_json(dst, cam)
     if verdict == "bad":
@@ -764,54 +749,25 @@ def calib_accept(target: str, request: Request, body: CalibAcceptIn | None = Non
                          {"verdict": verdict, "reasons": [r.get("text") for r in (st.get("report") or {})
                                                           .get("verdict_reasons", []) if isinstance(r, dict)][:6]})
     if target == "overhead":
-        # the worker starts each match from the last verified pose: a new calibration replaces it
-        pl = os.path.join(_evd(ev), "pose_latest.json")
-        if os.path.exists(pl):
-            os.replace(pl, f"{pl}.bak-{int(time.time())}")
-    if target == "overhead" and st.get("source"):
+        # the worker starts each match from the last verified pose of that camera: a new calibration replaces it
+        for f in S.poses(sid, name):
+            pl = os.path.join(evd, f)
+            if os.path.exists(pl):
+                os.replace(pl, f"{pl}.bak-{ts}")
+        if (S.get(doc, sid) or {}).get("kind") == "livestream":
+            box = S.box_from_camera(evd, sid, cam, by)       # a stream without a field box isn't tracked
+    if target == "overhead" and sid:
         # the accepted camera's view (the wizard's median frame) -> view_<source>.png: a program feed is tracked only
         # while this view is on air (liveingest.stream_view_ref); the wizard's own plate changes with every Detect
         plate = os.path.join(_evd(ev), "frames", "calib_overhead_plate.png")
         if os.path.exists(plate):
-            shutil.copy2(plate, os.path.join(_evd(ev), f"view_{st['source']}.png"))
+            shutil.copy2(plate, os.path.join(evd, f"view_{sid}.png"))
     st["accepted_at"] = time.time()
     atomic_write_json(w, st)
-    return _calib_status(ev, target)
+    return dict(_calib_status(ev, target, name), source=sid, field_box_added=box)
 
 
 # ------------------------------------------------------------------ livestream recorder
-LIVE_STALE_S = 60      # the recorder service rewrites the status every ~10 s
-LIVE_BUSY_MAX_S = 300  # ... or says it's busy (a stream-link check, expect_next_s) for up to this long
-LIVE_FIRST_S = 90      # no heartbeat this long after the api started (a fresh stack still starting) = not running
-_API_STARTED = time.time()
-NOT_RUNNING = "The recorder service isn't running: start the recorder container (docker compose up -d recorder)."
-
-
-def _live_limit(st):
-    """Seconds without a write before a recorder file is stale: LIVE_STALE_S, plus the busy time it announced."""
-    try:
-        busy = min(LIVE_BUSY_MAX_S, max(0.0, float(st.get("expect_next_s") or 0)))
-    except (TypeError, ValueError):
-        busy = 0.0
-    return LIVE_STALE_S + busy
-
-
-def _recorder_beat(now):
-    """The recorder service's heartbeat (DATA/recorder-status.json, written every loop by live/liveingest.py) ->
-    (beat dict | None, fresh: bool).  A clean stop writes stopped: true."""
-    try:
-        hb = json.load(open(os.path.join(cfg.DATA, "recorder-status.json")))
-        at = float(hb.get("at") or 0)
-    except (OSError, ValueError, TypeError, AttributeError):
-        return None, False
-    return hb, at > 0 and not hb.get("stopped") and now - at <= _live_limit(hb)
-
-
-def _ago(s):
-    s = max(0, int(s))
-    return f"{s} s" if s < 90 else f"{round(s / 60)} min" if s < 5400 else f"{s / 3600:.1f} h"
-
-
 @router.get("/events/{ev}/livestream", summary="Livestream recorder status (viewer+)")
 def livestream_status(ev: str = Depends(valid_event), user: User = Depends(require_role("viewer"))):
     """What the recorder service (compose service `recorder`, live/liveingest.py) is doing for this event:
@@ -822,59 +778,7 @@ def livestream_status(ev: str = Depends(valid_event), user: User = Depends(requi
     No file yet: starting while the service's heartbeat (DATA/recorder-status.json) is fresh (it picks the stream
     up on its next loop), else not_running.  stale: no write for 60 s plus the time the service said it would be
     busy (expect_next_s: a slow stream-link check)."""
-    now = time.time()
-    st = None
-    try:
-        st = json.load(open(os.path.join(_evd(ev), "livestream.json")))
-    except (OSError, ValueError):
-        pass
-    configured = None
-    if SRC is not None:
-        try:
-            configured = SRC.livestream_url(_doc(ev))
-        except Exception:
-            configured = None
-    hb, hb_ok = _recorder_beat(now)
-    seen = float(hb.get("at") or 0) or None if hb else None
-    if not isinstance(st, dict) or not st:
-        if not configured:
-            return dict(event=ev, state="no_source", configured_url=None, stale=True,
-                        message="no enabled livestream source (add one on the Video page)")
-        out = dict(event=ev, configured_url=configured, stale=False, recorder_seen=seen)
-        evs = hb.get("events") if hb_ok else None
-        try:
-            conf_at = os.path.getmtime(cfg.WORKER_CONF)
-        except OSError:
-            conf_at = 0.0
-        try:                                           # the service read the current config, which doesn't follow ev
-            unfollowed = hb_ok and isinstance(evs, list) and ev not in evs and float(hb.get("events_at") or 0) > conf_at
-        except (TypeError, ValueError):
-            unfollowed = False
-        if unfollowed:
-            return dict(out, state="idle", message="The recorder records followed competitions only, and this one "
-                                                   "isn't followed.")
-        if hb_ok and hb.get("error"):
-            return dict(out, state="error", updated=seen, age_s=round(now - seen, 1),
-                        message=f"The recorder service is running but failing ({str(hb['error'])[:160]}): see "
-                                "docker compose logs recorder.")
-        if hb_ok:
-            return dict(out, state="starting", updated=seen, age_s=round(now - seen, 1),
-                        message="The recorder picks up this stream within a few seconds.")
-        if hb is None and now - _API_STARTED < LIVE_FIRST_S:
-            return dict(out, state="starting", message="The recorder service is starting.")
-        return dict(out, state="not_running", stale=True, message=NOT_RUNNING)
-    age = now - float(st.get("updated") or 0)
-    st.update(event=ev, configured_url=configured, age_s=round(age, 1), stale=age > _live_limit(st), recorder_seen=seen)
-    if st.get("state") == "stopped" and not hb_ok:
-        # the service stopped cleanly (its last word for this stream): it isn't recording anything now
-        st.update(state="not_running", service_state="stopped", stale=True, message=NOT_RUNNING)
-    elif st["stale"] and st.get("state") in ("recording", "waiting", "starting"):
-        err = f" (its last error: {str(hb['error'])[:120]})" if hb_ok and hb.get("error") else ""
-        st["message"] = (f"the recorder service is running but hasn't reported this stream for {_ago(age)}{err}: see "
-                         "docker compose logs recorder" if hb_ok else
-                         f"recorder service not reporting for {_ago(age)}: start the recorder container "
-                         "(docker compose up -d recorder)")
-    return st
+    return RD.recorder_status(ev)
 
 
 # ------------------------------------------------------------------ per-match video plan (live/videoplan.py)

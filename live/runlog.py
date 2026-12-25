@@ -33,6 +33,8 @@ _SECRETS = set()               # exact strings (the TBA key), >= 8 chars
 _PARAM = re.compile(r"(?i)(?<![A-Za-z0-9_])((?:api[_-]?|access[_-]?|auth[_-]?|x-tba-auth)?(?:key|token|sig|signature|auth|authkey|password|passwd|secret))(\s*[=:]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s&\"',;)\]}]+)")
 _BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}")
 _WEBHOOK = re.compile(r"(?i)https?://[a-z0-9.-]*discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\S+")
+# machine tokens (csm_...) and one-time keys (XXXX-XXXX-XXXX-XXXX, M-...): _opaque would take some for joined words
+_MACHINE = re.compile(r"\bcsm_[A-Za-z0-9_-]{8,}|\b(?:M-)?(?:[0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4}\b")
 _OPAQUE = re.compile(r"(?<![A-Za-z0-9_+=-])[A-Za-z0-9_+=-]{32,}(?![A-Za-z0-9_+=-])")
 _URLUSER = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
 
@@ -56,6 +58,7 @@ def redact(s):
         if x in s: s = s.replace(x, "[redacted]")
     s = _WEBHOOK.sub("[webhook redacted]", s)
     s = _URLUSER.sub(r"\1[redacted]@", s)
+    s = _MACHINE.sub("[redacted]", s)
     s = _BEARER.sub(lambda m: m.group(1) + " [redacted]", s)
     s = _PARAM.sub(lambda m: m.group(1) + m.group(2) + "[redacted]", s)
     return _OPAQUE.sub(_opaque, s)

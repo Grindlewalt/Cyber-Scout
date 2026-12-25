@@ -1416,6 +1416,20 @@ def job_plan(data, ev, p, log=print):
     return dict(checked=len(done), summary=plan["summary"])
 
 
+def add_webcasts(ev_dir, ev, event):
+    """TBA's webcasts -> livestream sources right when a competition is followed, so the first page that asks already
+    names the stream (stdlib, no network).  The worker's own discovery pass still runs: discovered_at isn't touched.
+    -> how many streams TBA lists."""
+    found = discover(ev, event, [], full=False)
+    if found:
+        d = load(ev_dir); at = d.get("discovered_at")
+        d = merge(d, found)
+        if at: d["discovered_at"] = at
+        else: d.pop("discovered_at", None)
+        save(ev_dir, d)
+    return len(found)
+
+
 def auto_discover(data, ev, event, matches, max_age=6 * 3600, live_max_age=1200, log=print, meta_fn=oembed):
     """Worker (every poll, throttled): run TBA discovery on its own -- event webcasts become livestream
     sources and new per-match uploads are titled -- when sources.json was never discovered or is older than
@@ -1472,7 +1486,10 @@ def job_index_playlist(data, ev, p, log=print):
 #   DATA/events/<ev>/auto_setup/<sid>/  state.json  camera_<sid>.json  layout.json  view_<sid>.png  overlay.jpg
 #                                       auto_setup.json (dynpose report)  job.json (the latest job)
 # The Video page shows it on the stream's card (projected field on the camera's picture) with one-click Accept
-# (accept_auto: camera + layout + view_<sid>.png, like the wizard's accept).  `program_feed` is written to the
+# (accept_auto: camera + layout + view_<sid>.png, like the wizard's accept).  A result whose own check says "good" is
+# accepted by the sweep itself (option auto_accept, default on): the camera file says so (calib.accepted_auto), it is
+# shown as "not checked by a person yet" until someone confirms it (confirm_auto) and can be taken back (undo_auto).
+# "check" / "bad" always wait for a person.  `program_feed` is written to the
 # source at once (a detection, not a setting); `dynamic` (null = auto) follows it unless an admin forced it.
 AUTO_SETUP = os.environ.get("AUTO_SETUP", "1") != "0"           # 0 = no automatic runs (the button still works)
 AUTO_SETUP_POLL = float(os.environ.get("AUTO_SETUP_POLL", "60"))
@@ -1619,32 +1636,103 @@ def accept_target(ev_dir, sid):
 AUTO_KINDS_LAYOUT = ("scoreboard", "mask", "clock", "field")    # what an accepted auto set-up replaces in layout.json
 
 
-def accept_auto(ev_dir, sid, by=None, now=None):
+AUTO_BY = "automatic set-up"
+
+
+def auto_accept_on(data):
+    """The admin's option "accept a good automatic set-up by itself" (worker.json options.auto_accept): on unless
+    it was turned off."""
+    o = _jread(os.path.join(data, "config", "worker.json"), {})
+    o = o.get("options") if isinstance(o, dict) else None
+    return not (isinstance(o, dict) and o.get("auto_accept") is False)
+
+
+def camera_calib(path):
+    """The "calib" notes of a saved camera file, {} when there are none."""
+    c = (_jread(path, {}) if path else None) or {}
+    c = c.get("calib") if isinstance(c, dict) else None
+    return c if isinstance(c, dict) else {}
+
+
+def auto_camera(ev_dir, sid):
+    """Who set up the camera this source is tracked with -> None (no camera) or {file, auto: accepted by itself,
+    checked_at / checked_by: a person looked at it since, accepted_at, accepted_by, verdict, can_undo}."""
+    p = stream_calibration(ev_dir, sid)
+    if not p: return None
+    c = camera_calib(p)
+    return dict(file=os.path.basename(p), auto=bool(c.get("accepted_auto")), can_undo=bool(c.get("undo_ts")),
+                **{k: c.get(k) for k in ("accepted_at", "accepted_by", "checked_at", "checked_by", "verdict")})
+
+
+def auto_accept_due(ev_dir, sid, st):
+    """May this auto set-up result be accepted without a person?  Only a "good" one nobody took back before, and only
+    where there is no camera yet or one that was itself accepted automatically and not checked by anyone."""
+    if st.get("status") != "ok" or st.get("accepted_at") or st.get("undone_at"): return False
+    if (st.get("fixed") or {}).get("verdict") != "good": return False
+    c = auto_camera(ev_dir, sid)
+    return c is None or (c["auto"] and not c["checked_at"])
+
+
+def _wjson(p, obj):
+    tmp = f"{p}.tmp{os.getpid()}"
+    with open(tmp, "w") as f: json.dump(obj, f, indent=1)
+    os.replace(tmp, p)
+
+
+def poses(sid, name):
+    """The carried poses that belong to a source's camera file (the worker starts each match from them)."""
+    return [f"pose_latest_{sid}.json"] + (["pose_latest.json"] if name == "camera.json" else [])
+
+
+def box_from_camera(ev_dir, sid, cam, by=None, now=None):
+    """The field box of a stream calibrated by hand: without a field / overhead box the tracker ignores its clips
+    (liveingest.trackable), and the fitted camera already knows where the field is (field_roi).  A box somebody drew
+    stays.  -> True when it was added."""
+    roi, W, H = cam.get("field_roi"), cam.get("W"), cam.get("H")
+    if not (roi and W and H): return False
+    lp = os.path.join(ev_dir, "layout.json")
+    lay = _jread(lp) or {"version": 1, "sources": {}}
+    old = (lay.get("sources") or {}).get(sid) or {}
+    regs = [r for r in old.get("regions") or [] if not (r.get("suggested") and r.get("kind") == "field")]
+    if any(r.get("kind") in ("field", "overhead") and not r.get("suggested") for r in regs): return False
+    LW, LH = old.get("W") or W, old.get("H") or H
+    box = [min(max(0, round(v * k)), m) for v, k, m in zip(roi, (LW / W, LH / H) * 2, (LW, LH) * 2)]
+    if box[2] - box[0] < 2 or box[3] - box[1] < 2: return False
+    src = get(load(ev_dir), sid) or {}
+    lay.setdefault("sources", {})[sid] = dict(old, W=LW, H=LH, role=src.get("role") or old.get("role"), updated_at=now or time.time(),
+                                              updated_by=by, regions=regs + [dict(id="ffit", kind="field", label="Field area", box=box)])
+    if src.get("primary") or not lay.get("processing_source"): lay["processing_source"] = sid
+    os.makedirs(ev_dir, exist_ok=True)
+    _wjson(lp, lay)
+    return True
+
+
+def accept_auto(ev_dir, sid, by=None, now=None, auto=False):
     """Video page "Accept" of an auto set-up candidate (stdlib: the API runs it): the camera -> accept_target()
     (old file kept as .bak-<ts>; calib.accepted_by / accepted_at), its graphics / clock / field boxes -> this
     source in layout.json (the admin's station / inset boxes kept; old file kept as .bak-<ts>), the view reference
     -> view_<sid>.png, the carried pose (pose_latest_<sid>.json, + pose_latest.json for camera.json) moved aside.
+    auto: nobody looked at it (the sweep): marked in the camera file, and boxes a person drew are kept as they are.
     -> dict(camera=file, layout=True, view=file, at).  Raises ValueError when there is nothing to accept."""
     now = now or time.time()
     d = auto_dir(ev_dir, sid)
     st = _jread(os.path.join(d, "state.json"))
     cam = _jread(os.path.join(d, f"camera_{sid}.json"))
     if not st or cam is None: raise ValueError("no automatic set-up with a camera to accept: run it, or calibrate by hand")
-    ts = int(now)
-
-    def wjson(p, obj):
-        tmp = f"{p}.tmp{os.getpid()}"
-        with open(tmp, "w") as f: json.dump(obj, f, indent=1)
-        os.replace(tmp, p)
-
     name = accept_target(ev_dir, sid)
     dst = os.path.join(ev_dir, name)
-    if os.path.exists(dst): shutil_copy(dst, f"{dst}.bak-{ts}")
-    cam = dict(cam, source=sid, which="overhead")
-    cam.setdefault("calib", {})
-    cam["calib"].update(accepted_by=by, accepted_at=now, method=cam["calib"].get("method") or "dynpose auto_setup")
-    wjson(dst, cam)
-    for pl in [f"pose_latest_{sid}.json"] + (["pose_latest.json"] if name == "camera.json" else []):
+    # undo_ts: the .bak-<ts> files hold what was there before any automatic set-up, so a second automatic one (from a
+    # match clip) keeps the first one's
+    old_c = camera_calib(dst)
+    ts0 = old_c.get("undo_ts") if old_c.get("accepted_auto") and not old_c.get("checked_at") else None
+    ts = ts0 or int(now)
+    keep = lambda p: shutil_copy(p, f"{p}.bak-{ts}") if ts0 is None and os.path.exists(p) else None
+    keep(dst)
+    cam = dict(cam, source=sid, which="overhead", calib=dict(cam.get("calib") or {}))
+    cam["calib"].update(accepted_by=by, accepted_at=now, method=cam["calib"].get("method") or "dynpose auto_setup",
+                        accepted_auto=bool(auto), undo_ts=ts)
+    _wjson(dst, cam)
+    for pl in poses(sid, name):
         p = os.path.join(ev_dir, pl)
         if os.path.exists(p): os.replace(p, f"{p}.bak-{ts}")
     # layout: this source's boxes from the candidate
@@ -1652,27 +1740,86 @@ def accept_auto(ev_dir, sid, by=None, now=None):
     lp = os.path.join(ev_dir, "layout.json")
     lay = _jread(lp) or {"version": 1, "sources": {}}
     if lay_c:
-        if os.path.exists(lp): shutil_copy(lp, f"{lp}.bak-{ts}")
+        keep(lp)
         old = (lay.get("sources") or {}).get(sid) or {}
         W, H = lay_c.get("W") or 1920, lay_c.get("H") or 1080
         sx, sy = W / (old.get("W") or W), H / (old.get("H") or H)
         kept = [dict(r, box=[r["box"][0] * sx, r["box"][1] * sy, r["box"][2] * sx, r["box"][3] * sy])
-                for r in old.get("regions") or [] if r.get("kind") not in AUTO_KINDS_LAYOUT]
-        regs = [dict(r, suggested=False) for r in lay_c.get("regions") or []] + kept
+                for r in old.get("regions") or [] if r.get("kind") not in AUTO_KINDS_LAYOUT or
+                (auto and not old.get("from_auto_setup") and not r.get("suggested"))]
+        drawn = {r.get("kind") for r in kept if not r.get("suggested")}
+        if "overhead" in drawn: drawn.add("field")
+        regs = [dict(r, suggested=False) for r in lay_c.get("regions") or [] if r.get("kind") not in drawn] + kept
         doc = load(ev_dir); src = get(doc, sid) or {}
         lay.setdefault("sources", {})[sid] = dict(W=W, H=H, role=src.get("role") or old.get("role"), regions=regs,
                                                   frame=old.get("frame"), updated_at=now, updated_by=by,
                                                   from_auto_setup=st.get("at"))
         if src.get("primary") or not lay.get("processing_source") or lay.get("processing_source") == sid:
             lay["processing_source"] = sid
-        wjson(lp, lay)
+        _wjson(lp, lay)
     view = None
     vp = os.path.join(d, f"view_{sid}.png")
     if os.path.exists(vp):
-        view = f"view_{sid}.png"; shutil_copy(vp, os.path.join(ev_dir, view))
-    st.update(accepted_at=now, accepted_by=by, accepted_file=name)
-    wjson(os.path.join(d, "state.json"), st)
+        view = f"view_{sid}.png"; keep(os.path.join(ev_dir, view)); shutil_copy(vp, os.path.join(ev_dir, view))
+    for k in ("undone_at", "undone_by"): st.pop(k, None)
+    st.update(accepted_at=now, accepted_by=by, accepted_file=name, accepted_auto=bool(auto))
+    _wjson(os.path.join(d, "state.json"), st)
     return dict(camera=name, layout=bool(lay_c), view=view, at=now)
+
+
+def confirm_auto(ev_dir, sid, by=None, now=None):
+    """A person looked at a camera that was accepted automatically: the "not checked by a person yet" label goes and no
+    later automatic run replaces it."""
+    now = now or time.time()
+    p = stream_calibration(ev_dir, sid)
+    cam = _jread(p) if p else None
+    if not cam or not camera_calib(p).get("accepted_auto"): raise ValueError("no automatic set-up is in use for this stream")
+    cam["calib"].update(checked_at=now, checked_by=by)
+    _wjson(p, cam)
+    sp = os.path.join(auto_dir(ev_dir, sid), "state.json")
+    st = _jread(sp)
+    if st and st.get("accepted_at"):
+        st.update(checked_at=now, checked_by=by); _wjson(sp, st)
+    return auto_camera(ev_dir, sid)
+
+
+def undo_auto(ev_dir, sid, by=None, now=None):
+    """Take an accepted auto set-up back: the camera, boxes, view and carried pose from before it (or none).  The
+    result stays as a candidate, and is not accepted by itself again.  -> dict(camera: the file, restored: there was a
+    camera before).  ValueError when the camera in use didn't come from an automatic set-up."""
+    now = now or time.time()
+    p = stream_calibration(ev_dir, sid)
+    ts = camera_calib(p).get("undo_ts")
+    if not ts: raise ValueError("no automatic set-up is in use for this stream")
+    name = os.path.basename(p)
+
+    def back(f):
+        q = os.path.join(ev_dir, f)
+        if os.path.exists(f"{q}.bak-{ts}"): os.replace(f"{q}.bak-{ts}", q); return True
+        if os.path.exists(q): os.remove(q)
+        return False
+
+    lp = os.path.join(ev_dir, "layout.json")
+    lay = _jread(lp) or {}
+    cur = (lay.get("sources") or {}).get(sid)
+    if cur and cur.get("from_auto_setup"):              # else somebody saved these boxes since: theirs
+        was = _jread(f"{lp}.bak-{ts}") or {}
+        old = (was.get("sources") or {}).get(sid)
+        if old: lay["sources"][sid] = old
+        else: lay["sources"].pop(sid)
+        if lay.get("processing_source") == sid and was.get("processing_source") != sid:
+            lay.pop("processing_source")
+            if was.get("processing_source"): lay["processing_source"] = was["processing_source"]
+        _wjson(lp, lay)
+    restored = back(name)
+    for f in [f"view_{sid}.png"] + poses(sid, name): back(f)
+    d = auto_dir(ev_dir, sid)
+    st = _jread(os.path.join(d, "state.json"))
+    if st:
+        for k in ("accepted_at", "accepted_by", "accepted_file", "accepted_auto", "checked_at", "checked_by", "clip_try"): st.pop(k, None)
+        st.update(undone_at=now, undone_by=by)
+        _wjson(os.path.join(d, "state.json"), st)
+    return dict(camera=name, restored=restored, at=now)
 
 
 def shutil_copy(a, b):
@@ -1755,6 +1902,7 @@ def job_auto_setup(data, ev, p, log=print):
     d = auto_dir(evd, sid)
     os.makedirs(d, exist_ok=True)
     t0 = time.time()
+    prev = _jread(os.path.join(d, "state.json")) or {}
     try:
         s = _source(data, ev, sid)
         media, kind = setup_media(ev, s)
@@ -1782,15 +1930,25 @@ def job_auto_setup(data, ev, p, log=print):
                   scoreboard=rep.get("scoreboard"), clock=rep.get("clock"),
                   field=next((r["box"] for r in regs if r["kind"] == "field"), None), graphics=len(rep.get("overlays") or []),
                   pose=dict((k, (rep.get("pose") or {}).get(k)) for k in ("pose_ok", "shots", "n_cameras", "anchor_rms_px")),
-                  vs_saved=_vs_saved(evd, sid, su), by=p.get("_by"), auto=bool(p.get("auto")))
+                  vs_saved=_vs_saved(evd, sid, su), by=p.get("_by"), auto=bool(p.get("auto")),
+                  **{k: prev[k] for k in ("undone_at", "undone_by") if prev.get(k)})      # taken back once: never by itself again
+        doc = load(evd)
+        if get(doc, sid) is not None and st["program_feed"] is not None:
+            set_program_feed(doc, sid, rep.get("feed")); save(evd, doc)
+        if p.get("auto") and prev.get("accepted_auto") and prev.get("accepted_at") and not (
+                st["status"] == "ok" and (st["fixed"] or {}).get("verdict") == "good"):
+            # the second look (a match clip) at a set-up in use wasn't as good: it stays, with a note to check it
+            prev["clip_try"] = dict({k: st[k] for k in ("at", "status", "message", "media", "media_kind")},
+                                    verdict=(st["fixed"] or {}).get("verdict"))
+            _wjson(os.path.join(d, "state.json"), prev)
+            shutil.rmtree(tmp, ignore_errors=True)
+            log(f"{ev}: auto set-up of {sid} from {st['media']}: {st['status']} ({prev['clip_try']['verdict']}); the one in use stays")
+            return prev
         with open(os.path.join(tmp, "state.json"), "w") as f: json.dump(st, f, indent=1, default=float)
         if os.path.exists(os.path.join(d, "job.json")): shutil.copy2(os.path.join(d, "job.json"), os.path.join(tmp, "job.json"))
         old = d + ".old"
         shutil.rmtree(old, ignore_errors=True)
         os.replace(d, old); os.replace(tmp, d); shutil.rmtree(old, ignore_errors=True)
-        doc = load(evd)
-        if get(doc, sid) is not None and st["program_feed"] is not None:
-            set_program_feed(doc, sid, rep.get("feed")); save(evd, doc)
         log(f"{ev}: auto set-up of {sid}: {st['status']}{' (' + str(st['message']) + ')' if st['message'] else ''}, "
             f"program feed {st['program_feed']}, {st['seconds']} s")
         return st
@@ -1818,10 +1976,12 @@ def submit_auto_setup(data, ev, sid, by=None, auto=False, inline=None):
 
 def auto_setup_sweep(data, log=print, root=None):
     """Worker job thread, every AUTO_SETUP_POLL s: queue the auto set-up of the first enabled livestream / file
-    source that has a recording and no result yet -- or whose result came from a between-matches sample without a
-    fixed camera / clock and now has a match clip, or failed AUTO_RETRY_S ago.  At most one job at a time.
+    source that has a recording and no result yet -- or whose result came from a between-matches sample (no fixed camera
+    / clock, a fit that isn't good, or accepted by itself) and now has a match clip, or failed AUTO_RETRY_S ago.  At
+    most one job at a time.  A "good" result is accepted on the way (auto_accept_due).
     -> the source id queued, or None."""
     if not AUTO_SETUP: return None
+    accept = auto_accept_on(data)
     base = os.path.join(data, "events")
     try:
         evs = sorted(os.listdir(base))
@@ -1841,11 +2001,22 @@ def auto_setup_sweep(data, log=print, root=None):
                 continue                            # nothing recorded lately: an old event
             st = auto_state(evd, s["id"], data) or {}
             if st.get("running"): return None                     # one at a time
-            if st.get("accepted_at"): continue
+            if accept and auto_accept_due(evd, s["id"], st):
+                try:
+                    out = accept_auto(evd, s["id"], AUTO_BY, auto=True)
+                    log(f"{ev}: auto set-up of {s['id']} accepted by itself -> {out['camera']} (not checked by a person yet)")
+                    st = auto_state(evd, s["id"], data) or {}
+                except (OSError, ValueError) as e:
+                    log(f"{ev}: auto set-up of {s['id']} couldn't be accepted ({e!r:.160})")
+            own = bool(st.get("accepted_auto")) and not st.get("checked_at")       # in use, nobody looked at it yet
+            if st.get("accepted_at") and not own: continue
             stt = st.get("status")
-            if stt == "error" and time.time() - (st.get("at") or 0) < AUTO_RETRY_S: continue
+            err = st if stt == "error" else st.get("last_error") or {}
+            if err and time.time() - (err.get("at") or 0) < AUTO_RETRY_S: continue
             if stt in ("ok", "no_camera"):              # done: again only from a match clip after a sample
-                if not (st.get("media_kind") == "sample" and (stt == "no_camera" or not st.get("clock"))): continue
+                weak = stt == "no_camera" or not st.get("clock") or own or (
+                    (st.get("fixed") or {}).get("verdict") != "good" and not stream_calibration(evd, s["id"]))
+                if st.get("media_kind") != "sample" or st.get("clip_try") or st.get("undone_at") or not weak: continue
                 media, kind = setup_media(ev, s, root, build=False)
                 if kind != "clip": continue
             else:

@@ -19,8 +19,8 @@ def m(n, score=-1, **kw):
                      alliances={a: dict(team_keys=[f"frc{a[0] == 'r' and n or n + 10}"], score=score) for a in ("red", "blue")}), **kw)
 
 
-def rw(state="pending", st=None, mm=None, played=True, setup=False, ready=False, only_live=False, model=True):
-    return W.row_wait(state, st or {}, mm or m(1, score=50), played, setup, ready, only_live, model)
+def rw(state="pending", st=None, mm=None, played=True, setup=False, ready=False, only_live=False, model=True, **kw):
+    return W.row_wait(state, st or {}, mm or m(1, score=50), played, setup, ready, only_live, model, **kw)
 
 
 def test_row_wait_reasons():
@@ -47,6 +47,25 @@ def test_row_wait_reasons():
     assert rw("waiting_live", st=st, only_live=True) == ("setup", "waiting for video setup (the stream's layout has no field/overhead box)")
     st = {"state": "failed", "note": "livestream clip could not be tracked (3 tries); see the worker log"}
     assert rw("failed", st=st, only_live=True) == ("failed", st["note"])
+
+
+def test_row_wait_says_why_the_stream_cannot_stand_in():
+    """Auto mode, no upload: "queued" for a match nothing can track was the reason admins waited for nothing (AV3)."""
+    box = "stream not trackable: the stream's layout has no field/overhead box"
+    w, note = rw(st={"state": "pending", "live_why": box})
+    assert w == "setup" and note == "no uploaded video yet, and the livestream needs video setup (the stream's layout has no field/overhead box)"
+    assert rw(st={"state": "no_video", "live_why": "the recording does not cover this match"}) == (
+        "video", "no match video yet: checked again every 5 min (livestream: the recording does not cover this match)")
+    # only the stream's camera is set up: nothing is missing, its clip is what everyone waits for
+    assert rw(upload_cam=False) == ("stream", "waiting for the livestream clip")
+    assert rw(upload_cam=False, st={"live_why": "the recording does not cover this match"}) == ("stream", "the recording does not cover this match")
+    assert rw(upload_cam=False, ready=True)[0] == "queued"
+    # a clip is there: an old reason no longer holds, a running-out-of-memory one does
+    assert rw(st={"live_why": box}, ready=True) == ("queued", "queued: tracked in match order")
+    st = {"state": "waiting_live", "note": "waiting for the livestream clip"}
+    assert rw("waiting_live", st=st, only_live=True, ready=True) == ("queued", "queued: tracked in match order")
+    st = {"state": "waiting_live", "note": "GPU out of memory: tried again"}
+    assert rw("waiting_live", st=st, only_live=True, ready=True) == ("queued", st["note"])
 
 
 class FakeTBA:
@@ -84,6 +103,7 @@ def test_build_site_rows_say_why(tmp_path, monkeypatch):
     W.build_site(EV, FakeTBA(ms))
     rows = {r["short"]: r for r in json.load(open(data / "site" / "api" / EV / "event.json"))["matches"]}
     assert rows["Q1"]["wait"] == "queued" and rows["Q3"]["wait"] == "video"
+    assert rows["Q1"]["live_ready"] is False and "live_ready" not in rows["Q3"]       # an upload: only the server can take it
     assert rows["Q3"]["state_note"].startswith("no match video yet") and rows["Q2"]["wait"] == "not_played"
     q = json.load(open(data / "site" / "api" / EV / "event.json"))["queue"]
     assert q["waiting"] == {"queued": 1, "not_played": 1, "video": 1} and q["setup"] is False and q["tracking"] == []

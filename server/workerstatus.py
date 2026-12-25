@@ -7,7 +7,10 @@ PAUSE_PROCESSING=1 in .env (or an older worker). Missing file = no worker has ru
 
 worker_down: quiet for DOWN_S, or no file FIRST_S after this api started -> {never, since, quiet_s}. A container
 that can't start (a GPU passthrough error, say) never writes anything, so for admins it also carries the host
-updater's view of the container (state, Docker's error, why/fix in plain words) when the updater is installed."""
+updater's view of the container (state, Docker's error, why/fix in plain words) when the updater is installed.
+
+worker: {state, line}: the same facts as one state and one sentence, which every page shows (web/ready.js
+CS.workerLine), so no two pages can disagree.  "starting" from the api's first second until FIRST_S without a report."""
 import json, os, time
 
 from .config import cfg
@@ -38,10 +41,31 @@ def worker_down(at, now):
     return {"never": False, "since": at, "quiet_s": int(now - at)} if now - at >= DOWN_S else None
 
 
+def _ago(s):
+    s = max(0, int(s))
+    return f"{s} s" if s < 90 else f"{round(s / 60)} min" if s < 5400 else f"{round(s / 3600)} h" if s < 172800 else f"{round(s / 86400)} days"
+
+
+def worker_state(at, down, paused, reason, now, paused_by=None):
+    """-> {state: starting | running | paused | stopped | never, line}."""
+    if down and down["never"]:
+        return {"state": "never", "line": "This server's tracker has never started, so nothing is tracked."}
+    if down:
+        return {"state": "stopped", "line": f"This server's tracker isn't running: it last reported {_ago(now - down['since'])} ago."}
+    if at is None:
+        return {"state": "starting", "line": "This server's tracker is starting: it hasn't reported yet (the first start takes a minute or two)."}
+    if paused:
+        return {"state": "paused", "line": "Tracking is paused: no new matches, results or rankings until an admin turns it back on"
+                + (" (PAUSE_PROCESSING in the server's .env)." if paused_by == "env" else ".")}
+    return {"state": "running", "line": {
+        "no_key": "This server's tracker is running, but it needs a key for The Blue Alliance.",
+        "no_events": "This server's tracker is running. No competition is followed yet."}.get(reason, "This server's tracker is running.")}
+
+
 def processing_state(now: float | None = None, admin: bool = False) -> dict:
     """{paused: bool|None, paused_by: "app"|"env"|None, worker_seen: unix|None, reason: str|None, why: str|None,
-    worker_down: dict|None}. paused None = unknown. admin: worker_down also gets "docker" (the updater's view of the
-    worker container, or None)."""
+    worker_down: dict|None, worker: {state, line}}. paused None = unknown. admin: worker_down also gets "docker" (the
+    updater's view of the worker container, or None)."""
     now = time.time() if now is None else now
     try:
         with open(status_path()) as f:
@@ -55,6 +79,7 @@ def processing_state(now: float | None = None, admin: bool = False) -> dict:
     down = worker_down(at, now)
     if down and admin:
         down["docker"] = update.container("worker", now)
-    return {"paused": paused, "paused_by": (st.get("paused_by") if st.get("paused_by") in ("app", "env") else "env")
-            if paused else None, "worker_seen": at,
-            "reason": reason, "why": WHY.get(reason) if reason else None, "worker_down": down}
+    by = (st.get("paused_by") if st.get("paused_by") in ("app", "env") else "env") if paused else None
+    return {"paused": paused, "paused_by": by, "worker_seen": at,
+            "reason": reason, "why": WHY.get(reason) if reason else None, "worker_down": down,
+            "worker": worker_state(at, down, paused, reason, now, by)}

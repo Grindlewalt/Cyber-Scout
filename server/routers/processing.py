@@ -1,12 +1,15 @@
 """Distributed match processing: any computer running the Cyber-Scout Client can "Help process matches" (client
-processor mode, client/csclient/processor.py).  Mounted under /app/v1.  Admin only: a processor's uploads become
-the event's tracking data.
+processor mode, client/csclient/processor.py).  Mounted under /app/v1.  For machines only (machines.require_processor:
+a machine token, or an admin's session on that computer): a processor's uploads become the event's tracking data.  A
+machine token reaches only what it holds: its own claims, streams and uploads.
 
 One match at a time per processor, the same claim files and rules as the server's own worker and tools/helper.py
-(live/claims.py: events/<ev>/claims/<key>.json {"by", "at"}, O_EXCL, stale after CLAIM_S), in the same order
+(live/claims.py: events/<ev>/claims/<key>.json {"by", "at", "since"}, O_EXCL, stale after claims.limit(by): ten
+minutes without a heartbeat for a computer running the Client), in the same order
 (time order, events/<ev>/priority.json first), so nobody tracks a match twice:
 
-  POST /processing/claim                      the next trackable livestream clip -> a job (match, live input, URLs)
+  POST /processing/claim                      the next trackable livestream clip -> a job (match, live input, URLs);
+                                              none (+ why) while processing or this machine is paused
   GET  /processing/{ev}/{key}/clip            the clip (Range-resumable)       GET .../view.png  the view reference
   POST /processing/{ev}/{key}/heartbeat       keeps the claim fresh (every HEARTBEAT_S) + progress for the status
   PUT  /processing/{ev}/{key}/results/{kind}  fuel | shots | analytics | matches JSON (gzip ok), staged
@@ -38,14 +41,16 @@ Files (DATA = cfg.DATA):
   processing/<ev>/<key>/job.json     the server's record of a handed-out job (server paths; never sent as-is)
   processing/<ev>/<key>/<kind>.json  staged uploads (same filesystem as events/: moved in with os.replace)
   processing/<ev>/failures.json      processor failures per match: after MAX_FAILS it is left to the worker
-  processing/streams/<ev>/<aid>.json a stream assignment {aid, ev, source, url, by, at, ...} (stale after CLAIM_S)
+  processing/streams/<ev>/<aid>.json a stream assignment {aid, ev, source, url, by, at, ...} (stale like a claim)
+  events/<ev>/proc_status/<key>.json who tracked the match and how long it took (complete; read by the Machines page)
   cache/processing/code-<v>.tar.gz   the pipeline code (live/ + src/ + the client's runner), by content hash
   MEDIA/live/<ev>/<aid>/.uploads/    clip uploads in progress (<mid>.part + <mid>.json), same disk as the clips
 
 Only livestream clips are handed out (the worker's livestream input, liveingest.LiveView.for_processing); per-match
 uploads stay with the worker.  Needs live/claims.py, live/liveingest.py and live/layout.py importable (the macOS
 native server has the whole repo; the Docker api image copies only live/sources.py + live/layout.py -> 503)."""
-import hashlib, json, os, re, shutil, sys, tarfile, threading, time, zlib
+import errno, hashlib, json, os, re, shutil, sys, tarfile, threading, time, zlib
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -55,8 +60,10 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import audit, db as DB, tba
 from ..config import cfg
-from ..deps import EVENT_RE, MATCH_RE, User, require_role
+from ..deps import EVENT_RE, MATCH_RE
 from ..security import atomic_write_json
+from . import machines as M
+from .machines import Who, require_processor
 
 router = APIRouter(tags=["processing"])
 
@@ -81,7 +88,8 @@ STAGE_RE = re.compile(r"^[a-z][a-z _-]{0,31}$")
 KINDS = ("fuel", "shots", "analytics", "matches")
 MAX_BODY = 20 * 1024 * 1024        # one upload on the wire (nginx: 25m on /app/v1/)
 MAX_JSON = 64 * 1024 * 1024        # ... and decompressed
-HEARTBEAT_S = 60                   # processors refresh their claim this often (CLAIM_S is 1800)
+HEARTBEAT_S = 60                   # processors refresh their claim this often (claims.APP_CLAIM_S is 600)
+MAX_HELD = 2                       # matches one machine token may hold at a time (a Client works on one)
 MAX_FAILS = 2                      # processor failures of one match before processors leave it to the worker
 TBA_FRESH_S = 900                  # the worker's TBA cache is used when it is this fresh (else TBA, else the cache)
 # the processing Python's packages (keep in sync with the root Dockerfile's pip line; CPU onnxruntime, which has
@@ -131,11 +139,11 @@ def _stage(ev, key): return os.path.join(cfg.DATA, "processing", ev, key)
 def _live_root(): return os.environ.get("LIVE_DIR") or os.path.join(cfg.MEDIA, "live")
 
 
-def _by(user: User, processor: str) -> str:
-    """Claim owner id: app-u<user id>-<processor id> (never the worker's host name or a helper's helper-<host>)."""
+def _by(who: Who, processor: str) -> str:
+    """Claim owner id: app-m<machine id>, or app-u<user id>-<processor id> for an admin's own Client."""
     if not isinstance(processor, str) or not PROC_RE.match(processor):
         raise HTTPException(422, "bad processor id (1-48 characters: letters, digits, . _ -)")
-    return f"app-u{user.id}-{processor}"
+    return who.by(processor)
 
 
 def _match(ev: str, key: str):
@@ -251,9 +259,36 @@ def _clear_failures(ev, key):
             atomic_write_json(os.path.join(cfg.DATA, "processing", ev, "failures.json"), d)
 
 
-def _audit(db, request, user, action, ev, key, after):
+def _audit(db, request, who, action, ev, key, after):
     with DB.tx(db):
-        audit.record(db, request, user, action, f"{ev}/{key}", ev, None, after)
+        audit.record(db, request, who.user, action, f"{ev}/{key}", ev, None, after, actor=who.actor())
+
+
+# ------------------------------------------------------------------ the media folder
+MEDIA_RO = "the server can't save videos: its web server may only read the media folder (docker-compose.yml: the api's /media ends in :ro)"
+
+
+def media_why():
+    """Why uploaded clips can't be kept, or None: the media folder (or what it will be made in) must be writable."""
+    p = _live_root()
+    while not os.path.isdir(p) and os.path.dirname(p) != p:
+        p = os.path.dirname(p)
+    return None if os.access(p, os.W_OK | os.X_OK) else MEDIA_RO
+
+
+def _disk_why(e: OSError):
+    return "the server's media disk is full" if e.errno in (errno.ENOSPC, errno.EDQUOT) else \
+        MEDIA_RO if e.errno in (errno.EROFS, errno.EACCES, errno.EPERM) else f"the server couldn't save the video ({e.__class__.__name__})"
+
+
+@contextmanager
+def _saving():
+    """A clip that can't be written answers with the reason: 507 (disk full) or 503, never a bare 500."""
+    try:
+        yield
+    except OSError as e:
+        why = _disk_why(e)
+        raise HTTPException(507 if "full" in why else 503, why)
 
 
 # ------------------------------------------------------------------ pipeline code + model
@@ -350,11 +385,13 @@ class PipelineOut(BaseModel):
     claim_s: float = Field(description="a claim not refreshed for this long is stale and handed to someone else")
     heartbeat_s: int = Field(description="refresh the claim (POST .../heartbeat) this often")
     max_upload_bytes: int
+    media_writable: bool = Field(True, description="false: Clip only can't deliver and tracked matches keep no video")
+    media_why: str | None = None
 
 
 @router.get("/processing/pipeline", response_model=PipelineOut,
-            summary="Processing code + model versions for client processors (admin)")
-def pipeline(user: User = Depends(require_role("admin"))):
+            summary="Processing code + model versions for client processors (machines)")
+def pipeline(who: Who = Depends(require_processor)):
     C, _ = _mods()
     code = pipeline_code()
     model = None
@@ -362,7 +399,9 @@ def pipeline(user: User = Depends(require_role("admin"))):
     if os.path.isfile(mp):
         size, sha = _file_sha(mp)
         model = FileRef(url="/app/v1/processing/pipeline/model.onnx", size=size, sha256=sha)
-    return PipelineOut(version=code["version"], requirements=REQUIREMENTS, python=PYTHON, claim_s=C.CLAIM_S,
+    why = media_why()
+    return PipelineOut(version=code["version"], requirements=REQUIREMENTS, python=PYTHON, claim_s=C.APP_CLAIM_S,
+                       media_writable=why is None, media_why=why,
                        runtimes=RUNTIMES, clip_extras=CLIP_EXTRAS,
                        ytdlp_requirements=YTDLP_REQ if os.path.isfile(os.path.join(REPO, YTDLP_REQ)) else None,
                        code=FileRef(url=f"/app/v1/processing/pipeline/code.tar.gz?v={code['version']}",
@@ -372,8 +411,8 @@ def pipeline(user: User = Depends(require_role("admin"))):
 
 @router.get("/processing/pipeline/code.tar.gz", response_class=FileResponse,
             responses={200: {"content": {"application/gzip": {}}}, 206: {"description": "partial (Range)"}},
-            summary="The pipeline code tarball (admin; Range-resumable)")
-def pipeline_code_file(v: str | None = Query(None, max_length=40), user: User = Depends(require_role("admin"))):
+            summary="The pipeline code tarball (machines; Range-resumable)")
+def pipeline_code_file(v: str | None = Query(None, max_length=40), who: Who = Depends(require_processor)):
     _mods()
     code = pipeline_code()
     if v and v != code["version"]:
@@ -384,8 +423,8 @@ def pipeline_code_file(v: str | None = Query(None, max_length=40), user: User = 
 
 @router.get("/processing/pipeline/model.onnx", response_class=FileResponse,
             responses={200: {"content": {"application/octet-stream": {}}}, 206: {"description": "partial (Range)"}},
-            summary="The robot detector model (admin; Range-resumable)")
-def pipeline_model(user: User = Depends(require_role("admin"))):
+            summary="The robot detector model (machines; Range-resumable)")
+def pipeline_model(who: Who = Depends(require_processor)):
     mp = _model_path()
     if not os.path.isfile(mp):
         raise HTTPException(404, "no detector model on the server yet")
@@ -407,6 +446,7 @@ class ClaimOut(BaseModel):
                                          "pose_guess, clip {url,size,sha256}, view_ref {url,size,sha256}|null, "
                                          "urls, claim_s, heartbeat_s, pipeline")
     why: str | None = None
+    paused: bool = Field(False, description="no job because processing, or this machine, is paused (or was removed)")
     counts: dict = Field(default_factory=dict, description="per state: tracked, claimed (by others), yours (held "
                                                            "by this processor: never handed out twice), waiting "
                                                            "(no trackable clip), failed")
@@ -425,8 +465,9 @@ def _skipset(st):
     return sk
 
 
-def _next(ev, key, by, skip, counts):
-    """The first match of the event (claims.order) with a trackable livestream clip, claimed for `by`."""
+def _next(ev, key, by, skip, counts, wait, hold):
+    """The first match of the event (claims.order) with a trackable livestream clip, claimed for `by`.  wait: {reason:
+    n} of the matches no Client can take now.  hold: [n] ready matches to leave to machines with a higher priority."""
     ms = list(_tba_matches(ev, key) or [])
     lv = LI.LiveView(ev, root=_live_root())
     if lv:
@@ -434,6 +475,12 @@ def _next(ev, key, by, skip, counts):
     ms = CL.order(cfg.DATA, ev, ms)
     status = _jload(os.path.join(_evd(ev), "status.json"), {}) or {}
     mode, fails = _video_mode(ev), _failures(ev)
+    uploads = mode != "livestream" and os.path.exists(os.path.join(_evd(ev), "camera.json"))
+
+    def waits(m, st):
+        counts["waiting"] = counts.get("waiting", 0) + 1
+        r = "unplayed" if not _played(m) else "upload" if uploads and (m.get("videos") or st.get("live_failed", 0) >= 2) else "clip"
+        wait[r] = wait.get(r, 0) + 1
     for m in ms:
         k = m.get("key")
         if not isinstance(k, str) or not MATCH_RE.match(k):
@@ -444,7 +491,7 @@ def _next(ev, key, by, skip, counts):
         if st.get("state") == "failed" or len(fails.get(k) or []) >= MAX_FAILS:
             counts["failed"] = counts.get("failed", 0) + 1; continue
         if mode != "livestream" and st.get("live_failed", 0) >= 2:      # worker.LIVE_FAILS: waits for uploads
-            counts["waiting"] = counts.get("waiting", 0) + 1; continue
+            waits(m, st); continue
         if k in skip:
             continue
         c = CL.read(cfg.DATA, ev, k)
@@ -457,17 +504,70 @@ def _next(ev, key, by, skip, counts):
         except Exception:
             live = None
         if live is None or not live.get("clip") or not _clip_ok(live["clip"]):
-            counts["waiting"] = counts.get("waiting", 0) + 1; continue
+            waits(m, st); continue
         cam = _jload(live.get("camera"))
         if not isinstance(cam, dict):
-            counts["waiting"] = counts.get("waiting", 0) + 1; continue
+            waits(m, st); continue
+        if hold[0] > 0 and M.held(ev, k):
+            hold[0] -= 1
+            wait["held"] = wait.get("held", 0) + 1; continue
         if not CL.claim(cfg.DATA, ev, k, by):
             counts["claimed"] = counts.get("claimed", 0) + 1; continue
+        M.not_held(ev, k)
         return m, live, cam, ms
     return None
 
 
-def _job_out(ev, m, live, cam, ms, key, user, processor, by, version):
+def _why_nothing(counts, wait):
+    """"nothing to track right now (12 wait for uploaded video: only the server can track those, ...)"."""
+    n = lambda k: counts.get(k, 0)
+    parts = [t for c, t in (
+        (n("claimed"), f"{n('claimed')} being tracked by other machines"),
+        (n("yours"), f"{n('yours')} already with this computer"),
+        (wait.get("held", 0), f"{wait.get('held', 0)} kept for a computer that comes first"),
+        (wait.get("clip", 0), f"{wait.get('clip', 0)} waiting for a livestream clip"),
+        (wait.get("upload", 0), f"{wait.get('upload', 0)} waiting for uploaded video: only the server can track those"),
+        (n("failed"), f"{n('failed')} failed before: an admin can let machines try again"),
+        (wait.get("unplayed", 0), f"{wait.get('unplayed', 0)} not played yet"),
+        (n("tracked"), f"{n('tracked')} tracked"), (n("errors"), "an error on the server")) if c]
+    return "nothing to track right now" + (f" ({', '.join(parts)})" if parts else "")
+
+
+def _held_by(db, by):
+    """How many matches a machine holds right now (live claims)."""
+    n = 0
+    for r in db.execute("SELECT key FROM events").fetchall():
+        try:
+            names = os.listdir(os.path.join(_evd(r["key"]), "claims"))
+        except OSError:
+            continue
+        n += sum(1 for f in names if f.endswith(".json") and CL.holds(cfg.DATA, r["key"], f[:-5], by))
+    return n
+
+
+def drop_all(db, by):
+    """A removed machine: its matches and streams are free at once (what it sends from now on is refused)."""
+    if CL is None: return
+    for r in db.execute("SELECT key FROM events").fetchall():
+        ev = r["key"]
+        try:
+            names = os.listdir(os.path.join(_evd(ev), "claims"))
+        except OSError:
+            names = []
+        for f in names:
+            if f.endswith(".json") and MATCH_RE.match(f[:-5]) and CL.release(cfg.DATA, ev, f[:-5], by):
+                shutil.rmtree(_stage(ev, f[:-5]), ignore_errors=True)
+        with _slock:
+            for a in _assignments(ev):
+                if a.get("by") == by and not a.get("released"): _drop_stream(ev, a)
+
+
+def _drop_stream(ev, a):
+    a.update(released=True, released_at=time.time())
+    atomic_write_json(os.path.join(_streams_dir(ev), f"{a['aid']}.json"), a)
+
+
+def _job_out(ev, m, live, cam, ms, key, who, processor, by, version):
     k = m["key"]
     base = f"/app/v1/processing/{ev}/{k}"
     q = f"?processor={processor}"
@@ -480,14 +580,15 @@ def _job_out(ev, m, live, cam, ms, key, user, processor, by, version):
     else:
         vr = None
     src = live.get("source") or ""
-    job = {"ev": ev, "key": k, "by": by, "processor": processor, "user": user.id, "claimed_at": time.time(),
+    job = {"ev": ev, "key": k, "by": by, "processor": processor, "user": who.user_id, "claimed_at": time.time(),
+           "stage": "downloading", "progress": 0.0,          # what it does first, until its first heartbeat says more
            "clip": live["clip"], "clip_size": size, "clip_sha256": sha, "view_ref": vr,
            "record_path": (live.get("info") or {}).get("record_path"), "pipeline": version}
     atomic_write_json(os.path.join(_stage(ev, k), "job.json"), job, mode=0o600)
     pose = _jload(os.path.join(_evd(ev), f"pose_latest_{src}.json")) if re.match(r"^[A-Za-z0-9_.-]{1,64}$", src) else None
     return {
         "ev": ev, "key": k, "by": by, "processor": processor, "claimed_at": job["claimed_at"],
-        "claim_s": CL.CLAIM_S, "heartbeat_s": HEARTBEAT_S, "pipeline": version,
+        "claim_s": CL.limit(by), "heartbeat_s": HEARTBEAT_S, "pipeline": version,
         "match": m,                                          # the TBA match (score_breakdown for shots.reconcile)
         "event": None if m.get("livestream") else dict(_event_ctx(ev, key, ms), key=k),
         "live": {x: live.get(x) for x in ("start", "start_trusted", "teams", "teams_from", "source", "tba_posted",
@@ -503,10 +604,15 @@ def _job_out(ev, m, live, cam, ms, key, user, processor, by, version):
 
 
 @router.post("/processing/claim", response_model=ClaimOut,
-             summary="Claim the next match to track (admin; same claims + order as the worker)")
-def claim_next(body: ClaimIn, request: Request, user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
+             summary="Claim the next match to track (machines; same claims + order as the worker)")
+def claim_next(body: ClaimIn, request: Request, who: Who = Depends(require_processor), db=Depends(DB.get_db)):
     C, _ = _mods()
-    by = _by(user, body.processor)
+    by = _by(who, body.processor)
+    me = M.seen(db, who, body.processor)
+    stop = M.stop_why(db, me)
+    if stop:                                       # (before the version check: a paused machine needn't update)
+        request.state.audited = True
+        return ClaimOut(job=None, why=stop, paused=True)
     code = pipeline_code()
     if body.pipeline and body.pipeline != code["version"]:
         raise HTTPException(409, f"the pipeline changed (server runs {code['version']}): update it first "
@@ -519,11 +625,13 @@ def claim_next(body: ClaimIn, request: Request, user: User = Depends(require_rol
         followed = [e for e in followed if e in set(body.events)]
     skip = {k for k in body.skip if isinstance(k, str) and MATCH_RE.match(k)}
     key = DB.get_setting(db, "tba_key")
-    counts: dict = {}
+    counts, wait, hold = {}, {}, [M.hold_for(db, me)]
     request.state.audited = True                   # nothing to log when nothing was claimed
+    if who.machine and _held_by(db, by) >= MAX_HELD:
+        return ClaimOut(job=None, why="this computer already holds matches: finish them or give them back first")
     for ev in followed:
         try:
-            got = _next(ev, key, by, skip, counts)
+            got = _next(ev, key, by, skip, counts, wait, hold)
         except HTTPException:
             raise
         except Exception as e:                     # one broken event must not stop the others
@@ -535,38 +643,38 @@ def claim_next(body: ClaimIn, request: Request, user: User = Depends(require_rol
         if got:
             m, live, cam, ms = got
             try:
-                job = _job_out(ev, m, live, cam, ms, key, user, body.processor, by, code["version"])
+                job = _job_out(ev, m, live, cam, ms, key, who, body.processor, by, code["version"])
             except Exception:
                 C.release(cfg.DATA, ev, m["key"], by)
                 raise
-            _audit(db, request, user, "processing.claim", ev, m["key"],
+            _audit(db, request, who, "processing.claim", ev, m["key"],
                    {"by": by, "clip": os.path.basename(live["clip"]), "pipeline": code["version"]})
+            M.asked(me, True)
             return ClaimOut(job=job, counts=counts)
-    why = ("no followed events" if not followed else
-           "nothing to track right now" + (f" ({', '.join(f'{v} {k}' for k, v in counts.items() if k != 'error')})"
-                                           if counts else ""))
-    return ClaimOut(job=None, why=why, counts=counts)
+    M.asked(me, False)
+    return ClaimOut(job=None, why=_why_nothing(counts, wait) if followed else "no competition is followed", counts=counts)
 
 
 # ------------------------------------------------------------------ per-job routes
-def _job(ev, key, user, processor, live=True):
-    """job.json of a match handed to this processor; live=True: its claim must still be held (not stale)."""
+def _job(ev, key, who, processor, live=True):
+    """job.json of a match handed to this processor; live=True: its claim must still be its own (one that went stale
+    while nobody took it, a laptop that woke up, is taken again)."""
     C, _ = _mods()
     ev, key = _match(ev, key)
-    by = _by(user, processor)
+    by = _by(who, processor)
     job = _jload(os.path.join(_stage(ev, key), "job.json"))
     if not isinstance(job, dict) or job.get("by") != by:
         raise HTTPException(409, "this match is not claimed by this processor (claim it first)")
-    if live and not C.holds(cfg.DATA, ev, key, by):
+    if live and not (C.holds(cfg.DATA, ev, key, by) or C.heartbeat(cfg.DATA, ev, key, by)):
         raise HTTPException(409, "the claim on this match was lost (stale or taken over); give it up")
     return job, by
 
 
 @router.get("/processing/{ev}/{key}/clip", response_class=FileResponse,
             responses={200: {"content": {"video/mp4": {}}}, 206: {"description": "partial (Range)"}},
-            summary="The claimed match's livestream clip (admin; Range-resumable)")
-def job_clip(ev: str, key: str, processor: str = Query(..., max_length=48), user: User = Depends(require_role("admin"))):
-    job, _ = _job(ev, key, user, processor)
+            summary="The claimed match's livestream clip (machines; Range-resumable)")
+def job_clip(ev: str, key: str, processor: str = Query(..., max_length=48), who: Who = Depends(require_processor)):
+    job, _ = _job(ev, key, who, processor)
     p = job.get("clip")
     if not p or not os.path.isfile(p) or not _clip_ok(p):
         raise HTTPException(410, "the clip is gone from the server")
@@ -575,9 +683,9 @@ def job_clip(ev: str, key: str, processor: str = Query(..., max_length=48), user
 
 @router.get("/processing/{ev}/{key}/view.png", response_class=FileResponse,
             responses={200: {"content": {"image/png": {}}}},
-            summary="The stream camera's calibrated view (process.view_ref) for the claimed match (admin)")
-def job_view(ev: str, key: str, processor: str = Query(..., max_length=48), user: User = Depends(require_role("admin"))):
-    job, _ = _job(ev, key, user, processor)
+            summary="The stream camera's calibrated view (process.view_ref) for the claimed match (machines)")
+def job_view(ev: str, key: str, processor: str = Query(..., max_length=48), who: Who = Depends(require_processor)):
+    job, _ = _job(ev, key, who, processor)
     p = job.get("view_ref")
     if not p or not os.path.isfile(p) or not _under(p, cfg.DATA):
         raise HTTPException(404, "no view reference for this stream camera")
@@ -591,17 +699,19 @@ class BeatIn(BaseModel):
     stage: str | None = Field(None, max_length=32, description="downloading | processing | uploading ...")
 
 
-@router.post("/processing/{ev}/{key}/heartbeat", summary="Keep the claim fresh; report progress (admin)")
-def job_heartbeat(ev: str, key: str, body: BeatIn, request: Request, user: User = Depends(require_role("admin"))):
+@router.post("/processing/{ev}/{key}/heartbeat", summary="Keep the claim fresh; report progress (machines)")
+def job_heartbeat(ev: str, key: str, body: BeatIn, request: Request, who: Who = Depends(require_processor),
+                  db=Depends(DB.get_db)):
     request.state.audited = True                   # every minute per processor: not worth an audit entry
-    job, by = _job(ev, key, user, body.processor, live=False)
+    job, by = _job(ev, key, who, body.processor, live=False)
     if not CL.heartbeat(cfg.DATA, ev, key, by):
         raise HTTPException(409, "the claim on this match was lost (stale or taken over); give it up")
     if body.stage is not None and not STAGE_RE.match(body.stage):
         raise HTTPException(422, "stage: a short lower-case word")
+    M.beat(db, who, body.processor)
     job.update(beat_at=time.time(), progress=body.progress, stage=body.stage)
     atomic_write_json(os.path.join(_stage(ev, key), "job.json"), job, mode=0o600)
-    return {"ok": True, "at": job["beat_at"], "claim_s": CL.CLAIM_S}
+    return {"ok": True, "at": job["beat_at"], "claim_s": CL.limit(by)}
 
 
 def _decode(raw: bytes, enc: str) -> bytes:
@@ -635,13 +745,13 @@ def _validate(kind, key, obj):
 
 
 @router.put("/processing/{ev}/{key}/results/{kind}",
-            summary="Upload one result file of the claimed match (admin; JSON, optionally gzip; staged until complete)")
+            summary="Upload one result file of the claimed match (machines; JSON, optionally gzip; staged until complete)")
 async def job_result(ev: str, key: str, kind: str, request: Request, processor: str = Query(..., max_length=48),
-                     user: User = Depends(require_role("admin"))):
+                     who: Who = Depends(require_processor)):
     request.state.audited = True                   # logged once, by complete
     if kind not in KINDS:
         raise HTTPException(404, f"kind: one of {', '.join(KINDS)}")
-    await run_in_threadpool(_job, ev, key, user, processor)
+    await run_in_threadpool(_job, ev, key, who, processor)
     try:
         n = int(request.headers.get("content-length") or 0)
     except ValueError:
@@ -701,16 +811,16 @@ def _keep_clip(ev, key, clip):
             os.remove(tmp)
         except OSError:
             pass
-        return {"ok": False, "error": f"could not write MEDIA/{ev}/{key}.mp4 ({e.__class__.__name__})"}
+        return {"ok": False, "error": _disk_why(e)}
 
 
 @router.post("/processing/{ev}/{key}/complete",
-             summary="Publish the uploaded results (matches last), keep the clip, release the claim (admin)")
-def job_complete(ev: str, key: str, body: DoneIn, request: Request, user: User = Depends(require_role("admin")),
+             summary="Publish the uploaded results (matches last), keep the clip, release the claim (machines)")
+def job_complete(ev: str, key: str, body: DoneIn, request: Request, who: Who = Depends(require_processor),
                  db=Depends(DB.get_db)):
     C, _ = _mods()
     ev, key = _match(ev, key)
-    by = _by(user, body.processor)
+    by = _by(who, body.processor)
     stage, evd = _stage(ev, key), _evd(ev)
     final = os.path.join(evd, "matches", f"{key}.json")
     with _lock:
@@ -741,13 +851,26 @@ def job_complete(ev: str, key: str, body: DoneIn, request: Request, user: User =
             os.replace(src, dst)
             files.append(kind)
         media = _keep_clip(ev, key, job.get("clip"))
+        _note_done(ev, key, by, who, job, body.seconds)
         C.release(cfg.DATA, ev, key, by)
         shutil.rmtree(stage, ignore_errors=True)
     _clear_failures(ev, key)
-    _audit(db, request, user, "processing.upload", ev, key,
+    _audit(db, request, who, "processing.upload", ev, key,
            {"by": by, "files": files, "bytes": nbytes, "media": media.get("ok"), "seconds": body.seconds,
             "pipeline": job.get("pipeline")})
     return {"ok": True, "already": False, "files": files, "media": media}
+
+
+def _note_done(ev, key, by, who, job, seconds):
+    """Who tracked it and how long it took (claim to finish), like worker.process_match: Machines page, status merge."""
+    now, t0 = time.time(), job.get("claimed_at")
+    took = now - t0 if isinstance(t0, (int, float)) and 0 < now - t0 < 86400 else seconds
+    try:
+        atomic_write_json(os.path.join(_evd(ev), "proc_status", f"{key}.json"), {
+            "state": "done", "at": now, "error": None, "source": "livestream", "by": by, "took_s": round(took, 1) if took else None,
+            "machine": f"m{who.machine['id']}" if who.machine else None})
+    except OSError:
+        pass                                       # only a record: the results are in place
 
 
 class ReleaseIn(BaseModel):
@@ -758,12 +881,12 @@ class ReleaseIn(BaseModel):
     reason: str | None = Field(None, max_length=300)
 
 
-@router.post("/processing/{ev}/{key}/release", summary="Give a claimed match back (admin)")
-def job_release(ev: str, key: str, body: ReleaseIn, request: Request, user: User = Depends(require_role("admin")),
+@router.post("/processing/{ev}/{key}/release", summary="Give a claimed match back (machines)")
+def job_release(ev: str, key: str, body: ReleaseIn, request: Request, who: Who = Depends(require_processor),
                 db=Depends(DB.get_db)):
     C, _ = _mods()
     ev, key = _match(ev, key)
-    by = _by(user, body.processor)
+    by = _by(who, body.processor)
     stage = _stage(ev, key)
     job = _jload(os.path.join(stage, "job.json"))
     mine = isinstance(job, dict) and job.get("by") == by
@@ -776,13 +899,14 @@ def job_release(ev: str, key: str, body: ReleaseIn, request: Request, user: User
     reason = "".join(ch for ch in (body.reason or "") if ch.isprintable())[:300]
     if body.failed:
         _note_failure(ev, key, by, reason)
-    _audit(db, request, user, "processing.release", ev, key, {"by": by, "failed": body.failed, "reason": reason})
+    _audit(db, request, who, "processing.release", ev, key, {"by": by, "failed": body.failed, "reason": reason})
     return {"released": True}
 
 
 # ------------------------------------------------------------------ status
-@router.get("/processing/status", summary="Matches being tracked by processors right now (admin)")
-def processing_status(user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
+@router.get("/processing/status", summary="Matches being tracked by processors right now (machines)")
+def processing_status(who: Who = Depends(require_processor), db=Depends(DB.get_db)):
+    """(a machine token sees its own claims only, and no failure reasons)"""
     C, _ = _mods()
     out = []
     now = time.time()
@@ -800,13 +924,14 @@ def processing_status(user: User = Depends(require_role("admin")), db=Depends(DB
             c = C.read(cfg.DATA, ev, k) or {}
             job = _jload(os.path.join(_stage(ev, k), "job.json")) or {}
             by = c.get("by") if isinstance(c.get("by"), str) else None
+            if who.machine and not who.owns(by):
+                continue
             out.append({"ev": ev, "key": k, "by": by, "age_s": round(now - float(c.get("at") or 0), 1),
-                        "stale": C.is_stale(c, now), "mine": bool(by and by.startswith(f"app-u{user.id}-")),
+                        "stale": C.is_stale(c, now), "mine": who.owns(by),
                         "progress": job.get("progress") if job.get("by") == by else None,
                         "stage": job.get("stage") if job.get("by") == by else None})
-    return {"claims": out, "claim_s": C.CLAIM_S, "fails": {r["key"]: _failures(r["key"]) for r in
-                                                           db.execute("SELECT key FROM events").fetchall()
-                                                           if _failures(r["key"])}}
+    return {"claims": out, "claim_s": C.APP_CLAIM_S, "fails": {} if who.machine else {
+        r["key"]: _failures(r["key"]) for r in db.execute("SELECT key FROM events").fetchall() if _failures(r["key"])}}
 
 
 # ------------------------------------------------------------------ connection check (client's slow-link notice)
@@ -816,9 +941,9 @@ _NOISE = os.urandom(1 << 20)       # incompressible (a proxy / tunnel can't shri
 
 @router.get("/processing/speedtest", response_class=StreamingResponse,
             responses={200: {"content": {"application/octet-stream": {}}}},
-            summary="N random bytes: download speed to this server (admin; processors)")
+            summary="N random bytes: download speed to this server (machines)")
 def speedtest_get(request: Request, bytes: int = Query(1 << 20, ge=1, le=SPEED_MAX),
-                  user: User = Depends(require_role("admin"))):
+                  who: Who = Depends(require_processor)):
     def gen(n=bytes):
         while n > 0:
             b = _NOISE[:min(n, len(_NOISE))]
@@ -829,8 +954,8 @@ def speedtest_get(request: Request, bytes: int = Query(1 << 20, ge=1, le=SPEED_M
                                       "Content-Encoding": "identity"})
 
 
-@router.post("/processing/speedtest", summary="Upload speed check: the body is read and dropped (admin; processors)")
-async def speedtest_post(request: Request, user: User = Depends(require_role("admin"))):
+@router.post("/processing/speedtest", summary="Upload speed check: the body is read and dropped (machines)")
+async def speedtest_post(request: Request, who: Who = Depends(require_processor)):
     request.state.audited = True
     t0, n = time.time(), 0
     async for c in request.stream():
@@ -910,8 +1035,8 @@ def _sample(db):
     return None
 
 
-@router.get("/processing/sample", summary="A short sample of a recent livestream clip for the benchmark (admin)")
-def sample_info(user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
+@router.get("/processing/sample", summary="A short sample of a recent livestream clip for the benchmark (machines)")
+def sample_info(who: Who = Depends(require_processor), db=Depends(DB.get_db)):
     got = _sample(db)
     if not got:
         return {"clip": None, "typical_clip_bytes": None,
@@ -924,9 +1049,9 @@ def sample_info(user: User = Depends(require_role("admin")), db=Depends(DB.get_d
 
 @router.get("/processing/sample.mp4", response_class=Response,
             responses={200: {"content": {"video/mp4": {}}}, 206: {"description": "partial (Range)"}},
-            summary="The first bytes of that clip (admin; Range-resumable)")
+            summary="The first bytes of that clip (machines; Range-resumable)")
 def sample_file(request: Request, ev: str = Query(..., max_length=24), name: str = Query(..., max_length=84),
-                user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
+                who: Who = Depends(require_processor), db=Depends(DB.get_db)):
     if not EVENT_RE.match(ev) or not SAMPLE_RE.match(name):
         raise HTTPException(422, "bad sample reference")
     p = next((p for e, p in _sample_candidates(db) if e == ev and os.path.basename(p) == name), None)
@@ -981,7 +1106,7 @@ def _assignments(ev):
 
 
 def _live(a, now=None):
-    return not a.get("released") and (now or time.time()) - float(a.get("at") or 0) < CL.CLAIM_S
+    return not a.get("released") and (now or time.time()) - float(a.get("at") or 0) < CL.limit(a.get("by"))
 
 
 def _event_info(ev, key):
@@ -1049,16 +1174,16 @@ class StreamClaimIn(BaseModel):
 def _assignment_out(a, matches_for=None):
     return {k: a.get(k) for k in ("aid", "ev", "source", "url", "label", "provider", "role", "by", "processor",
                                   "started", "at")} | {
-        "heartbeat_s": HEARTBEAT_S, "claim_s": CL.CLAIM_S, "chunk_bytes": CHUNK, "chunk_max": CHUNK_MAX,
+        "heartbeat_s": HEARTBEAT_S, "claim_s": CL.limit(a.get("by")), "chunk_bytes": CHUNK, "chunk_max": CHUNK_MAX,
         "max_clip_bytes": MAX_CLIP, "lead_s": float(getattr(LI, "TBA_LEAD_S", 15.0)),
         "tail_s": float(getattr(LI, "TBA_TAIL_S", 10.0)), "backfill_min": 0}
 
 
-@router.post("/processing/streams/claim", summary="Clip only: get a livestream to record and cut (admin)")
-def stream_claim(body: StreamClaimIn, request: Request, user: User = Depends(require_role("admin")),
+@router.post("/processing/streams/claim", summary="Clip only: get a livestream to record and cut (machines)")
+def stream_claim(body: StreamClaimIn, request: Request, who: Who = Depends(require_processor),
                  db=Depends(DB.get_db)):
     _mods()
-    by = _by(user, body.processor)
+    by = _by(who, body.processor)
     followed = [r["key"] for r in db.execute("SELECT key FROM events ORDER BY start_date DESC, key").fetchall()]
     want = set(body.events) if body.events is not None else None
     if want is not None and any(not isinstance(e, str) or not EVENT_RE.match(e) for e in want):
@@ -1068,6 +1193,9 @@ def stream_claim(body: StreamClaimIn, request: Request, user: User = Depends(req
     evs = [e for e in followed if (want is None or e in want) and (body.ev is None or e == body.ev)]
     key = DB.get_setting(db, "tba_key")
     request.state.audited = True
+    stop = M.stop_why(db, M.seen(db, who, body.processor))
+    if stop or media_why():                             # recording what can't be delivered helps nobody
+        return {"assignment": None, "why": stop or media_why(), "paused": bool(stop)}
     now, why = time.time(), []
     for ev in evs:
         try:
@@ -1096,33 +1224,31 @@ def stream_claim(body: StreamClaimIn, request: Request, user: User = Depends(req
                 why.append(f"{ev}: every livestream is being recorded by another processor")
                 continue
             for a in mine:                              # one stream per processor
-                if a["source"] != s["id"]:
-                    a.update(released=True, released_at=now)
-                    atomic_write_json(os.path.join(_streams_dir(ev), f"{a['aid']}.json"), a)
+                if a["source"] != s["id"]: _drop_stream(ev, a)
             aid = "cs" + hashlib.sha256(f"{by}\0{ev}\0{s['id']}".encode()).hexdigest()[:10]
             p = os.path.join(_streams_dir(ev), f"{aid}.json")
             a = _jload(p) if os.path.exists(p) else None
             fresh = not isinstance(a, dict) or bool(a.get("released"))     # resumed after a restart: same start
             a = a if isinstance(a, dict) else {"aid": aid, "ev": ev, "by": by, "processor": body.processor,
-                                               "user": user.id}
+                                               "user": who.user_id}
             if fresh:
                 a["started"] = now
             a.update(source=s["id"], url=s["url"], label=s.get("label"), provider=s.get("provider"),
                      role="backup" if s["id"] == rec else "secondary", at=now, released=False)
             atomic_write_json(p, a)
-        _audit(db, request, user, "processing.stream", ev, aid, {"by": by, "source": s["id"], "role": a["role"],
+        _audit(db, request, who, "processing.stream", ev, aid, {"by": by, "source": s["id"], "role": a["role"],
                                                                   "resumed": not fresh})
         return {"assignment": _assignment_out(a), "why": None}
     return {"assignment": None, "why": "; ".join(why) if why else "no followed events"}
 
 
-def _assignment(ev, aid, user, processor, live=False):
+def _assignment(ev, aid, who, processor, live=False):
     _mods()
     if not EVENT_RE.match(ev):
         raise HTTPException(422, "bad event key (expected e.g. 2026wasam)")
     if not AID_RE.match(aid):
         raise HTTPException(422, "bad stream assignment id")
-    by = _by(user, processor)
+    by = _by(who, processor)
     a = _jload(os.path.join(_streams_dir(ev), f"{aid}.json"))
     if not isinstance(a, dict) or a.get("by") != by:
         raise HTTPException(409, "this stream is not assigned to this processor (claim one first)")
@@ -1151,20 +1277,23 @@ class StreamBeatIn(BaseModel):
 
 
 @router.post("/processing/streams/{ev}/{aid}/heartbeat",
-             summary="Clip only: keep the stream; -> TBA match start times and which clips to upload (admin)")
+             summary="Clip only: keep the stream; -> TBA match start times and which clips to upload (machines)")
 def stream_heartbeat(ev: str, aid: str, body: StreamBeatIn, request: Request,
-                     user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
+                     who: Who = Depends(require_processor), db=Depends(DB.get_db)):
     request.state.audited = True
-    a, by = _assignment(ev, aid, user, body.processor)
+    a, by = _assignment(ev, aid, who, body.processor)
     if a.get("released"):
         return {"ok": False, "stop": True, "why": "released (another stream was assigned, or it was stopped)"}
-    now = time.time()
+    now, me = time.time(), M.seen(db, who, body.processor)
+    if me["paused"] or me["removed_at"]:                # (a pause of all processing lets the recording go on, as the
+        with _slock:                                    # server's own recorder does: a missed match can't be recorded later)
+            _drop_stream(ev, a)
+        return {"ok": False, "stop": True, "why": M.stop_why(db, me)}
     with _slock:
         other = next((x for x in _assignments(ev) if x["aid"] != aid and x.get("source") == a.get("source")
                       and x.get("by") != by and _live(x, now) and float(x.get("started") or 0) > float(a["at"])), None)
         if other:                                       # stale and taken over meanwhile
-            a.update(released=True, released_at=now)
-            atomic_write_json(os.path.join(_streams_dir(ev), f"{aid}.json"), a)
+            _drop_stream(ev, a)
             return {"ok": False, "stop": True, "why": "the stream was assigned to another processor"}
         if body.state is not None and not STAGE_RE.match(body.state):
             raise HTTPException(422, "state: a short lower-case word")
@@ -1206,18 +1335,17 @@ class StreamReleaseIn(BaseModel):
     reason: str | None = Field(None, max_length=300)
 
 
-@router.post("/processing/streams/{ev}/{aid}/release", summary="Clip only: stop recording this stream (admin)")
+@router.post("/processing/streams/{ev}/{aid}/release", summary="Clip only: stop recording this stream (machines)")
 def stream_release(ev: str, aid: str, body: StreamReleaseIn, request: Request,
-                   user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
-    a, by = _assignment(ev, aid, user, body.processor)
+                   who: Who = Depends(require_processor), db=Depends(DB.get_db)):
+    a, by = _assignment(ev, aid, who, body.processor)
     if a.get("released"):
         request.state.audited = True
         return {"released": False}
     with _slock:
-        a.update(released=True, released_at=time.time())
-        atomic_write_json(os.path.join(_streams_dir(ev), f"{aid}.json"), a)
+        _drop_stream(ev, a)
     reason = "".join(ch for ch in (body.reason or "") if ch.isprintable())[:300]
-    _audit(db, request, user, "processing.stream_release", ev, aid, {"by": by, "reason": reason})
+    _audit(db, request, who, "processing.stream_release", ev, aid, {"by": by, "reason": reason})
     return {"released": True}
 
 
@@ -1244,16 +1372,16 @@ def _ulock(k):
 
 
 @router.post("/processing/streams/{ev}/{aid}/clips/{mid}",
-             summary="Clip only: start or resume a chunked clip upload -> the offset to send from (admin)")
+             summary="Clip only: start or resume a chunked clip upload -> the offset to send from (machines)")
 def clip_begin(ev: str, aid: str, mid: str, body: UploadIn, request: Request,
-               user: User = Depends(require_role("admin"))):
+               who: Who = Depends(require_processor)):
     request.state.audited = True                   # logged once, by finish
-    a, by = _assignment(ev, aid, user, body.processor)
+    a, by = _assignment(ev, aid, who, body.processor)
     up, part, meta = _upaths(ev, aid, mid)
     if not _under(up, _live_root()):
         raise HTTPException(500, "the livestream folder is outside the media folder")
     final = os.path.join(_sdir(ev, aid), "clips", f"{mid}.mp4")
-    with _ulock((ev, aid, mid)):
+    with _saving(), _ulock((ev, aid, mid)):
         m = _jload(meta)
         rec = _jload(os.path.join(_sdir(ev, aid), "matches", f"{mid}.json"))
         if os.path.isfile(final) and isinstance(rec, dict) and (rec.get("uploaded") or {}).get("sha256") == body.sha256:
@@ -1275,11 +1403,11 @@ def clip_begin(ev: str, aid: str, mid: str, body: UploadIn, request: Request,
 
 
 @router.put("/processing/streams/{ev}/{aid}/clips/{mid}/data",
-            summary="Clip only: one chunk of the clip at ?offset= (admin; at most chunk_max bytes)")
+            summary="Clip only: one chunk of the clip at ?offset= (machines; at most chunk_max bytes)")
 async def clip_chunk(ev: str, aid: str, mid: str, request: Request, processor: str = Query(..., max_length=48),
-                     offset: int = Query(..., ge=0, le=MAX_CLIP), user: User = Depends(require_role("admin"))):
+                     offset: int = Query(..., ge=0, le=MAX_CLIP), who: Who = Depends(require_processor)):
     request.state.audited = True
-    await run_in_threadpool(_assignment, ev, aid, user, processor)
+    await run_in_threadpool(_assignment, ev, aid, who, processor)
     up, part, meta = _upaths(ev, aid, mid)
     try:
         n = int(request.headers.get("content-length") or 0)
@@ -1296,7 +1424,7 @@ async def clip_chunk(ev: str, aid: str, mid: str, request: Request, processor: s
     data = b"".join(chunks)
 
     def write():
-        with _ulock((ev, aid, mid)):
+        with _saving(), _ulock((ev, aid, mid)):
             m = _jload(meta)
             if not isinstance(m, dict) or not os.path.exists(part):
                 raise HTTPException(409, "no upload in progress for this clip (POST .../clips/{mid} first)")
@@ -1374,16 +1502,16 @@ def _mp4_ok(p):
 
 
 @router.post("/processing/streams/{ev}/{aid}/clips/{mid}/finish",
-             summary="Clip only: check the uploaded clip and register it as a livestream match record (admin)")
+             summary="Clip only: check the uploaded clip and register it as a livestream match record (machines)")
 def clip_finish(ev: str, aid: str, mid: str, body: FinishIn, request: Request,
-                user: User = Depends(require_role("admin")), db=Depends(DB.get_db)):
-    a, by = _assignment(ev, aid, user, body.processor)
+                who: Who = Depends(require_processor), db=Depends(DB.get_db)):
+    a, by = _assignment(ev, aid, who, body.processor)
     up, part, meta = _upaths(ev, aid, mid)
     rec = _clean_record(ev, mid, body.record)
     sd = _sdir(ev, aid)
     final = os.path.join(sd, "clips", f"{mid}.mp4")
     rp = os.path.join(sd, "matches", f"{mid}.json")
-    with _ulock((ev, aid, mid)):
+    with _saving(), _ulock((ev, aid, mid)):
         m = _jload(meta)
         old = _jload(rp)
         if not isinstance(m, dict):
@@ -1409,11 +1537,11 @@ def clip_finish(ev: str, aid: str, mid: str, body: FinishIn, request: Request,
         md = _jload(mp, {}) or {}
         md.update(event=ev, source=a["source"], url=a.get("url"), video_id=aid, label=a.get("label"),
                   managed=False, mode="client", started=md.get("started") or a.get("started"),
-                  client={"by": by, "processor": a.get("processor"), "user": user.id})
+                  client={"by": by, "processor": a.get("processor"), "user": who.user_id})
         atomic_write_json(mp, md)
         rec.update(clip=final, uploaded={"by": by, "at": time.time(), "size": int(m["size"]), "sha256": m["sha256"]})
         atomic_write_json(rp, rec)
-    _audit(db, request, user, "processing.clip", ev, f"{aid}/{mid}",
+    _audit(db, request, who, "processing.clip", ev, f"{aid}/{mid}",
            {"by": by, "source": a["source"], "bytes": int(m["size"]), "flags": rec["flags"]})
     return {"ok": True, "already": False, "key": f"{ev}_{mid[4:]}", "record": mid,
             "media": f"media/live/{ev}/{aid}/clips/{mid}.mp4"}

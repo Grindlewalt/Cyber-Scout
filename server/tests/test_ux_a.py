@@ -14,6 +14,7 @@ def _status(data, **st):
 def test_session_processing_state(client, admin, data, monkeypatch):
     monkeypatch.setattr(workerstatus, "STARTED", time.time())          # the api just started: no "never started" yet
     p = admin.get("/session").json()["processing"]
+    assert p.pop("worker")["state"] == "starting"                      # and a sentence people can read (server/workerstatus.py)
     assert p == {"paused": None, "paused_by": None, "worker_seen": None, "reason": None, "why": None,
                  "worker_down": None}                                  # unknown yet
     now = time.time()

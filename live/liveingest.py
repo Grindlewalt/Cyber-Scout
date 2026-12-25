@@ -337,53 +337,61 @@ def tba_cut(ev, m, root=None, now=None, log=print, ocr=None, cut=None, measure=N
 
 
 # ---------------------------------------------------------------- trackability
-def stream_camera(ev, sid):
+def event_dirs(ev, data=None):
+    """layout.event_dirs; data: another data dir than $DATA (the API's cfg.DATA)."""
+    import layout as LY
+    ds = LY.event_dirs(ev)
+    return [os.path.join(data, "events", ev)] + ds[1:] if data else ds
+
+
+def stream_camera(ev, sid, data=None):
     """Calibration of a stream source's camera: events/<ev>/camera_<sid>.json, else camera.json when it was
     calibrated on this source (calibration wizard writes "source").  Data dir first, then the repo."""
-    import layout as LY
     if not sid: return None
-    for d in LY.event_dirs(ev):
+    for d in event_dirs(ev, data):
         p = os.path.join(d, f"camera_{sid}.json")
         if os.path.exists(p): return p
-    for d in LY.event_dirs(ev):
+    for d in event_dirs(ev, data):
         p = os.path.join(d, "camera.json")
         if os.path.exists(p) and (_jload(p, {}) or {}).get("source") == sid: return p
     return None
 
 
-def trackable(ev, sid):
-    """-> dict(ok, reason, camera, layout): can the tracker run on this stream's clips?"""
+def trackable(ev, sid, data=None):
+    """-> dict(ok, reason, camera, layout, missing): can the tracker run on this stream's clips?  The one rule: the
+    recorder's note, the worker and the API's readiness (server/readiness.py) all ask here.  missing: "source" |
+    "box" | "camera" (+ camera: the calibration it does have, when only the box is missing)."""
     import layout as LY
     if not sid:
-        return dict(ok=False, reason="record has no source id (meta.json)")
-    L = LY.find(ev=ev)
+        return dict(ok=False, missing="source", reason="record has no source id (meta.json)")
+    L = LY.find(event_dir=os.path.join(data, "events", ev) if data else None, ev=ev)
     sl = L.sources.get(sid) if L else None
+    cam = stream_camera(ev, sid, data)
     if sl is None or not (sl.has("field") or sl.has("overhead")):
-        return dict(ok=False, reason="the stream's layout has no field/overhead box")
-    cam = stream_camera(ev, sid)
+        return dict(ok=False, missing="box", camera=cam, reason="the stream's layout has no field/overhead box")
     if not cam:
-        return dict(ok=False, reason=f"no calibration for the stream camera (camera_{sid}.json)")
+        return dict(ok=False, missing="camera", reason=f"no calibration for the stream camera (camera_{sid}.json)")
     lay = {"version": 1, "processing_source": sid, "sources": {sid: L.doc["sources"][sid]}}
-    return dict(ok=True, reason="trackable", camera=cam, layout=lay, view_ref=stream_view_ref(ev, sid),
-                dynamic=stream_dynamic(ev, sid))
+    return dict(ok=True, reason="trackable", camera=cam, layout=lay, view_ref=stream_view_ref(ev, sid, data),
+                dynamic=stream_dynamic(ev, sid, data))
 
 
-def stream_dynamic(ev, sid):
+def stream_dynamic(ev, sid, data=None):
     """Track this stream with a camera per frame (process(dynamic=True))?  sources.dynamic_on of the source in
     events/<ev>/sources.json: the admin's `dynamic` true / false, else (null = auto) the detected `program_feed`."""
-    import layout as LY, sources as SRC
-    for d in LY.event_dirs(ev):
+    import sources as SRC
+    for d in event_dirs(ev, data):
         s = SRC.get(SRC.load(d), sid)
         if s is not None: return SRC.dynamic_on(s)
     return False
 
 
-def stream_view_ref(ev, sid):
+def stream_view_ref(ev, sid, data=None):
     """The calibrated view of a stream camera -> process.view_ref (a program feed is tracked only while that camera
     is on air): events/<ev>/view_<sid>.png, the wizard's median frame saved when the calibration was ACCEPTED
     (server calib_accept).  Never the wizard's working plate: a later Detect overwrites it (2026wagg day 2: every
     frame became "off air").  None = no check."""
-    p = os.path.join(data_dir(), "events", ev, f"view_{sid}.png")
+    p = os.path.join(data or data_dir(), "events", ev, f"view_{sid}.png")
     return p if os.path.exists(p) else None
 
 
@@ -519,6 +527,35 @@ def worker_config(data):
     return c.get("tba_key") or os.environ.get("TBA_KEY") or "", list(events), c.get("options") or {}
 
 
+def today_dates(info=None, now=None):
+    """Today's date(s) for webcast matching: UTC and event-local (info: TBA /event, its timezone)."""
+    now = datetime.fromtimestamp(now, timezone.utc) if now else datetime.now(timezone.utc)
+    out = {now.strftime("%Y-%m-%d")}
+    tz = (info or {}).get("timezone")
+    if tz:
+        try:
+            from zoneinfo import ZoneInfo
+            out.add(now.astimezone(ZoneInfo(tz)).strftime("%Y-%m-%d"))
+        except Exception:
+            pass
+    return out
+
+
+def record_window(info):
+    """(first, last) date the recorder records an event: its TBA dates +- 1 day; None = unknown dates (it records)."""
+    if not info or not info.get("start_date"): return None
+    try:
+        return (datetime.fromisoformat(info["start_date"]).date() - timedelta(days=1),
+                datetime.fromisoformat(info.get("end_date") or info["start_date"]).date() + timedelta(days=1))
+    except ValueError:
+        return None
+
+
+def webcast_day(s):
+    """The day a TBA webcast source is for (YYYY-MM-DD), None for a link that serves every day."""
+    return _norm_date((s.get("webcast") or {}).get("date"))
+
+
 def live_sources(doc, today=None, event=None):
     """Livestream sources worth trying now, best first.  TBA webcasts dated another day are skipped (a
     multi-day event usually has a new stream per day), unless no source is dated today.  Order: marked
@@ -540,7 +577,7 @@ def live_sources(doc, today=None, event=None):
                            label=SRC.webcast_label(w, c["url"])))
     ls = [s for s in ls if s.get("enabled", True)]
     if not ls: return []
-    day = lambda s: _norm_date((s.get("webcast") or {}).get("date"))
+    day = webcast_day
     if today:
         ls = [s for s in ls if not day(s) or day(s) in today] or ls
     rank = lambda s: (not (s.get("primary") or s.get("role") == "wide"), not (today and day(s) in (today or ())),
@@ -715,26 +752,14 @@ class Service:
         return info
 
     def today(self, ev, key):
-        """Today's date(s) for webcast matching: event-local (TBA timezone) and UTC."""
-        now = datetime.now(timezone.utc)
-        out = {now.strftime("%Y-%m-%d")}
-        tz = (self._event_info(ev, key) or {}).get("timezone") if key else None
-        if tz:
-            try:
-                from zoneinfo import ZoneInfo
-                out.add(now.astimezone(ZoneInfo(tz)).strftime("%Y-%m-%d"))
-            except Exception:
-                pass
-        return out
+        return today_dates(self._event_info(ev, key) if key else None)
 
     def in_dates(self, ev, key):
         if os.environ.get("LIVE_ANY_DATE") == "1": return True, "date check off (LIVE_ANY_DATE=1)"
         info = self._event_info(ev, key)
-        if not info or not info.get("start_date"): return True, "event dates unknown"
-        d0 = datetime.fromisoformat(info["start_date"]).date() - timedelta(days=1)
-        d1 = datetime.fromisoformat(info.get("end_date") or info["start_date"]).date() + timedelta(days=1)
-        today = datetime.now(timezone.utc).date()
-        return d0 <= today <= d1, f"event dates {info['start_date']}..{info.get('end_date')}"
+        w = record_window(info)
+        if not w: return True, "event dates unknown"
+        return w[0] <= datetime.now(timezone.utc).date() <= w[1], f"event dates {info['start_date']}..{info.get('end_date')}"
 
     # ------------------------------------------------------------ children
     def out_dir(self, ev, vid):

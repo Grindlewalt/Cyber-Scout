@@ -1,10 +1,10 @@
 """Followed events (what the worker tracks)."""
-import datetime, json, os, re, time
+import datetime, os, re, time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import audit, db as DB, workerconf
+from .. import audit, db as DB, readiness, workerconf, workerstatus
 from ..config import cfg
 from ..deps import EVENT_RE, User, require_role, valid_event
 from .settings import tba_call, tba_key_or_409
@@ -28,7 +28,10 @@ class EventOut(BaseModel):
     n_total: int | None = Field(None, description="matches known (TBA + livestream)")
     updated: float | None = Field(None, description="last site build (unix s); null = never built")
     calibrated: bool = Field(False, description="an overhead/livestream camera calibration exists")
-    needs_setup: bool = Field(True, description="no camera calibration yet: matches are not tracked until Video setup")
+    needs_setup: bool = Field(True, description="matches can't be tracked yet: neither the match uploads nor the stream of the "
+                                                "day (camera + field box) are set up")
+    ready: bool = Field(False, description="GET /events/{ev}/readiness: a match played now is tracked")
+    ready_line: str | None = Field(None, description="... its headline: ready, what we wait for, or the one thing left")
 
 
 class EventIn(BaseModel):
@@ -66,29 +69,6 @@ def apply_events_state(db, request, user, ev, state, action, ref=None):
     return audit.record(db, request, user, action, ev, ev, before, _snap(db, ev), ref)
 
 
-_SITE = {}      # path -> (mtime, summary): the worker rewrites event.json after every match
-
-
-def _site_summary(ev):
-    """Header of the worker's DATA/site/api/<ev>/event.json (name, dates, place, progress), {} if never built."""
-    p = os.path.join(cfg.DATA, "site", "api", ev, "event.json")
-    try:
-        mt = os.path.getmtime(p)
-    except OSError:
-        return {}
-    c = _SITE.get(p)
-    if c and c[0] == mt:
-        return c[1]
-    try:
-        d = json.load(open(p))
-        out = {k: d.get(k) for k in ("name", "short_name", "start", "end", "city", "state_prov", "n_done", "n_total", "updated",
-                                     "calibrated")}
-    except (OSError, ValueError, AttributeError):
-        out = {}
-    _SITE[p] = (mt, out)
-    return out
-
-
 def calibrated(ev) -> bool:
     """Overhead camera (camera.json) or a livestream camera (camera_<source>.json) saved for this event.  The repo's
     shipped calibrations (events/<ev>/) aren't in the api image: the worker reports those in the site build."""
@@ -100,15 +80,18 @@ def calibrated(ev) -> bool:
     return any(n == "camera.json" or (n.startswith("camera_") and n.endswith(".json")) for n in names)
 
 
-def event_out(r) -> EventOut:
-    s = _site_summary(r["key"])
+def event_out(r, db=None, ws=None) -> EventOut:
+    """db: adds ready / ready_line (not needed by the sync list)."""
+    s = readiness.site_summary(r["key"])
+    x = readiness.readiness(db, r["key"], r, ws) if db is not None else {}
     cal = calibrated(r["key"]) or bool(s.get("calibrated"))
     return EventOut(key=r["key"], name=r["name"] or s.get("name"), year=r["year"],
                     start_date=r["start_date"] or s.get("start"), end_date=r["end_date"] or s.get("end"),
                     city=r["city"] or s.get("city"), state_prov=r["state_prov"] or s.get("state_prov"),
                     country=r["country"], short_name=s.get("short_name"), added_at=r["added_at"],
                     n_done=s.get("n_done"), n_total=s.get("n_total"),
-                    updated=s.get("updated"), calibrated=cal, needs_setup=not cal)
+                    updated=s.get("updated"), calibrated=cal, needs_setup=not readiness.can_track(r["key"], None, r),
+                    ready=x.get("ready", False), ready_line=x.get("headline"))
 
 
 # ------------------------------------------------------------------ search TBA (the competition switcher's "Add")
@@ -223,7 +206,17 @@ def search_events(q: str = Query("", max_length=80), year: int | None = Query(No
 
 @router.get("", response_model=list[EventOut], summary="Followed events with dates, place, progress, setup state (viewer+)")
 def list_events(user: User = Depends(require_role("viewer")), db=Depends(DB.get_db)):
-    return [event_out(r) for r in db.execute("SELECT * FROM events ORDER BY start_date, key").fetchall()]
+    ws = workerstatus.processing_state()
+    return [event_out(r, db, ws) for r in db.execute("SELECT * FROM events ORDER BY start_date, key").fetchall()]
+
+
+def _webcasts(db, ev):
+    """The streams TBA lists become video sources at once (best effort: the worker looks again on its next pass)."""
+    if readiness.SRC is None: return
+    try:
+        readiness.SRC.add_webcasts(os.path.join(cfg.DATA, "events", ev), ev, tba_call(tba_key_or_409(db), f"/event/{ev}", ttl=600))
+    except (HTTPException, OSError, ValueError):
+        pass
 
 
 @router.post("", response_model=EventOut, status_code=201, summary="Follow an event (admin; checked on TBA)")
@@ -241,7 +234,8 @@ def add_event(body: EventIn, request: Request, user: User = Depends(require_role
         DB.set_setting(db, "events_configured", True)
         workerconf.write(db)
         audit.record(db, request, user, "events.follow", ev, ev, before, _snap(db, ev))
-    return event_out(db.execute("SELECT * FROM events WHERE key=?", (ev,)).fetchone())
+    _webcasts(db, ev)
+    return event_out(db.execute("SELECT * FROM events WHERE key=?", (ev,)).fetchone(), db)
 
 
 @router.delete("/{ev}", status_code=204, summary="Stop following an event (admin; its data is kept)")

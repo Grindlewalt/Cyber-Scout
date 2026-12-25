@@ -1,7 +1,8 @@
 """Live logs of the worker-side processes (Admin → Worker).  Mounted under /app/v1.  Admin only.
 
-  GET /admin/logs?since=worker:120,recorder:40   -> {roles: [{role, alive, at, age_s, doing, doing_since, also, started,
-                                                   pid, seq, lines}]}   lines = only those newer than the role's `since`
+  GET /admin/logs?since=worker:120,recorder:40&role=worker   -> {roles: [{role, alive, at, age_s, doing, doing_since, also, started,
+                                                   pid, seq, lines}]}   lines = only those newer than the role's `since`;
+                                                   role = only that one (a machine's log on the Machines page: its log_role)
 
 The worker, recorder and processors (live/runlog.py) each write DATA/logs/<role>.json (a ring of their last ~400 log lines, the
 current activity, a heartbeat `at` refreshed every ~15 s).  The containers can write DATA, so every file is untrusted: opened
@@ -77,8 +78,9 @@ def _order(r):
 
 @router.get("/admin/logs", summary="Live log + current activity of the worker, recorder and processors (admin)")
 def get_logs(since: str = Query("", max_length=600, description="role:seq pairs, comma separated: only newer lines"),
+             role: str | None = Query(None, max_length=80, description="only this role"),
              user: User = Depends(require_role("admin"))):
-    want = {}
+    want, only = {}, role
     for part in since.split(","):
         m = SINCE_RE.match(part.strip())
         if m: want[m.group(1)] = int(m.group(2))
@@ -90,6 +92,7 @@ def get_logs(since: str = Query("", max_length=600, description="role:seq pairs,
     now, out = time.time(), []
     for n in names:
         role = n[:-5]
+        if only and role != only: continue
         r = read_role(os.path.join(d, n), role, want.get(role, 0), now)
         if r is None: continue
         if not r["alive"] and r["age_s"] > FORGET_S and role not in ("worker", "recorder"): continue

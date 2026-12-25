@@ -364,6 +364,34 @@ def test_auto_mode_cuts_a_missed_match_by_tba_time(env, monkeypatch):
     assert len(cuts) == 1
 
 
+def test_auto_mode_keeps_the_reason_and_needs_no_upload_camera(env, monkeypatch):
+    """A stream that can't be tracked: the match keeps the reason (it stayed "queued").  A stream with its own calibration
+    (camera_<source>.json, no camera.json) is cut and tracked."""
+    import worker as W
+    doc = json.loads((env["evd"] / "sources.json").read_text())
+    (env["evd"] / "sources.json").write_text(json.dumps(SRC.set_video_mode(doc, "auto", "Coach")))
+    monkeypatch.setattr(W, "DATA", str(env["data"]))
+    monkeypatch.setattr(W, "build_site", lambda ev, tba: None)
+    T = T0 + 600.0
+    write_dir(env, "vidB", [], chunks=200, analysed_to=990.0)
+    real = LI.tba_cut
+    monkeypatch.setattr(LI, "tba_cut", lambda ev, m, **kw: real(ev, m, now=T + 400, cut=lambda d, a, b, dst: open(dst, "wb").write(b"clip") and 585.2,
+                                                                 measure=lambda c: None, log=kw.get("log", print)))
+    monkeypatch.setattr(W.videos, "candidates", lambda *a, **k: [])
+    monkeypatch.setattr(W.time, "time", lambda: T + 400)
+    lay = (env["evd"] / "layout.json").read_text()
+    (env["evd"] / "layout.json").write_text(lay.replace("field", "clock"))
+    (env["evd"] / "camera.json").rename(env["evd"] / "camera_url-abc.json")
+    W.sync(EV, FakeTBA([tba(4, score=40, actual=T)]))
+    st = W.load_status(EV)[f"{EV}_qm4"]
+    assert st["live_why"].startswith(W.NOT_TRACKABLE) and st.get("state") != "waiting_live"     # uploads are still looked up
+    (env["evd"] / "layout.json").write_text(lay)
+    calls = []
+    monkeypatch.setattr(W, "process_match", lambda ev, m, cfg, st, mc, live=None: calls.append(live) or False)
+    W.sync(EV, FakeTBA([tba(4, score=40, actual=T)]))
+    assert calls and calls[0]["teams_from"] == "tba" and "live_why" not in W.load_status(EV)[f"{EV}_qm4"]
+
+
 def test_missed_matches_are_cut_before_any_tracking(env, monkeypatch):
     """All missed played matches get their TBA-time cut first, so processors on other cards have clips to take while
     the worker tracks one (it used to cut one, track it for minutes, then cut the next)."""

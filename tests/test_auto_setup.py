@@ -376,3 +376,128 @@ def test_sweep_skips_old_recordings_and_duplicate_links(env):
     j = SRC.get_job(data, jid); j.update(state="done"); SRC._jsave(os.path.join(SRC.jobs_dir(data), jid + ".json"), j)
     (env["evd"] / "auto_setup" / SID / "state.json").write_text(json.dumps(dict(status="ok", at=1.0, media_kind="clip", clock=[1, 2, 3, 4])))
     assert SRC.auto_setup_sweep(data, log=lambda *a: None) is None
+
+
+# ---------------------------------------------------------------- accepted by itself (option auto_accept)
+def _result(env, verdict="good", kind="clip", clock=True, mark=0.25, **st):
+    """A finished set-up job's files, without the vision."""
+    d = env["evd"] / "auto_setup" / SID
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "state.json").write_text(json.dumps(dict(dict(
+        status="ok", at=2.0, media_kind=kind, clock=[866, 988, 1052, 1064] if clock else None, fixed=dict(verdict=verdict)), **st)))
+    (d / f"camera_{SID}.json").write_text(json.dumps(dict(CAM, source=SID, calib=dict(tag_rms_px=mark, verdict=verdict))))
+    (d / f"view_{SID}.png").write_bytes(b"view")
+    (d / "layout.json").write_text(json.dumps({"sources": {SID: dict(W=1920, H=1080, regions=[
+        dict(id="a0", kind="scoreboard", box=[0, 824, 1920, 1080]), dict(id="afield", kind="field", box=[0, 142, 1920, 824])])}}))
+    return d
+
+
+def _sweep(env): return SRC.auto_setup_sweep(str(env["data"]), log=lambda *a: None)
+def _state(env): return SRC.auto_state(str(env["evd"]), SID, str(env["data"]))
+
+
+def _done(env):
+    data = str(env["data"])
+    jid = json.loads((env["evd"] / "auto_setup" / SID / "job.json").read_text())["id"]
+    j = SRC.get_job(data, jid); j.update(state="done"); SRC._jsave(os.path.join(SRC.jobs_dir(data), jid + ".json"), j)
+
+
+@pytest.mark.parametrize("verdict,taken", [("good", True), ("check", False), ("bad", False), (None, False)])
+def test_only_a_good_result_is_accepted_by_itself(env, verdict, taken):
+    recorder_dir(env, seconds=120, clip=True); _result(env, verdict)
+    assert _sweep(env) is None
+    assert LI.trackable(EV, SID)["ok"] is taken and bool(_state(env).get("accepted_at")) is taken
+    if taken:
+        c = SRC.auto_camera(str(env["evd"]), SID)
+        assert c["auto"] and not c["checked_at"] and c["can_undo"] and c["accepted_by"] == SRC.AUTO_BY
+
+
+def test_auto_accept_can_be_turned_off_and_leaves_a_persons_camera_alone(env):
+    recorder_dir(env, seconds=120, clip=True); _result(env)
+    (env["data"] / "config").mkdir()
+    conf = env["data"] / "config" / "worker.json"
+    conf.write_text(json.dumps({"options": {"auto_accept": False}}))
+    _sweep(env); assert not _state(env).get("accepted_at")
+    conf.write_text(json.dumps({"options": {"auto_accept": None}}))                    # never set: on
+    (env["evd"] / "camera.json").write_text(json.dumps(dict(CAM, source=SID, calib=dict(accepted_by="Coach"))))
+    _sweep(env); assert not _state(env).get("accepted_at")                             # calibrated by hand: kept
+    (env["evd"] / "camera.json").unlink()
+    _sweep(env); assert _state(env)["accepted_auto"] is True
+
+
+def test_boxes_a_person_drew_survive_an_automatic_accept(env):
+    recorder_dir(env, seconds=120, clip=True); _result(env)
+    lp = env["evd"] / "layout.json"
+    lp.write_text(json.dumps({"sources": {SID: dict(W=1920, H=1080, regions=[dict(id="r0", kind="field", box=[10, 20, 1900, 700])])}}))
+    _sweep(env)
+    regs = json.loads(lp.read_text())["sources"][SID]["regions"]
+    assert [(r["kind"], r["box"][1]) for r in regs] == [("scoreboard", 824), ("field", 20)]
+
+
+def test_undo_puts_everything_back_and_is_final(env):
+    evd = env["evd"]
+    recorder_dir(env, seconds=120, clip=True)
+    before = {"sources": {SID: dict(W=1920, H=1080, regions=[dict(id="r0", kind="station_red", box=[0, 700, 300, 900])]),
+                          "tba-uploads-wide": dict(W=1920, H=1080, regions=[])}, "processing_source": "tba-uploads-wide"}
+    (evd / "layout.json").write_text(json.dumps(before))
+    _result(env); _sweep(env)
+    assert LI.trackable(EV, SID)["ok"]
+    (evd / f"pose_latest_{SID}.json").write_text("{}")                                 # a match was tracked with it
+    out = SRC.undo_auto(str(evd), SID, by="Coach")
+    assert out["restored"] is False and json.loads((evd / "layout.json").read_text()) == before
+    assert not any((evd / f).exists() for f in ("camera.json", f"view_{SID}.png", f"pose_latest_{SID}.json"))
+    st = _state(env)
+    assert st["undone_by"] == "Coach" and not st.get("accepted_at") and st["status"] == "ok"
+    _sweep(env); assert not LI.trackable(EV, SID)["ok"]                                # not by itself again
+    with pytest.raises(ValueError):
+        SRC.undo_auto(str(evd), SID)
+    SRC.accept_auto(str(evd), SID, by="Coach")                                         # a person still can
+    assert LI.trackable(EV, SID)["ok"] and not SRC.auto_camera(str(evd), SID)["auto"] and not _state(env).get("undone_at")
+
+
+def test_a_set_up_from_the_first_minutes_is_looked_at_again_with_a_match(env, monkeypatch):
+    pytest.importorskip("cv2")
+    evd = env["evd"]
+    (evd / "camera.json").write_text(json.dumps(dict(CAM, source="tba-uploads-wide")))    # the uploads' camera: never touched
+    recorder_dir(env, seconds=120); _result(env, kind="sample")
+    assert _sweep(env) is None and LI.trackable(EV, SID)["ok"]                         # tracked from the first minutes on
+    first = SRC.auto_camera(str(evd), SID)
+    recorder_dir(env, seconds=120, clip=True)
+    assert _sweep(env) == SID                                                          # a match clip: look again
+    _done(env)
+    # the clip says "check": the one in use stays, with a note, and it isn't tried a third time
+    su = fake_setup(); su["report"]["fixed"]["verdict"] = "check"
+    assert run_job(env, monkeypatch, su)["state"] == "done"
+    st = _state(env)
+    assert st["accepted_auto"] and st["media_kind"] == "sample" and st["clip_try"]["verdict"] == "check"
+    assert SRC.auto_camera(str(evd), SID) == first and _sweep(env) is None
+    # ... a good one replaces it, and undo still goes back to before the first
+    st.pop("clip_try"); (evd / "auto_setup" / SID / "state.json").write_text(json.dumps(st))
+    su = fake_setup(); su["report"]["fixed"]["verdict"] = "good"
+    assert run_job(env, monkeypatch, su)["state"] == "done"
+    assert _sweep(env) is None
+    c = SRC.auto_camera(str(evd), SID)
+    assert c["auto"] and c["accepted_at"] > first["accepted_at"] and _state(env)["media_kind"] == "clip"
+    SRC.undo_auto(str(evd), SID, by="Coach")
+    assert SRC.auto_camera(str(evd), SID) is None
+    assert json.loads((evd / "camera.json").read_text())["source"] == "tba-uploads-wide"
+
+
+def test_a_checked_set_up_is_final(env):
+    recorder_dir(env, seconds=120); _result(env, kind="sample"); _sweep(env)
+    c = SRC.confirm_auto(str(env["evd"]), SID, by="Coach")
+    assert c["checked_by"] == "Coach" and c["auto"]
+    recorder_dir(env, seconds=120, clip=True)
+    assert _sweep(env) is None and SRC.auto_accept_due(str(env["evd"]), SID, dict(status="ok", fixed=dict(verdict="good"))) is False
+
+
+def test_a_failed_second_look_waits_before_the_next(env, monkeypatch):
+    import time
+    recorder_dir(env, seconds=120); _result(env, kind="sample", clock=False); _sweep(env)
+    recorder_dir(env, seconds=120, clip=True)
+    p = env["evd"] / "auto_setup" / SID / "state.json"
+    st = json.loads(p.read_text())
+    p.write_text(json.dumps(dict(st, last_error=dict(status="error", at=time.time(), message="x"))))
+    assert _sweep(env) is None                                                         # (it was queued again every minute)
+    p.write_text(json.dumps(dict(st, last_error=dict(status="error", at=time.time() - 4000, message="x"))))
+    assert _sweep(env) == SID

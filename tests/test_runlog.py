@@ -32,6 +32,9 @@ def fresh():
     ("https://user:pw0rd@host.example/x", "pw0rd"),
     ("blob 3f9a1c7e5b2d4a68901c3e5f7a9b1d3f5a7c9e1b rest", "3f9a1c7e5b2d4a68901c3e5f7a9b1d3f5a7c9e1b"),
     ("b64 QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5 x", "QUJDREVGR0hJSktMTU5PUFFSU1RVVldY"),
+    ("machine csm_a-b_c-d_e-fGhIjKlMnOpQrStUvWxYz0123456789a", "GhIjKlMnOpQrStUvWxYz"),     # (dashes: looks like joined words)
+    ("joined with M-7K2M-9QXR-4TBN-0HWE ok", "9QXR"),
+    ("sign in with 7K2M-9QXR-4TBN-0HWE", "9QXR"),
     ("tok Ab3dEf6hIj9lMn2pQr5tUv8xYz1BcD4fGh7J", "Ab3dEf6hIj9lMn2pQr5tUv8xYz1BcD4fGh7J"),
 ])
 def test_redacted(raw, gone):

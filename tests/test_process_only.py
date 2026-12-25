@@ -49,6 +49,7 @@ def env(tmp_path, monkeypatch):
     for k in ("LIVE_DIR", "LAYOUT", "DYNAMIC", "WORKER_TRACK", "PROCESS_ONLY", "ONCE", "PAUSE_PROCESSING"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(W, "WORKER_CONF", str(data / "config" / "worker.json"))
+    monkeypatch.setattr(W, "MACHINES_CONF", str(data / "config" / "machines.json"))
     monkeypatch.setattr(W, "_DELEGATING", [None])
     (evd / "layout.json").write_text(json.dumps({"processing_source": "url-abc", "sources": {"url-abc": {
         "W": 1920, "H": 1080, "role": "wide", "regions": [{"kind": "field", "box": [0, 150, 1920, 1080]}]}}}))
@@ -165,6 +166,99 @@ def test_main_worker_delegates_while_a_processor_is_alive(env, monkeypatch):
     assert calls == []
 
 
+def test_main_worker_paused_on_the_machines_page_leaves_tracking_alone(env, monkeypatch):
+    """Paused by itself: it tracks nothing, even with no processor alive or WORKER_TRACK=1, but still builds the site."""
+    calls, sites = [], []
+    monkeypatch.setattr(W, "process_match", fake_track(env, calls, by="main"))
+    monkeypatch.setattr(W, "build_site", lambda ev, t: sites.append(ev))
+    monkeypatch.setattr(W, "_BEAT", {"reason": None, "thr": None})
+    t, conf = FakeTBA([tba(1, score=-1)]), env["data"] / "config" / "machines.json"
+    m0 = W._conf_mtime()
+    conf.write_text(json.dumps({"paused": ["gpu1", "server"]}))
+    assert W._conf_mtime() != m0                                             # (a sleeping worker wakes up for it)
+    for w in ("auto", "1"):
+        monkeypatch.setenv("WORKER_TRACK", w)
+        W.sync(EV, t)
+    assert calls == [] and sites == [EV, EV]
+    assert json.loads((env["data"] / "worker-status.json").read_text())["tracks_here"] is False
+    conf.write_text(json.dumps({"paused": ["gpu1"]}))                        # another machine's pause isn't ours
+    W.sync(EV, t)
+    assert calls and json.loads((env["data"] / "worker-status.json").read_text())["tracks_here"] is True
+    conf.write_text("{broken"); assert not W.machine_paused()
+
+
+def test_a_paused_processor_waits_and_the_main_worker_takes_over(env, monkeypatch):
+    (env["data"] / "config" / "worker.json").write_text(json.dumps({"events": [EV]}))
+    (env["data"] / "config" / "machines.json").write_text(json.dumps({"paused": ["gpu1"]}))
+    model = env["data"] / "robot.onnx"; model.write_bytes(b"m")
+    monkeypatch.setattr(W, "MODEL", str(model))
+    monkeypatch.setattr(W, "SharedTBA", lambda key: FakeTBA([tba(1)]))
+    monkeypatch.setenv("WORKER_ID", "gpu1-c0ffee-7"); monkeypatch.setenv("PROCESSOR_TAG", "gpu1"); monkeypatch.setenv("HOST_GPU", "1")
+    monkeypatch.setattr(W, "PROCESS_ONLY", False); monkeypatch.setattr(W, "WORKER_ID", "x")
+    calls, beats, alive = [], [], []
+    monkeypatch.setattr(W, "process_match", fake_track(env, calls))
+    monkeypatch.setattr(W, "PAUSED", [False, "env"])
+
+    def look(*a, **k):
+        beats.append(json.loads(open(W._proc_file("gpu1-c0ffee-7")).read())); alive.append(W.processors_alive())
+        raise KeyboardInterrupt
+    monkeypatch.setattr(W, "_sleep", look)
+    old = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            W.process_only()
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    b = beats[0]
+    assert calls == [] and b["paused"] is True and b["state"] == "waiting" and "Machines page" in b["note"]
+    assert (b["tag"], b["host_gpu"], b["gpu"]) == ("gpu1", "1", "0") and alive == [[]]
+
+
+def test_heartbeats_follow_their_own_intervals():
+    """One module constant per beat: a second BEAT_S = 120 used to replace PROC_BEAT_S for claims and processors."""
+    import re, subprocess
+    src = open(W.__file__).read()
+    assert len(re.findall(r"^BEAT_S *=", src, re.M)) == 1 and W.STATUS_BEAT_S == 30
+    out = subprocess.run([sys.executable, "-c", "import worker as W; print(W.BEAT_S, W.STATUS_BEAT_S)"], capture_output=True, text=True,
+                         cwd=os.path.dirname(W.__file__), env=dict(os.environ, PROC_BEAT_S="7"))
+    assert out.stdout.split()[-2:] == ["7.0", "30"], out.stderr[-500:]
+
+
+def test_a_claim_keeps_when_it_was_taken(env):
+    """"for N min" on the page: refreshing the claim must not restart it; a Client's goes stale sooner than a card's."""
+    d, k, p = str(env["data"]), f"{EV}_qm1", env["evd"] / "claims" / f"{EV}_qm1.json"
+    CL = W.CL
+    assert CL.claim(d, EV, k, "app-m3")
+    c = json.loads(p.read_text()); c.update(since=c["since"] - 300, at=c["at"] - 60); p.write_text(json.dumps(c))
+    assert CL.heartbeat(d, EV, k, "app-m3") and CL.claim(d, EV, k, "app-m3")
+    n = json.loads(p.read_text())
+    assert n["since"] == c["since"] and n["at"] > c["at"] + 50
+    p.write_text(json.dumps(dict(n, at=time.time() - CL.APP_CLAIM_S - 1)))
+    assert not CL.claimed_elsewhere(d, EV, k, "gpu0") and CL.claim(d, EV, k, "gpu0")       # a laptop asleep for ten minutes
+    n = json.loads(p.read_text())
+    assert n["by"] == "gpu0" and time.time() - n["since"] < 5 and not CL.heartbeat(d, EV, k, "app-m3")
+    p.write_text(json.dumps(dict(n, at=time.time() - CL.APP_CLAIM_S - 1)))
+    assert not CL.claim(d, EV, k, "app-m3")                                                # others: CLAIM_S
+    assert sorted(os.listdir(p.parent)) == [".lock", f"{EV}_qm1.json"]
+
+
+def test_a_stale_claim_goes_to_exactly_one(env):
+    import threading
+    d, k = str(env["data"]), f"{EV}_qm1"
+    p = env["evd"] / "claims" / f"{k}.json"; p.parent.mkdir(exist_ok=True)
+    for _ in range(20):
+        p.write_text(json.dumps({"by": "app-m1", "at": time.time() - 9999}))
+        won, go = [], threading.Barrier(8)
+
+        def take(i):
+            go.wait()
+            if W.CL.claim(d, EV, k, f"gpu{i}"): won.append(f"gpu{i}")
+        ts = [threading.Thread(target=take, args=(i,)) for i in range(8)]
+        for t in ts: t.start()
+        for t in ts: t.join()
+        assert len(won) == 1 and json.loads(p.read_text())["by"] == won[0]
+
+
 def test_reconcile_is_driven_by_the_match_file(env, monkeypatch):
     """A processor tracked qm1 from the stream before TBA posted (status.json knows nothing): once TBA posts,
     the main worker reconciles it, once."""
@@ -253,7 +347,8 @@ def test_process_match_passes_dynamic_and_writes_the_match_file_last(env, monkey
     assert W.process_match(EV, m, {"video_mode": "livestream"}, status, {}, live=live) is True
     assert seen == {"dynamic": True, "file_during_enrich": False} and mp.exists()
     assert not (env["evd"] / "status.json").exists()
-    assert json.loads((env["evd"] / "proc_status" / f"{EV}_qm1.json").read_text())["state"] == "done"
+    st = json.loads((env["evd"] / "proc_status" / f"{EV}_qm1.json").read_text())
+    assert st["state"] == "done" and st["took_s"] >= 0 and st["by"] == W.WORKER_ID and st["machine"]     # who, how long
     assert (env["media"] / EV / f"{EV}_qm1.mp4").exists()                     # clip kept (no proxy here)
 
 
@@ -393,3 +488,40 @@ def test_gpu_out_of_memory_is_not_a_failed_try(env, monkeypatch):
     tried.clear()
     W.sync(EV, FakeTBA([tba(1), tba(2), tba(3)]))
     assert len(tried) == 1
+
+
+def test_replay_snapshots_are_only_made_again_when_their_inputs_change(env, monkeypatch):
+    """OFF-9: every site build made all of them again (a minute of the worker, and every synced phone downloaded them)."""
+    d = env["data"] / "site" / "api" / EV
+    monkeypatch.setattr(W, "API", str(d.parent)); monkeypatch.setattr(W, "_SNAP_SIG", {})
+    T0 = 1_790_000_000
+    ts = [T0 + 1000 * i for i in range(1, 7)]
+    tm = lambda n, t, **kw: dict({"key": f"{EV}_qm{n}", "comp_level": "qm", "actual_time": t, "alliances": {}, "score_breakdown": {}}, **kw)
+    ms = [tm(1, T0 + 500), tm(2, T0 + 5500)]
+    J = lambda p, o: (p.parent.mkdir(parents=True, exist_ok=True), p.write_text(json.dumps(o)))
+    put = lambda: J(env["data"] / "tba" / f"event__{EV}__matches.json", {"data": ms})
+    team = {"key": "frc1", "nickname": "One", "rank": 3, "opr": 10.0}
+    J(d / "event.json", {"teams": [team], "updated": 1}); put()
+    for t in ts: J(d / "dash" / f"{t}.json", {"t": t})
+    runs, rc = [], [0]
+
+    def run(cmd, timeout):
+        a = cmd[5:]
+        runs.append(a[0] if a[0] == "--snapshots" else int(a[1]))
+        for t in ts if a[0] == "--snapshots" else [int(a[1])]: J(d / "scout" / f"{t}.json", {})
+        J(d / "scout" / "index.json", {})
+        return rc[0]
+    monkeypatch.setattr(W, "_run_logged", run)
+
+    def build():
+        runs.clear(); W.scout_snapshots(EV); return list(runs)
+    assert build() == ["--snapshots"] and build() == []
+    J(d / "event.json", {"teams": [dict(team, rank=1, opr=12.0)], "updated": 2})            # (rank / OPR aren't used in a replay)
+    ms.append(tm(3, None, time=T0 + 9000, predicted_time=T0 + 9100)); put()
+    assert build() == []
+    J(d / "m" / f"{EV}_qm2.json", {"tracks": []}); assert build() == [ts[-1]]                # the newest match: the last one only
+    J(d / "m" / f"{EV}_qm1.json", {"tracks": []}); assert build() == ["--snapshots"]          # an early one, tracked late: all
+    (d / "scout" / f"{ts[2]}.json").unlink(); assert build() == [ts[2]]
+    J(d / "m" / f"{EV}_qm2.json", {"tracks": [1]}); rc[0] = 1
+    assert build() == [ts[-1]]; rc[0] = 0
+    assert build() == [ts[-1]] and build() == []                                             # failed: tried again
