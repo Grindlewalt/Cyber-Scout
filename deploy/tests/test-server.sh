@@ -83,7 +83,7 @@ out="$("$BASH_BIN" "$CS" doctor 2>&1)" || fail "doctor: exit $?"
 expect "doctor" "$out" "ok +worker is running" "ok +tracking on GPU 1 is running" "ok +worker sees its card" "ok +the robot detector" "Nothing is broken"
 mv "$old/data/models/robot.onnx" "$TMP/r"; sed -i.x "s#^MEDIA_MOUNT=.*#MEDIA_MOUNT=/srv/other#" "$old/install.conf"; echo '{"at":1000,"paused":false}' > "$old/data/worker-status.json"
 out="$("$BASH_BIN" "$CS" doctor 2>&1)" && fail "doctor with three faults said 0" || \
-  expect "doctor finds what is broken" "$out" "robot detector is missing" "copy robot.onnx to $old/data/models" "disk isn't mounted at /srv/other" "last heard from" "3 to fix"
+  expect "doctor finds what is broken" "$out" "robot detector \(robot.onnx\) is missing" "save it as $old/data/models/robot.onnx" "disk isn't mounted at /srv/other" "last heard from" "3 to fix"
 mv "$TMP/r" "$old/data/models/robot.onnx"; mv "$old/install.conf.x" "$old/install.conf"
 
 # (a real server has thousands of files: a list too long for one pipe buffer has to work too)
@@ -195,6 +195,109 @@ sed -i.x 's/^PUID=.*/PUID=4242/' "$srv/s/.env"; : > "$FAKE/log"
 out="$("$BASH_BIN" "$INSTALL" --yes --dir "$srv/s" --source "$FAKE/repo" 2>&1)" || fail "files of a gone user: exit $?"
 env_is "$srv/s" PUID "$ME"; expect "files of a user who is gone are handed over" "$(cat "$FAKE/log")" "^chown -R $ME:$MYG $srv/s$"
 
+# ---------------------------------------------------------------- what went wrong once
+ctrl_c() {  # ctrl_c PATTERN COMMAND...: somebody presses Ctrl+C right after the first docker, mv or rsync call that matches
+  local c; mkdir -p "$FAKE/hook"; rm -f "$FAKE/cut"
+  for c in docker mv rsync; do
+    { echo '#!/usr/bin/env bash'; echo "\"$(command -v $c)\" \"\$@\"; r=\$?"
+      echo '[ -e "$FAKE/cut" ] || ! grep -qE -- "$CUT" <<<"${0##*/} $*" || { touch "$FAKE/cut"; kill -INT 0; sleep 1; }; exit $r'; } > "$FAKE/hook/$c"; chmod +x "$FAKE/hook/$c"
+  done
+  out="$(CUT="$1" PATH="$FAKE/hook:$PATH" person -- "${@:2}")" || true                 # (0: it was past the point where it can stop, and finished)
+  [ -e "$FAKE/cut" ] || fail "never got to '$1'"
+}
+runs() { is "$1: the server runs again" "$(grep -oE 'compose (stop|up)' "$FAKE/log" | tail -n 1)" "compose up"; }
+box mishaps; old_install; touch "$FAKE/sudo-ok" "$FAKE/up"; mkdir -p "$old/app/.git" "$old/app/live"; cp -R "$ROOT/deploy" "$old/app/"
+m="$srv/nas/scout-media"; CS="$old/app/deploy/cyber-scout"
+sed -i.x "s|^MEDIA_DIR=.*|MEDIA_DIR=\"$m\"   # the big disk|; s|^WEB_PORT=.*|WEB_PORT=47561 # ours|; s|^PAUSE.*||" "$old/.env"; rm "$old/.env.x"
+out="$("$BASH_BIN" "$CS" status 2>&1)" || true
+expect ".env with quotes and comments" "$out" "http://192.168.1.20:47561$" "6580 GB free" "!isn't there"
+head -c 300000 /dev/urandom > "$old/data/models/robot.onnx"
+out="$("$BASH_BIN" "$CS" backup 2>&1)" || fail "backup: exit $?"; bk2="$(ls "$old"/backups/*.tar.gz)"
+expect "the app can tell when the last backup was" "$(cat "$old/data/config/last-backup.json")" '^\{"at": [0-9]{10}\}$'
+printf '#!/usr/bin/env bash\ncase " $* " in *" -czf - "*) "%s" "$@" | head -c 100000; exit 1;; *) exec "%s" "$@";; esac\n' "$(command -v tar)" "$(command -v tar)" | stub tar
+sleep 1; out="$("$BASH_BIN" "$CS" backup 2>&1)" && fail "a cut-off backup was called good" || expect "a backup on a full disk" "$out" "couldn't pack the backup"
+is "leaves no half file, and the one from before" "$(ls "$old"/backups/)" "$(basename "$bk2")"; rm "$FAKE/bin/tar"
+
+ctrl_c "docker compose stop" "$BASH_BIN" "$CS" --yes move-media "$srv/nas/new"; runs "move-media, stopped halfway"
+is "and every video is where .env says" "$(cat "$(sed -n 's/^MEDIA_DIR="\{0,1\}\([^" ]*\).*/\1/p' "$old/.env")"/2026demo/*.mp4 | tr '\n' ' ')" "video 1 video 2 video 3 "
+python3 -c "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('update users set name = \"later\"'); c.commit()" "$old/data/app.db"
+for at in "docker compose stop" "mv .*data/app.db" "mv .*app.db .*/data/"; do
+  : > "$FAKE/log"; ctrl_c "$at" "$BASH_BIN" "$CS" --yes restore "$bk2"; runs "restore, Ctrl+C after '$at'"
+  case "$(name "$old/data/app.db" 2>&1)" in
+    later) pass "nothing was replaced";;
+    pat) is "and what was there is kept" "$(name "$(ls -d "$old"/before-restore-*/app.db | tail -n 1)")" later
+      python3 -c "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('update users set name = \"later\"'); c.commit()" "$old/data/app.db";;
+    *) fail "no database after Ctrl+C in a restore";;
+  esac
+done
+: > "$FAKE/log"; head -c $(($(wc -c < "$bk2") / 2)) "$bk2" > "$TMP/half.tar.gz"
+out="$("$BASH_BIN" "$old/app/deploy/install.sh" --yes --dir "$old" --restore "$TMP/half.tar.gz" 2>&1)" && fail "restored half a file" || expect "install.sh --restore with half a file" "$(cat "$FAKE/log")" "!compose"
+out="$("$BASH_BIN" "$CS" --yes restore "$TMP/half.tar.gz" 2>&1)" && fail "cyber-scout restored half a file" || expect "cyber-scout restore with half a file" "$out" "only part of it was copied"
+is "and changed nothing" "$(name "$old/data/app.db")" later
+
+# video that comes and goes while it is copied (the recorder makes and deletes segments all the time)
+m="$(sed -n 's/^MEDIA_DIR="\{0,1\}\([^" ]*\).*/\1/p' "$old/.env")"          # (the move that got Ctrl+C above may have finished)
+mkdir -p "$m/live"; echo a > "$m/live/1.ts"
+stub rsync <<'E'
+#!/usr/bin/env bash
+for l in "$@"; do s="${p:-}"; p="$l"; done; mkdir -p "$l"; cp -R "$s." "$l"
+[ -e "$FAKE/pruned" ] || { touch "$FAKE/pruned"; rm "${s}live/1.ts"; echo b > "${s}live/2.ts"; exit 24; }                # 24: files vanished
+E
+out="$("$BASH_BIN" "$CS" --yes move-media "$srv/nas/while" 2>&1)" || { fail "move-media while it records: exit $?"; echo "$out"; }
+is "with the newest recording" "$(cat "$srv/nas/while/live/2.ts")" b
+is "the new folder is in .env" "$(sed -n 's/^MEDIA_DIR=//p' "$old/.env" | tail -n 1)" "$srv/nas/while"
+rm "$FAKE/bin/rsync"
+
+mkdir -p "$TMP/site/none"; printf 'SOURCE=git\nREPO=https://github.com/example/none.git\n' > "$old/install.conf"
+out="$("$BASH_BIN" "$CS" clients 2>&1)" || true
+expect "no Client published: says so, and what to do" "$out" "no Client program to hand out, and there is none at https://github.com/example/none/" "clients FOLDER"
+
+# data/ belongs to another account (PUID): written as that one, never as root
+if [ "$ME" != 0 ]; then
+  echo "$old/data" > "$FAKE/theirs"; rm "$old/data/models/robot.onnx"; echo from-home > "$TMP/robot.onnx"; : > "$FAKE/log"
+  mkdir -p "$old/data/downloads"; chmod 555 "$old/data/models" "$old/data/downloads"
+  out="$("$BASH_BIN" "$old/app/deploy/install.sh" --yes --dir "$old" --model "$TMP/robot.onnx" 2>&1)" || { fail "data/ of another account: exit $?"; echo "$out" | tail -20; }
+  is "the detector gets into another account's data/" "$(cat "$old/data/models/robot.onnx")" from-home
+  expect "as that account" "$(cat "$FAKE/log")" "^as #$ME: mkdir" "^as #$ME: tee" "^as #$ME: bash" "!chown"
+  chmod 555 "$old/data/config"; out="$("$BASH_BIN" "$CS" backup 2>&1)" || fail "backup of another account's data: exit $?"
+  expect "last-backup.json too" "$(tail -n 3 "$FAKE/log")" "^as #$ME: tee" "^as #$ME: mv"; rm "$FAKE/theirs"
+fi
+
+# a second admin: the server stays the first one's
+echo 4243 > "$FAKE/uid"; echo "4243 docker" > "$FAKE/groups"; : > "$FAKE/log"
+out="$(FAKE_ROOT=1 "$BASH_BIN" "$old/app/deploy/install.sh" --yes --dir "$old" 2>&1)" || { fail "update by a second admin: exit $?"; echo "$out" | tail -20; }
+expect "update by a second admin" "$out" "they stay theirs" "Cyber-Scout is running"
+expect "takes nothing over" "$(cat "$FAKE/log")" "!chown (-R )?4243"
+rm "$FAKE/uid"
+
+# a recording runs: "Go?" isn't yes by itself
+mkdir -p "$old/data/events/2026demo"; echo '{"state": "recording"}' > "$old/data/events/2026demo/livestream.json"; : > "$FAKE/log"
+out="$(person -- "$BASH_BIN" "$old/app/deploy/install.sh" --dir "$old")" && fail "updated during a recording without a yes" || expect "install.sh asks while it records" "$out" "2026demo is being recorded" "Nothing was changed"
+is "and restarted nothing" "$(cat "$FAKE/log")" ""; rm "$old/data/events/2026demo/livestream.json"
+
+# folders that aren't what they look like
+echo /gone/scout > "$FAKE/project"
+out="$("$BASH_BIN" "$INSTALL" --yes --dir "$srv/moved" --port 47569 --source "$FAKE/repo" 2>&1)" && fail "took over the containers of a missing folder" || \
+  expect "containers of a folder that is gone" "$out" "/gone/scout, and that folder isn't there any more" "nothing is lost" "docker compose -p cyber-scout down"
+rm "$FAKE/project"
+if [ "$ME" != 0 ]; then
+  mkdir -p "$srv/closed/data"; chmod 000 "$srv/closed"
+  out="$("$BASH_BIN" "$INSTALL" --yes --dir "$srv/closed" --source "$FAKE/repo" 2>&1)" && fail "installed over a folder it can't read" || expect "a folder it can't look into" "$out" "may not look into $srv/closed"
+  chmod 755 "$srv/closed"
+fi
+mkdir -p "$srv/other/data"; echo "services: {}" > "$srv/other/docker-compose.yml"; echo theirs > "$srv/other/data/x"; : > "$FAKE/log"
+out="$("$BASH_BIN" "$INSTALL" --uninstall --purge --yes --dir "$srv/other" 2>&1)" && fail "uninstalled something else" || expect "uninstall of another program's folder" "$out" "isn't a Cyber-Scout server"
+is "leaves it alone" "$(cat "$srv/other/data/x" "$FAKE/log")" theirs
+
+# uninstall: only what is ours, and never another folder's helper or containers
+mkdir "$srv/second"; printf '[Service]\nWorkingDirectory=%s\n' "$srv/second" > "$CS_UNIT_DIR/cyber-scout-updater.service"; : > "$CS_UNIT_DIR/cyber-scout-updater.path"
+echo "$srv/second" > "$FAKE/project"; echo mine > "$old/my-notes.txt"; : > "$FAKE/log"
+out="$("$BASH_BIN" "$old/app/deploy/install.sh" --uninstall --purge --yes --dir "$old" 2>&1)" || fail "purge: exit $?"
+expect "uninstall --purge" "$out" "belong to the server in $srv/second: left alone" "backups stay" "Still in $old: .*my-notes.txt"
+is "keeps the backups and what isn't ours, nothing else" "$(cd "$old" && ls -A | tr '\n' ' ')" "backups my-notes.txt "
+is "and the other server runs on" "$(grep -E 'compose|updater' "$FAKE/log" || true)" ""
+is "the videos on the other disk stay" "$(cat "$srv"/nas/while/2026demo/*.mp4 | tr '\n' ' ')" "video 1 video 2 video 3 "
+
 # ---------------------------------------------------------------- push.sh: this checkout to a "server" (a stand-in ssh)
 box push; mkdir -p "$TMP/remote" "$TMP/repo" "$TMP/builds"
 stub ssh <<'E'
@@ -202,7 +305,7 @@ stub ssh <<'E'
 # runs the command here, in the pretend server's home; the first upload breaks off after 1000 bytes
 while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -t) shift;; -O) exit 0;; *) break;; esac; done
 shift; cd "$FAKE/../remote" || exit 255
-case "$1" in "cat >> "*) if [ ! -e "$FAKE/broke" ]; then touch "$FAKE/broke"; f="${1#cat >> }"; head -c 1000 >> "$f"; cat >/dev/null; exit 255; fi;; esac
+case "$1" in *"cat >> "*) if [ ! -e "$FAKE/broke" ]; then touch "$FAKE/broke"; f="${1##*cat >> }"; f="${f%\'}"; head -c 1000 >> "$f"; cat >/dev/null; exit 255; fi;; esac
 HOME="$PWD" exec bash -c "$1"
 E
 # (a checkout with only what matters here; the real git)

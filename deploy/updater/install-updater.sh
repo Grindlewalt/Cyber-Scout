@@ -147,7 +147,8 @@ render cs-updater.path > "$UNIT_DIR/$NAME.path"
 render cs-updater.timer > "$UNIT_DIR/$NAME.timer"
 if [ "$MODE" = user ]; then chown -R "$OWNER:$GROUP" "$OWNER_HOME/.config/systemd" 2>/dev/null || true; fi
 SC daemon-reload
-SC enable --now "$NAME.path" "$NAME.timer" >/dev/null
+SC enable "$NAME.path" "$NAME.timer" >/dev/null
+SC restart "$NAME.path" "$NAME.timer"               # (not only started: a unit that ran for another folder would go on watching that one)
 SC start --no-block "$NAME.service"
 info "installed: $UNIT_DIR/$NAME.{service,path,timer}"
 if [ "$MODE" = user ] && [ "$(loginctl show-user "$OWNER" -p Linger --value 2>/dev/null)" != yes ]; then

@@ -41,7 +41,7 @@
 .PARAMETER Yes          No questions; use the defaults.
 .PARAMETER DryRun       Print what would be done; change nothing.
 .PARAMETER Uninstall    Stop and remove the containers, network and images; keep app\, data\ and .env.
-.PARAMETER Purge        With -Uninstall: also delete the install folder (all data!) after confirming.
+.PARAMETER Purge        With -Uninstall: also delete all its data after confirming (backups and files that aren't Cyber-Scout's stay).
 .PARAMETER KeepImages   With -Uninstall: leave the images.
 #>
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'interactive installer output')]
@@ -179,16 +179,19 @@ $EnvFile = Join-Path $Dir '.env'
 function Read-KeyValue([string]$file, [string]$key) {   # the last KEY=value line of a file (read as text, never run)
   if (-not (Test-Path -LiteralPath $file)) { return '' }
   $v = ''
-  foreach ($l in [IO.File]::ReadAllLines($file)) { if ($l -match "^$([regex]::Escape($key))=(.*)$") { $v = $Matches[1].Trim().Trim('"', "'") } }
-  return $v
+  foreach ($l in [IO.File]::ReadAllLines($file)) { if ($l -match "^$([regex]::Escape($key))=(.*)$") { $v = $Matches[1].Trim() } }
+  if ($v -match '^"([^"]*)"' -or $v -match "^'([^']*)'") { return $Matches[1] }   # like docker compose: quotes, and a comment behind the value
+  return ($v -replace '(^|\s+)#.*$', '')
 }
 function Read-EnvValue([string]$key) { return (Read-KeyValue $EnvFile $key) }
 function Read-ConfValue([string]$key) { return (Read-KeyValue (Join-Path $Dir 'install.conf') $key) }   # written below
-# .env must be UTF-8 without a BOM and LF line endings (docker compose reads it inside Linux tooling too)
-function Write-EnvFile([string[]]$lines) {
-  $enc = New-Object Text.UTF8Encoding $false
-  [IO.File]::WriteAllText($EnvFile, (($lines -join "`n") + "`n"), $enc)
+# UTF-8 without a BOM and LF line endings (docker compose reads .env inside Linux tooling too); written next to the file
+# first, so a full disk or a closed window never leaves half a .env
+function Write-TextFile([string]$file, [string[]]$lines) {
+  [IO.File]::WriteAllText("$file.new", (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
+  Move-Item -LiteralPath "$file.new" -Destination $file -Force
 }
+function Write-EnvFile([string[]]$lines) { Write-TextFile $EnvFile $lines }
 function Write-EnvKey([string]$key, [string]$value) {
   if ($DryRun) { Write-Host "  [dry-run] .env: $key=$value" -ForegroundColor DarkGray; return }
   $lines = @([IO.File]::ReadAllLines($EnvFile))
@@ -316,12 +319,24 @@ function Write-LogTail([int]$n) {   # the last N non-empty lines of the last ste
 if (-not $Prefix) { $Prefix = Read-EnvValue 'CS_PREFIX' }
 if (-not $Prefix) { $Prefix = 'cyber-scout' }
 if ($Prefix -notmatch '^[a-z0-9][a-z0-9-]*$') { Exit-Fail "-Prefix: lowercase letters, digits and - only ($Prefix)" }
+# The folder of the stack with this name when that is another one ('' = none, or this folder). Compose project names are
+# global: the same prefix from another folder would recreate, or remove, *those* containers.
+function Get-StackFolder {
+  if (-not $DockerOk) { return '' }
+  $d = (Invoke-Quiet 'docker' @('ps', '-a', '--filter', "label=com.docker.compose.project=$Prefix", '--format',
+        '{{.Label `com.docker.compose.project.working_dir`}}')).Out -split "`n" | Where-Object { $_.Trim() } | Select-Object -First 1
+  if ($d) { return [IO.Path]::GetFullPath($d.Trim()).TrimEnd('\', '/') }
+  return ''
+}
 if ($Uninstall) {
-  if (-not (Test-Path -LiteralPath (Join-Path $Dir 'docker-compose.yml')) -and -not $DryRun) {
-    Exit-Fail "$Dir doesn't look like a Cyber-Scout install (no docker-compose.yml). Use -Dir."
+  $cf = Join-Path $Dir 'docker-compose.yml'
+  if (-not (Test-Path -LiteralPath $cf) -or -not (Select-String -LiteralPath $cf -Pattern 'cyber-scout' -SimpleMatch -Quiet)) {
+    Test-Need "$Dir doesn't look like a Cyber-Scout install (no docker-compose.yml of Cyber-Scout in it). Use -Dir."
   }
   Write-Bold "Removing Cyber-Scout ($Prefix) from $Dir"
-  if ($DockerOk -and (Test-Path -LiteralPath (Join-Path $Dir 'docker-compose.yml'))) {
+  $other = Get-StackFolder
+  if ($other -and $other -ne $Dir.TrimEnd('\', '/') -and (Test-Path -LiteralPath $other)) { Write-Info "the containers and images named $Prefix belong to the server in ${other}: left alone" }
+  elseif ($DockerOk -and (Test-Path -LiteralPath $cf)) {
     if ($KeepImages) { [void](Invoke-Compose @('down', '--remove-orphans')) }
     else {
       if ((Invoke-Compose @('down', '--remove-orphans', '--rmi', 'all')) -ne 0) { [void](Invoke-Compose @('down', '--remove-orphans')) }
@@ -333,12 +348,18 @@ if ($Uninstall) {
   }
   if ($Purge) {
     $md = Read-EnvValue 'MEDIA_DIR'
-    Write-Warn "-Purge deletes $Dir completely: accounts, settings, scouting notes, processed matches and kept videos."
+    # only names that Cyber-Scout itself makes: a file somebody put there, and backups\, stay
+    $ours = @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue | Where-Object {
+      $_.Name -match '^(app|data|updater|\.env|install\.conf|app\.prev|\.app\.new|\.src\..*|install\.log(\.1)?|app\.bak-\d.*|\.env\.(new|bak-\d.*)|install\.conf\.new|docker-compose(\.(cpu|cdi))?\.yml(\.new|\.bak-\d.*)?)$' })
+    Write-Warn "-Purge deletes the server's data in ${Dir}: accounts, settings, scouting notes, processed matches and kept videos."
+    Write-Info "($(@($ours | ForEach-Object { $_.Name }) -join ' ')). Backups and files that aren't Cyber-Scout's stay."
     if (-not $Yes) {
       if (-not (Test-Interactive)) { Exit-Fail '-Purge needs a console to confirm (or add -Yes)' }
       if ((Read-Host 'Type DELETE to confirm') -cne 'DELETE') { Exit-Fail 'not confirmed; nothing deleted (containers are already removed)' }
     }
-    Invoke-Step "Remove-Item -Recurse -Force $Dir" { Remove-Item -LiteralPath $Dir -Recurse -Force }
+    foreach ($o in $ours) { Invoke-Step "Remove-Item -Recurse -Force $($o.FullName)" { Remove-Item -LiteralPath $o.FullName -Recurse -Force } }
+    if (-not $DryRun -and @(Get-ChildItem -LiteralPath $Dir -Force).Count -eq 0) { Remove-Item -LiteralPath $Dir }
+    elseif (-not $DryRun) { Write-Info "still in ${Dir}: $(@(Get-ChildItem -LiteralPath $Dir -Force | ForEach-Object { $_.Name }) -join ' ')" }
     if ($md -and $md -notmatch '^\./' -and -not $md.StartsWith($Dir)) { Write-Info "MEDIA_DIR was $md (outside the folder): left alone." }
     Write-Bold 'Removed.'
   } else {
@@ -438,17 +459,12 @@ $SetPort = ($Port -ne 0); $SetBind = [bool]$Bind; $SetPrefix = $PSBoundParameter
 if (-not $Bind) { $Bind = Read-EnvValue 'WEB_BIND' }; if (-not $Bind) { $Bind = '0.0.0.0' }
 if ($Port -eq 0) { $ep = Read-EnvValue 'WEB_PORT'; if ($ep) { $Port = [int]$ep } else { $Port = 7560 } }
 
-# Never take over another stack: compose project names are global, so the same prefix from another folder would
-# recreate *those* containers.
-$SameStack = $false
-if ($DockerOk) {
-  $other = ((Invoke-Quiet 'docker' @('ps', '-a', '--filter', "label=com.docker.compose.project=$Prefix", '--format',
-            '{{.Label `com.docker.compose.project.working_dir`}}')).Out -split "`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
-  if ($other) {
-    $other = $other.Trim()
-    if ([IO.Path]::GetFullPath($other).TrimEnd('\', '/') -eq $Dir.TrimEnd('\', '/')) { $SameStack = $true }
-    else { Test-Need "A Cyber-Scout stack named '$Prefix' already runs from $other. Update that one (-Dir `"$other`"), or install a second copy with -Prefix NAME (and another -Port)." }
-  }
+# never take over another stack
+if (-not $SetPrefix -and (Read-EnvValue 'CS_PREFIX')) { $Prefix = Read-EnvValue 'CS_PREFIX' }   # (the folder may have been picked just now)
+$other = Get-StackFolder; $SameStack = ($other -and $other -eq $Dir.TrimEnd('\', '/'))
+if ($other -and -not $SameStack) {
+  if (Test-Path -LiteralPath $other) { Test-Need "A Cyber-Scout stack named '$Prefix' already runs from $other. Update that one (-Dir `"$other`"), or install a second copy with -Prefix NAME (and another -Port)." }
+  else { Test-Need "The containers named '$Prefix' on this machine were started from $other, and that folder isn't there any more. Was it moved or renamed? Then nothing is lost: remove the old containers (docker compose -p $Prefix down; that deletes no data) and run this again with -Dir and the place where the folder is now. For a second, empty server next to it: -Prefix NAME and another -Port." }
 }
 
 $All = @('worker', 'recorder', 'api', 'web')
@@ -666,7 +682,7 @@ elseif ($Tarball -or $FromSite) {
   if ($HasApp -and -not $AppGit -and -not $FromConf) { $Swap = $true }
 } else {
   $CodeFrom = 'git'; $CodeText = "the newest from $($Repo -replace '\.git$', '')"; if ($Branch -ne 'main') { $CodeText += " ($Branch)" }
-  if ($HasApp -and -not $AppGit) {
+  if ($HasApp -and -not $AppGit -and (-not $FromConf -or (Test-Path -LiteralPath (Join-Path $App '.git')))) {   # (a plain copy that this installer made is simply replaced)
     $Swap = $true
     if (-not $ReplaceApp -and -not (Test-Interactive)) {
       Test-Need "$App isn't a git checkout (copied by hand?). Run this again with -ReplaceApp: it is kept as app.bak-<time>, the new code comes from $Repo."
@@ -706,7 +722,7 @@ Write-Prose 'Updates' 'run this installer again (updating from the web app needs
 if ($Paused) {
   Write-Host ''
   Write-Warn 'Tracking is paused in its .env (PAUSE_PROCESSING=1), and stays paused:'
-  Write-Warn 'no match is tracked until you press Resume in the web app, Admin -> Settings.'
+  Write-Warn 'no match is tracked until you press Resume processing on the Machines page.'
 }
 Write-Host ''
 if ((Test-Interactive) -and -not (Test-YesAnswer 'Go? This is the last question; the first build takes 5-20 minutes' 'y')) { Exit-Fail 'Nothing was changed.' }
@@ -859,7 +875,7 @@ $confLines = @('# How this Cyber-Scout was installed (written by install.ps1). R
   "BRANCH=$(if ($CodeFrom -eq 'git') { $Branch })", "TARBALL=$(if ($CodeFrom -eq 'tarball') { $Tarball })", "VERSION=$GitSha",
   "INSTALLED_AT=$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
 Invoke-Step "write $(Join-Path $Dir 'install.conf') (SOURCE=$CodeFrom)" {
-  [IO.File]::WriteAllText((Join-Path $Dir 'install.conf'), (($confLines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
+  Write-TextFile (Join-Path $Dir 'install.conf') $confLines
 }
 
 # ---------------------------------------------------------------- .env (infrastructure only; no secrets needed)
@@ -1000,7 +1016,10 @@ if ($DryRun) { Write-Host "  [dry-run] Client programs for laptops -> $(Join-Pat
 else {
   $got = $false; try { $got = Save-ClientDownload } catch { Write-Verbose "$_" }
   if ($got) { Write-Info 'the Client for laptops is ready to hand out (/downloads/)' }
-  else { Write-Info "no Client programs for laptops here yet (put them in $(Join-Path $Dir 'data\downloads') and run this again)" }
+  else {
+    Write-Info 'No Client program for laptops: none is published where this code came from. Laptops and phones use the web address in a browser;'
+    Write-Info "only working without a network needs the Client. When you have the programs (client/README.md: how to build them), put them in $(Join-Path $Dir 'data\downloads') and run this again."
+  }
 }
 
 # ---------------------------------------------------------------- build + start
@@ -1184,9 +1203,9 @@ if ($Code) {
 }
 if (-not $haveModel -and $WithWorker) {
   Write-Host ''
-  Write-Prose 'Still missing' "the robot detector. Without it no match is tracked; everything else works. It isn't in the code: copy robot.onnx from another Cyber-Scout server (data/models/robot.onnx) or ask your team for it, and put it here (no restart needed): $ModelPath"
+  Write-Prose 'Still missing' "the robot detector (robot.onnx). Without it no match is tracked; everything else works. It isn't published anywhere, so running this again won't bring it. It comes from another Cyber-Scout server (data/models/robot.onnx there) or from training your own (live/train in the code). Put it here (no restart needed): $ModelPath"
 }
-if ($Paused) { Write-Host ''; Write-Row 'Paused' 'Tracking is switched off in .env. To turn it on: Admin -> Settings -> Resume.' -Color Yellow }
+if ($Paused) { Write-Host ''; Write-Row 'Paused' 'Tracking is switched off in .env. To turn it on: Machines -> Resume processing.' -Color Yellow }
 if ($UpFail) {
   Write-Host ''
   $problem = $Why; if (-not $problem) { $problem = 'docker compose up failed' }

@@ -29,9 +29,13 @@ irm https://raw.githubusercontent.com/Grindlewalt/Cyber-Scout/main/deploy/instal
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-* **The robot detector isn't in the code.** `robot.onnx` finds the robots in the video; without it everything works except
-  tracking. Copy it from another Cyber-Scout server (`data/models/robot.onnx`) or ask your team, then give it with
-  `--model FILE`, or put it at `<folder>/data/models/robot.onnx` later (no restart).
+* **The robot detector isn't in the code, and isn't published anywhere.** `robot.onnx` finds the robots in the video; without it
+  everything works except tracking. It comes from another Cyber-Scout server (`data/models/robot.onnx` there) or from training
+  your own (`live/train`). Give it with `--model FILE`, or later in Admin, Status, or save it as
+  `<folder>/data/models/robot.onnx` (no restart).
+* **The Client for laptops** comes along when it is published where the code came from. If not, the installer says so: laptops and
+  phones then use the address in a browser, and `cyber-scout clients FOLDER` adds the programs once you have built them
+  ([client/README.md](../client/README.md)).
 * **A Cyber-Scout is on the machine already:** the installer finds it and offers to use it, with its accounts, notes and
   results. With `--yes` it never picks one by itself.
 * **Video goes to the big disk** if there is one: about 2 GB per hour of recorded stream, 100 MB per match.
@@ -49,7 +53,8 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 | update | in the web app, or `cyber-scout update` | `cyber-scout update` | run the installer again |
 | remove | `--uninstall` | `--uninstall` | `-Uninstall` |
 
-Uninstalling keeps the folder; add `--purge` (`-Purge`) to delete it with all data, after you type `DELETE`. A Mac without
+Uninstalling keeps the folder. With `--purge` (`-Purge`) it deletes the server's data too, after you type `DELETE`; `backups/` and
+files that aren't Cyber-Scout's stay. A Mac without
 Docker, using its own graphics chip: [macos/README.md](macos/README.md). ARM machines run the worker emulated, which is slow.
 
 ## First run
@@ -61,12 +66,8 @@ with its event, and a page that shows live what works and what is left. Then:
 * **Machines, Add a machine:** laptops and PCs that help with tracking.
 * **Admin, Status:** what is still missing before a competition.
 
-Lost the setup code? `cat <folder>/data/setup-code.txt`. Locked out later? In the folder (with `sudo` if Docker needs it):
-
-```bash
-docker compose exec api python -m server.manage users
-docker compose exec api python -m server.manage reset-password <username>
-```
+Lost the setup code? `cat <folder>/data/setup-code.txt`. Locked out later? `cyber-scout password` lists the accounts, and
+`cyber-scout password NAME` gives that one a new password.
 
 ## Looking after it: `cyber-scout`
 
@@ -81,11 +82,14 @@ The installer adds this command on Linux and macOS (`bash <folder>/app/deploy/cy
 | `cyber-scout restore FILE` | put such a file back |
 | `cyber-scout move-media DIR` | move the match videos to another disk |
 | `cyber-scout update` | the newest version, from where this one came from |
+| `cyber-scout password NAME` | a new password for somebody who is locked out |
 | `cyber-scout restart` | after changing `.env`, or when something hangs |
 | `cyber-scout clients FOLDER` | the Client programs this server hands to laptops |
 
 It asks before anything that changes data, and keeps what was there: a restore moves the current data to
-`before-restore-<time>/`, and `move-media` leaves the old copy until you delete it.
+`before-restore-<time>/`, and `move-media` leaves the old copy until you delete it. Stopping either with Ctrl+C changes nothing or
+finishes the step, and starts the server again. `update` and `restart` interrupt a stream recording for as long as the restart
+takes: do them between matches.
 
 **Back up before every competition**, and copy the file to another computer (`--to DIR`, or a USB stick). It holds password
 hashes and your TBA key: keep it private. A new server from a backup: `install.sh --restore FILE`.

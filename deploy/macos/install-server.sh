@@ -71,7 +71,8 @@ rm -rf "$WEB.old"; [ -d "$WEB" ] && mv "$WEB" "$WEB.old"; mv "$WEB.new" "$WEB"; 
 PATHS="$H/bin:$H/venv/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # the static ffmpeg has no CA store ("certificate verify failed" on every https input): certifi's bundle
 CA="$("$H/venv/bin/python" -m certifi 2>/dev/null || true)"
-COMMON="export PATH=\"$PATHS\" DATA=\"$DATA\" MEDIA=\"$MEDIA\" TZ=America/Los_Angeles PYTHONUNBUFFERED=1 HOME=\"$HOME\"${CA:+ SSL_CERT_FILE=\"$CA\"}
+TZONE="$(readlink /etc/localtime 2>/dev/null | sed -n 's#.*zoneinfo/##p' || true)"
+COMMON="export PATH=\"$PATHS\" DATA=\"$DATA\" MEDIA=\"$MEDIA\" TZ=${TZONE:-UTC} PYTHONUNBUFFERED=1 HOME=\"$HOME\"${CA:+ SSL_CERT_FILE=\"$CA\"}
 [ -f \"$H/server.env\" ] && set -a && . \"$H/server.env\" && set +a
 cd \"$APP\""
 cat > "$H/run-api.sh" <<EOF

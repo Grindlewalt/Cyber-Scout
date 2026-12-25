@@ -92,10 +92,16 @@ try {
   if ($r.Code -ne 0 -and $r.Out -match 'without #') { Write-Pass 'a video folder .env could not hold is refused' } else { Write-Fail '-Media a#b accepted'; Write-Host $r.Out }
 
   New-Item -ItemType Directory -Path $dir -Force | Out-Null
-  [IO.File]::WriteAllText((Join-Path $dir 'docker-compose.yml'), "services: {}`n")
-  [IO.File]::WriteAllText((Join-Path $dir '.env'), "CS_PREFIX=cs-test`n")
+  [IO.File]::WriteAllText((Join-Path $dir 'docker-compose.yml'), "services: {}   # cyber-scout`n")
+  [IO.File]::WriteAllText((Join-Path $dir '.env'), "CS_PREFIX=`"cs-test`"   # the test one`n")
+  [IO.File]::WriteAllText((Join-Path $dir 'my-notes.txt'), "not Cyber-Scout's`n")
+  New-Item -ItemType Directory -Path (Join-Path $dir 'backups') -Force | Out-Null
   $r = Invoke-Installer @('-DryRun', '-Uninstall', '-Purge', '-Yes', '-Dir', $dir)
-  Test-Output 'dry-run -Uninstall -Purge' $r @('Removing Cyber-Scout \(cs-test\)', 'Remove-Item -Recurse -Force')
+  Test-Output 'dry-run -Uninstall -Purge' $r @('Removing Cyber-Scout \(cs-test\)', 'Remove-Item -Recurse -Force \S*\.env')
+  if ($r.Out -match 'Remove-Item[^\n]*(my-notes|backups)') { Write-Fail '-Purge would delete a file that is not ours'; Write-Host $r.Out } else { Write-Pass '-Purge leaves backups and other files' }
+  $r = Invoke-Installer @('-DryRun', '-Uninstall', '-Purge', '-Yes', '-Dir', $other)
+  Test-Output '-Uninstall of a folder that is not Cyber-Scout' $r @("would stop here: .*doesn't look like a Cyber-Scout install")
+  if ($r.Out -match 'Remove-Item[^\n]*notes') { Write-Fail 'it would delete notes.txt' } else { Write-Pass 'and it would delete nothing of it' }
   if (Test-Path -LiteralPath (Join-Path $dir '.env')) { Write-Pass 'dry-run uninstall kept the files' } else { Write-Fail 'dry-run uninstall deleted files' }
 
   $r = Invoke-Installer @('-Purge')

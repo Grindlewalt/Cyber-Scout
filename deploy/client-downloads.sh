@@ -24,7 +24,7 @@ while [ $# -gt 0 ]; do
     --site) SITE="${2:?}"; shift 2;;
     --server) SERVER="${2-}"; SERVER_SET=1; shift 2;;
     --version) VER="${2-}"; shift 2;;
-    -h|--help) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0;;
+    -h|--help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0;;
     *) die "unknown option: $1";;
   esac
 done
@@ -39,7 +39,8 @@ mkdir -p "$OUT"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 
 take() {  # take FILE NAME: into OUT in one step, so nobody downloads half a build
-  cp "$1" "$OUT/.$2.part"; chmod 644 "$OUT/.$2.part"; mv -f "$OUT/.$2.part" "$OUT/$2"; echo "  $2"
+  local t; t="$(mktemp "$OUT/.part.XXXXXX")"       # (a new file each time: never through a link that somebody put there)
+  cp "$1" "$t" && chmod 644 "$t" && mv -f "$t" "$OUT/$2" || { rm -f "$t"; return 1; }; echo "  $2"
 }
 for src in "${FROM[@]+"${FROM[@]}"}"; do
   case "$src" in

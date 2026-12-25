@@ -51,7 +51,7 @@ expect "dry-run --cpu --no-worker --tarball --model" "$out" "COMPOSE_FILE=docker
   "curl .*example.invalid/src.tar.gz" "curl .*example.invalid/robot.onnx" "starting only"
 [ -e "$dir" ] && fail "dry-run 2 created $dir" || pass "dry-run 2 changed nothing"
 
-mkdir -p "$dir"; printf 'services: {}\n' > "$dir/docker-compose.yml"; printf 'CS_PREFIX=cs-test\n' > "$dir/.env"
+mkdir -p "$dir"; printf '# cyber-scout\nservices: {}\n' > "$dir/docker-compose.yml"; printf 'CS_PREFIX="cs-test"   # the test one\n' > "$dir/.env"
 out="$("$BASH_BIN" "$INSTALL" --dry-run --uninstall --purge --yes --dir "$dir" 2>&1)" || fail "dry-run uninstall exit code"
 expect "dry-run --uninstall --purge" "$out" "Removing Cyber-Scout \(cs-test\)" "rm -rf .*stack"
 [ -f "$dir/.env" ] && pass "dry-run uninstall kept the files" || fail "dry-run uninstall deleted files"

@@ -6,9 +6,11 @@
 #   $FAKE/bin        the stand-ins (first in PATH)         $FAKE/log     every call that would change the machine
 #   $FAKE/disks      "device type free_kb mount" lines     $FAKE/groups  the user's groups
 #   $FAKE/www/HOST/  what curl finds at http://HOST/       $FAKE/repo    what `git clone` copies
+#   $FAKE/project    the folder running containers belong to   $FAKE/uid  another user id than the real one
+#   $FAKE/units      the systemd units (none)
 FAKE="$TMP/fake"; mkdir -p "$FAKE/bin" "$FAKE/www"; : > "$FAKE/log"
-export FAKE CS_BIN_DIR="$FAKE/usrbin" CS_SYSTEMD_DIR="$FAKE/bin"
-mkdir -p "$CS_BIN_DIR"
+export FAKE CS_BIN_DIR="$FAKE/usrbin" CS_SYSTEMD_DIR="$FAKE/bin" CS_UNIT_DIR="$FAKE/units"
+mkdir -p "$CS_BIN_DIR" "$CS_UNIT_DIR"
 echo "wheel people" > "$FAKE/groups"
 stub() { cat > "$FAKE/bin/$1"; chmod +x "$FAKE/bin/$1"; }
 
@@ -18,7 +20,7 @@ case "${1:-}" in -m) echo x86_64;; *) echo Linux;; esac
 E
 stub id <<'E'
 #!/usr/bin/env bash
-case "$*" in -nG*) cat "$FAKE/groups";; *) exec /usr/bin/id "$@";; esac
+case "$*" in -nG*) cat "$FAKE/groups";; -u) cat "$FAKE/uid" 2>/dev/null || exec /usr/bin/id -u;; *) exec /usr/bin/id "$@";; esac
 E
 stub sudo <<'E'
 #!/usr/bin/env bash
@@ -26,6 +28,9 @@ stub sudo <<'E'
 [ "${1:-}" = "-n" ] && { shift; [ -e "$FAKE/sudo-ok" ] || { echo "sudo: a password is required" >&2; exit 1; }; }
 if [ ! -e "$FAKE/sudo-ok" ]; then printf '[sudo] password: ' >/dev/tty; read -r _ </dev/tty; echo x >> "$FAKE/passwords"; touch "$FAKE/sudo-ok"; fi
 [ "${1:-}" = "-v" ] && exit 0
+if [ "${1:-}" = "-u" ]; then                                    # another user, not root: may write where only that one may
+  echo "as $2: $3" >> "$FAKE/log"; [ ! -e "$FAKE/theirs" ] || chmod -R u+w "$(cat "$FAKE/theirs")"; shift 2; exec "$@"
+fi
 FAKE_ROOT=1 exec "$@"
 E
 stub chown <<'E'
@@ -115,6 +120,7 @@ case "$*" in
   *--gpus*) hook_err;;
   *"--device nvidia.com/gpu="[01]" "*) echo "GPU: Fake";;
   "compose exec -T "*nvidia-smi*) echo "GPU 0: Fake A (UUID: x)";;
+  "ps -a --filter label=com.docker.compose.project="*) cat "$FAKE/project" 2>/dev/null;;       # the folder its containers came from
   "compose ps -a "*)
     [ -e "$FAKE/up" ] && printf '%s running\n' worker recorder api web
     for i in 0 1; do grep -q "^PROCESSORS_GPU$i=1" .env && echo "processor-gpu$i running"; done;;

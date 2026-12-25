@@ -12,7 +12,7 @@
 # only for the site: everything else in it is deleted. PORT defaults to SITE_URL's port.
 #
 # CS_SERVER_URL (optional, e.g. http://192.168.1.20:7560): the team's server. The Client one-liners preset it on a first
-# install, so a laptop only has to sign in. Unset: the Client asks for it (Settings, Connection).
+# install, so a laptop only has to sign in. Unset: the Client asks for it.
 #
 # Builds site/downloads/ (gitignored, except README.txt) on this machine:
 #   install.sh, install.ps1                     server installers (Linux/macOS, Windows)

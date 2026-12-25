@@ -18,7 +18,7 @@ set -euo pipefail
 main() {
 info() { printf '  %s\n' "$*"; }
 die() { printf 'x %s\n' "$*" >&2; exit 1; }
-case "${1:-}" in ""|-h|--help) sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0;; -*) die "first the server: bash deploy/push.sh user@server $*";; esac
+case "${1:-}" in ""|-h|--help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0;; -*) die "first the server: bash deploy/push.sh user@server $*";; esac
 HOST="$1"; shift
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODEL=""; CLIENTS=""; OPTS=()
@@ -39,20 +39,22 @@ SHA="$(git -C "$ROOT" rev-parse --short HEAD)"
 T="$(mktemp -d /tmp/cs-push.XXXXXX)"             # (short: the path of an ssh control socket may not be long)
 SSH=(ssh -o ConnectTimeout=20 -o ServerAliveInterval=5 -o ServerAliveCountMax=6 -o ControlMaster=auto -o "ControlPath=$T/%C" -o ControlPersist=60)
 trap '"${SSH[@]}" -O exit "$HOST" >/dev/null 2>&1 || true; rm -rf "${T:?}"' EXIT
+sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }       # quoted for any shell
+on() { "${SSH[@]}" "$HOST" "sh -c $(sq "$1")"; }              # on HOST CMD, read by sh there: the login shell may be zsh or fish
 sum() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
 DEST=".cache/cyber-scout-push"                   # in the home folder on the server
 up() {  # up FILE NAME: send it, going on where an earlier try stopped
   local f="$1" name="$2" size want have
   size="$(wc -c < "$f" | tr -d ' ')"; want="$(sum "$f")"
-  have="$("${SSH[@]}" "$HOST" "cd $DEST && if [ -f $name ]; then wc -c < $name; else echo 0; fi" | tr -dc '0-9')" || return 1
+  have="$(on "cd $DEST && if [ -f $name ]; then wc -c < $name; else echo 0; fi" | tr -dc '0-9')" || return 1
   [ -n "$have" ] || return 1
-  if [ "$have" -gt "$size" ]; then "${SSH[@]}" "$HOST" "rm -f $DEST/$name" || return 1; have=0; fi
+  if [ "$have" -gt "$size" ]; then on "rm -f $DEST/$name" || return 1; have=0; fi
   if [ "$have" -lt "$size" ]; then
     info "sending $name ($((size / 1000000 + 1)) MB$([ "$have" = 0 ] || echo ", from $((have * 100 / size))%"))"
-    tail -c +$((have + 1)) "$f" | "${SSH[@]}" "$HOST" "cat >> $DEST/$name" || return 1
+    tail -c +$((have + 1)) "$f" | on "cat >> $DEST/$name" || return 1
   fi
-  [ "$("${SSH[@]}" "$HOST" "cd $DEST && { sha256sum $name 2>/dev/null || shasum -a 256 $name; } | cut -d' ' -f1")" = "$want" ] && return 0
-  "${SSH[@]}" "$HOST" "rm -f $DEST/$name" || true     # same length, other content (an older file of that name): from the start
+  [ "$(on "cd $DEST && { sha256sum $name 2>/dev/null || shasum -a 256 $name; } | cut -d' ' -f1")" = "$want" ] && return 0
+  on "rm -f $DEST/$name" || true     # same length, other content (an older file of that name): from the start
   return 1
 }
 retry() {  # retry CMD...
@@ -64,11 +66,11 @@ retry() {  # retry CMD...
 printf 'Cyber-Scout %s to %s\n' "$SHA" "$HOST"
 n="$(git -C "$ROOT" status --porcelain | wc -l | tr -d ' ')"
 [ "$n" = 0 ] || info "($n files here have changes that aren't committed: those changes are not sent)"
-"${SSH[@]}" "$HOST" "mkdir -p $DEST && chmod 700 $DEST" || die "can't sign in to $HOST with ssh"
+on "mkdir -p $DEST && chmod 700 $DEST" || die "can't sign in to $HOST with ssh"
 code="cyber-scout-$SHA.tar.gz"
 git -C "$ROOT" archive --format=tar --prefix=cyber-scout/ HEAD | gzip -n > "$T/code.tar.gz"
 git -C "$ROOT" show HEAD:deploy/install.sh > "$T/install.sh"
-"${SSH[@]}" "$HOST" "cd $DEST && rm -f install.sh && for f in cyber-scout-*.tar.gz; do [ \"\$f\" = $code ] || rm -f \"\$f\"; done"
+on "cd $DEST && rm -f install.sh && find . -maxdepth 1 -name 'cyber-scout-*.tar.gz' ! -name $code -exec rm -f {} +"
 retry up "$T/code.tar.gz" "$code" || die "the upload failed. Run the same line again: it goes on where it stopped."
 retry up "$T/install.sh" install.sh || die "the upload failed. Run the same line again."
 [ -z "$MODEL" ] || retry up "$MODEL" robot.onnx || die "the upload of the detector failed. Run the same line again."
@@ -82,9 +84,9 @@ for f in ${CLIENTS:+"$CLIENTS"/cyberscout-client-* "$CLIENTS"/cyberscout-android
 done
 
 # the installer runs in a terminal there, so it can ask, and sudo can ask for the password
-opts=""; for f in "${OPTS[@]+"${OPTS[@]}"}"; do opts="$opts $(printf '%q' "$f")"; done
+opts=""; for f in "${OPTS[@]+"${OPTS[@]}"}"; do opts="$opts $(sq "$f")"; done
 rc=0
-"${SSH[@]}" -t "$HOST" "cd $DEST && CS_PUSH=\"\$PWD\" CS_VERSION=$SHA bash ./install.sh --tarball \"\$PWD/$code\"$opts" || rc=$?
+"${SSH[@]}" -t "$HOST" "sh -c $(sq "cd $DEST && CS_PUSH=\"\$PWD\" CS_VERSION=$SHA bash ./install.sh --tarball \"\$PWD/$code\"$opts")" || rc=$?
 [ "$rc" != 255 ] || die "the connection broke off. Run the same line again: it goes on from what is done."
 exit "$rc"
 }

@@ -69,13 +69,13 @@ NUMERIC = ("MIN_FREE_GB", "HEAVY_BUILD_GB", "LIGHT_BUILD_GB", "HEALTH_TIMEOUT", 
            "DB_BACKUPS_KEEP")
 # what each part of the repo ends up in (for "does this update rebuild the worker image" and the disk estimate)
 WORKER_PATHS = ("Dockerfile", "live/", "src/", "events/", ".dockerignore")
-API_PATHS = ("server/", "live/sources.py", "live/layout.py", ".dockerignore")
+API_PATHS = ("server/", "live/", "src/", "client/csclient/procrunner.py", ".dockerignore")      # (server/Dockerfile)
 WEB_PATHS = ("web/", ".dockerignore")
 # Admin -> Settings: the only .env keys the web app may read or change. kind: bool "0"/"1" | int (min..max) | choice |
 # a text format from ENV_FORMATS (server/routers/update.py has the same regexes; a test keeps them equal). api: the
 # key also reaches the api container. Every .env key reaches the env_file services (worker, recorder, processors), so
 # `docker compose up -d` recreates those on any change (and the api for api keys). Pausing is not here: it's a live
-# switch in Admin -> Settings (no restart).
+# switch on the Machines page (no restart).
 ENV_FORMATS = {
     "gpus": r"\A\d{1,2}(?:,\d{1,2}){0,7}\Z",                                         # 0 | 1 | 0,1
     "mem": r"\A[1-9]\d{0,5}[mg]\Z",                                                  # 12g | 768m
@@ -252,7 +252,7 @@ class Updater:
                 "paused": self._env_flag("PAUSE_PROCESSING"), "ytdlp": s.get("ytdlp"),
                 "ytdlp_allowed": self.conf["YTDLP"] == "1", "features": list(FEATURES), "env": self.env_doc(),
                 "env_progress": s.get("env_progress") or [], "env_result": s.get("env_result"),
-                "services": s.get("services") or [], "services_at": s.get("services_at")}
+                "services": s.get("services") or [], "services_at": s.get("services_at"), "command": self.command()}
 
     def write_status(self):
         with self._wlock:
@@ -836,6 +836,7 @@ class Updater:
         verb = "Rolled back" if is_rollback else "Updated"
         self._finish("rolled_back" if is_rollback else "done", True,
                      f"{verb} to {new_sha[:7]}: {self.state['current']['subject']}", frm=cur, to=new_sha)
+        self.records()
 
     def _drop_images(self, ids):
         """Remove this project's images that nothing uses any more (by id: never anything else on the host)."""
@@ -1109,6 +1110,58 @@ class Updater:
         self.say("Updated the updater itself (takes effect on its next run)")
         self.log("if deploy/updater/*.service|path|timer changed, re-run install-updater.sh to update the units")
 
+    # ------------------------------------------------------------------ what install.sh leaves next to app/
+    def command(self):
+        """How to call the cyber-scout command here. install.sh links it to /usr/local/bin (that needs root); on a server that was
+        only ever updated from the web app it is called by its path."""
+        here = os.path.join(self.app, "deploy", "cyber-scout")
+        if not os.path.isfile(here):
+            return None                                          # (a version from before there was one)
+        try:
+            p = env_values(self._env_text()).get("CS_PREFIX") or "cyber-scout"
+        except (Fail, OSError):
+            p = "cyber-scout"
+        name = p if p.startswith("cyber-scout") else "cyber-scout-" + p
+        link = shutil.which(name, path=os.environ.get("CS_BIN_DIR") or "/usr/local/bin")
+        return name if link and os.path.realpath(link) == os.path.realpath(here) else f"bash {here}"
+
+    def records(self):
+        """install.conf (where the code comes from and which version runs; the cyber-scout command reads it) and the Client programs
+        for laptops in data/downloads. install.sh makes both, so a server that was only ever updated from the web app had neither.
+        An update never fails over this."""
+        path, conf, out = os.path.join(self.stack, "install.conf"), self.conf, os.path.join(self.data, "downloads")
+        repo = "" if re.match(r"https?://[^/@]+@", conf["REMOTE"]) else conf["REMOTE"]      # (never a login: everybody may read the file)
+        script = os.path.join(self.app, "deploy", "client-downloads.sh")
+        try:
+            ver, old = self.version_label(), None
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as f:
+                    old = f.read()
+                new = re.sub(r"(?m)^VERSION=.*$", "VERSION=" + ver, old)
+            else:
+                if not os.path.isfile(script):
+                    return                                       # (a version from before there was one)
+                media = os.path.join(self.stack, env_values(self._env_text()).get("MEDIA_DIR") or "./data/media")
+                if not os.path.isdir(media) and media.startswith(self.stack + os.sep):
+                    media = self.stack                           # (made with the first video)
+                df = self.run(["df", "-Pk", media], check=False, timeout=30).stdout.splitlines()
+                mount = df[1].split(None, 5)[5] if len(df) > 1 and len(df[1].split(None, 5)) == 6 else ""
+                src = {"SOURCE": "site" if conf["SITE"] else "git", "SITE": conf["SITE"],
+                       "REPO": "" if conf["SITE"] else repo, "BRANCH": "" if conf["SITE"] else conf["BRANCH"],
+                       "TARBALL": "", "VERSION": ver, "INSTALLED_AT": time.strftime("%Y-%m-%d %H:%M:%S")}
+                new = ("# How this Cyber-Scout was installed (written by the updater). 'cyber-scout update' gets new code from the same place.\n"
+                       + "".join(f"{k}={v}\n" for k, v in src.items())
+                       + "# the disk match video is on: 'cyber-scout doctor' says when it isn't there\nMEDIA_MOUNT=" + mount + "\n")
+            if new != old:
+                _atomic_write(path, new.encode())
+            gh = re.match(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?\Z", conf["REMOTE"])
+            url = conf["SITE"] + "/downloads" if conf["SITE"] else gh and f"https://github.com/{gh.group(1)}/releases/latest/download"
+            if url and os.path.isfile(script) and not os.path.islink(out):
+                self.run(["bash", script, "--out", out, "--version", ver, "--from", url],
+                         check=False, timeout=1800, log_output=True)
+        except (Fail, OSError) as e:
+            self.log(f"install.conf / the Client programs: {e}")
+
     # ------------------------------------------------------------------ run bookkeeping
     def _begin(self, action, state):
         self.state.update(action=action, state=state, progress=[], result=None, started_at=now(), finished_at=None)
@@ -1203,6 +1256,12 @@ class Updater:
                 self.log(f"auto check failed: {e}")
                 self.state["checked_at"] = now()            # don't retry every minute
                 self.write_status()
+        if self.state.get("current") and not os.path.exists(os.path.join(self.stack, "install.conf")):
+            stop = self.heartbeat_thread()                  # (the first run after an update by an older updater)
+            try:
+                self.records()
+            finally:
+                stop.set()
         return 0
 
 
@@ -1263,9 +1322,9 @@ def validate_env(changes):
 
 def _env_unquote(v):
     v = v.strip()
-    if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
-        return v[1:-1]
-    return v.split(" #", 1)[0].rstrip()
+    if v[:1] in ("'", '"') and v[0] in v[1:]:              # quoted; what follows the closing quote is a comment
+        return v[1:v.index(v[0], 1)]
+    return re.split(r"\s#", v, maxsplit=1)[0].rstrip()
 
 
 def env_values(text):

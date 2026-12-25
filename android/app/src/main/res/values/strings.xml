@@ -11,7 +11,7 @@
     <string name="test_ok">Connected: %1$s · version %2$s · %3$d ms</string>
     <string name="test_failed">Can\'t connect: %1$s</string>
     <string name="not_an_address">that is not a server address (e.g. scout.example.org or 192.168.1.20:7560)</string>
-    <string name="note_http">This is a plain http:// address (team network). The app works while you are connected, but offline copies of an event (Save for offline) need the https:// address.</string>
+    <string name="note_http">This is a plain http:// address (team network). The app works while you are connected, but offline copies of an event (Save this event on this phone) need the https:// address.</string>
     <string name="load_failed">The app could not load: %1$s</string>
     <string name="retry">Retry</string>
     <string name="change_server">Change server</string>

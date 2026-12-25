@@ -194,7 +194,7 @@ services:
       MEDIA: /media
       SERVER_NAME: ${SERVER_NAME:-}
       SYNC_CACHE_MB: ${SYNC_CACHE_MB:-256}
-      # pasted Video-page links are checked here (live/sources.py): private hosts an admin allows; one HEAD probe
+      # links pasted on the Video setup page are checked here (live/sources.py): private hosts an admin allows; one HEAD probe
       CS_URL_ALLOW: ${CS_URL_ALLOW:-}
       CS_PROBE_LINKS: ${CS_PROBE_LINKS:-1}
     volumes:
