@@ -337,3 +337,12 @@ def test_stream_name():
     assert LI.stream_name(dict(label="Event webcast · Twitch firstwa_red1, 2026-10-18")) == "Twitch firstwa_red1"
     assert LI.stream_name(dict(label="", url="https://youtu.be/x")) == "https://youtu.be/x"
     assert LI.stream_name(None) == "the stream"
+
+
+def test_the_streams_number_is_the_team_with_a_letter(env):
+    m = tba_match(1)
+    m["alliances"]["red"]["team_keys"][:] = ["frc9990B", "frc9991C", "frc9992D"]
+    r = rec("a", teams={"red": [9990, 9991, 9992], "blue": [int(t[3:]) for t in m["alliances"]["blue"]["team_keys"]]})
+    assert LI.lineup_common(r, m) == 6
+    r["teams"]["red"] = [1, 9991, 9990]
+    assert LI.lineup_common(r, m) == 5

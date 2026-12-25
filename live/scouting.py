@@ -1331,15 +1331,16 @@ def defense_tables(matches, geo, specs):
 
 
 def build_asof(api_ev, ev, asof, out_dir=None, log=print):
-    """Replay view: scout/<asof>.json from verified matches played <= asof (TBA actual time) and the dashboard
-    snapshot <= asof.  Spec sheets / defense library are not snapshotted."""
+    """Replay view: scout/<asof>.json from the verified matches whose video could exist at asof and the dashboard
+    snapshot <= asof (the dashboard's own rule: results count once posted, video COV.VIDEO_LAG later).  Spec sheets /
+    defense library are not snapshotted."""
     out_dir = out_dir or api_ev
     geo = Geo()
     evj = jload(os.path.join(api_ev, "event.json"), {}) or {}
     teams_meta = {t["key"]: dict(t, rank=None, opr=None) for t in evj.get("teams") or []}   # no end-of-event rank/OPR
     data_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(api_ev))))
-    tt = {m["key"]: (m.get("actual_time") or m.get("time") or 0) for m in _tba_matches(data_root, ev)}
-    matches = [M for M in load_matches(api_ev, geo, lambda *a: None) if 0 < tt.get(M.key, 0) <= asof]
+    seen = {m["key"] for m in _tba_matches(data_root, ev) if _played_tba(m) and COV.posted(m) + COV.VIDEO_LAG <= asof}
+    matches = [M for M in load_matches(api_ev, geo, lambda *a: None) if M.key in seen]
     specs = spec_sheets(matches, geo, teams_meta, {})
     try:                                      # defense played / received as of then
         _, targets, defenders, _, _, _ = defense_tables(matches, geo, specs)
@@ -1455,15 +1456,13 @@ def _played_tba(m):
 LVL_PTS = {0: 0, 1: 10, 2: 20, 3: 30}
 
 
-def _tba_robot_rows(tms, asof=None):
-    """{team: [{key, t, al, end_level, auto_l1, alliance_auto_fuel, score, partners}]} from TBA quals (played, <= asof)."""
+def _tba_robot_rows(tms):
+    """{team: [{key, t, al, end_level, auto_l1, alliance_auto_fuel, score, partners}]} from TBA quals (played)."""
     out = defaultdict(list)
     for m in sorted(tms, key=lambda m: COV.match_order(m["key"])):
         if m.get("comp_level") != "qm" or not _played_tba(m):
             continue
         t = m.get("actual_time") or m.get("time") or 0
-        if asof is not None and t and t > asof:
-            continue
         for al in ("red", "blue"):
             bd = m["score_breakdown"].get(al) or {}
             tks = m["alliances"][al]["team_keys"]
@@ -1535,9 +1534,9 @@ def _denied(played, n):
 def build_truth(api_ev, ev, matches, specs, teams_meta, data_root=None, log=print, out_dir=None, asof=None, out_path=None):
     data_root = data_root or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(api_ev))))
     tms = _tba_matches(data_root, ev)
-    rows_tba = _tba_robot_rows(tms, asof)
     if asof is not None:
-        tms = [m for m in tms if (m.get("actual_time") or m.get("time") or 0) <= asof]
+        tms = [m for m in tms if COV.posted(m) <= asof]
+    rows_tba = _tba_robot_rows(tms)
     played = {t: len(v) for t, v in rows_tba.items()}
     mds = [M.d for M in matches]
     # coverage counts quals only, like `played` (TBA quals) and the dashboard -- playoffs made it read "15/12"

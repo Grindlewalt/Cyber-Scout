@@ -25,8 +25,11 @@ python -m live.strategy.backtest  DATA [--event EVENT] [--out FILE]             
 `goals` needs `TBA_KEY` for district data, unless `--offline`. `--epa-prior none|cache|fetch` of `preview` and `backtest` says whether
 the pre-event EPA may be read from the cache (default) or asked for.
 
-Two conventions everywhere: a team is `"frc4911"`, a time is unix seconds. Field positions are metres in TBA's frame: x = 0 is the blue
-wall, x = 16.54 the red one, y goes from 0 to 8.07. The periods are `auto`, `transition`, `shift1` to `shift4` and `endgame`.
+`--team` is needed only for another team than the one set in the app.
+
+Conventions everywhere: a team is `"frc4911"`, and its `number` is a number, or the text `"9990B"` for a team with a letter. A time is unix
+seconds. Field positions are metres in TBA's frame: x = 0 is the blue wall, x = 16.54 the red one, y goes from 0 to 8.07. The periods are
+`auto`, `transition`, `shift1` to `shift4` and `endgame`.
 
 ## `scout.json`: every team, one source
 
@@ -89,6 +92,7 @@ Every `ratio` in `targets` and `defenders` (and in the spec sheets) is on the sa
 ```jsonc
 { "schema": "cyber-scout/goals@1", "kind": "rankings", "generated", "event", "team", "asof", "quals_played", "quals_total",
   "district": "2026pnw" | null, "notes",
+  "bonus_need": {"energized" | "supercharged" | "traversal": {"need", "need_basis": "assumed|results"}},     // see DASHBOARD.md
   "teams": [{ "team", "number", "nickname", "rank", "rp", "rs", "matches_played", "record",
               "projection": {"rank_mean", "rank_p10", "rank_p90", "p_top8", "p_top4", "p_first", "rp_mean", "rs_mean", "rp_now",
                              "matches_played", "matches_total"} | null,

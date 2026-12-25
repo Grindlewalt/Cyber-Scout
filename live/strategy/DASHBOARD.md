@@ -89,7 +89,7 @@ level, or what the results so far allow) until posted quals settle it (`"results
     "summary", "n_sims"},
 
   "queue": {                                                     // what the drive team needs, in short sentences ("text")
-    "mode": "win" | "goal",                                      // goal: the match is all but decided, so play for a bonus point
+    "mode": "win" | "goal",                                      // goal: the match is all but decided and a bonus point is in reach (20 % or more)
     "lever": null | {"bonus", "need", "need_basis", "needed", "unit", "expected", "lo", "hi", "p", "text"},      // needed = need
     "win_prob", "win_prob_epa", "models_disagree",
     "auto": {"p_win_auto", "our_expected", "their_expected", "if_won" | "if_lost": {"our_active", "defend_in", "win_prob"},

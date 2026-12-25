@@ -6271,12 +6271,20 @@
      "teams": {
       "additionalProperties": {
        "items": {
-        "type": "integer"
+        "anyOf": [
+         {
+          "type": "integer"
+         },
+         {
+          "type": "string"
+         }
+        ]
        },
        "type": "array"
       },
       "type": "object",
-      "title": "Teams"
+      "title": "Teams",
+      "description": "team numbers; a second robot's with its letter, \"9990B\""
      },
      "score": {
       "anyOf": [

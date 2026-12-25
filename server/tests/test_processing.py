@@ -243,6 +243,7 @@ def test_upload_validation(admin, setup):
     assert put(admin, k, "matches", [1, 2]).status_code == 422
     assert put(admin, k, "matches", result(2)).status_code == 422                 # another match's result
     assert put(admin, k, "matches", {"key": k}).status_code == 422                # not a tracking result
+    assert put(admin, k, "matches", None, raw=json.dumps(dict(result(), feed_ok=float("nan"))).encode()).status_code == 422
     assert put(admin, k, "fuel", {"nope": 1}).status_code == 422
     assert put(admin, k, "matches", result(), pid="lap2").status_code == 409     # not this processor's claim
     big = b'{"key": "' + b"x" * (21 * 1024 * 1024) + b'"}'
@@ -616,7 +617,8 @@ def test_clip_upload_validation(team, admin, streams, monkeypatch):
     assert admin.post(f"{base}/tba-qm4", dict(ok, sha256="x")).status_code == 422
     assert team["strategist"].post(f"{base}/tba-qm4", ok).status_code == 403
     for bad in (_record(5), _record(4, comp_level="sf"), _record(4, flags=["<script>"]), _record(4, teams={"red": [0]}),
-                _record(4, auto_start_in_clip=99), _record(4, t_start_utc="yesterday"), _record(4, clip="/etc/passwd")):
+                _record(4, auto_start_in_clip=99), _record(4, t_start_utc="yesterday"), _record(4, clip="/etc/passwd"),
+                _record(4, teams={"red": ["99b0"]}), _record(4, teams={"red": ["frc4911"]}), _record(4, teams={"red": ["9990B<"]})):
         assert upload(admin, EV, aid, "tba-qm4", data, record=bad).status_code == 422, bad
     assert upload(admin, EV, aid, "tba-qm4", b"\0" * 5000).status_code == 422          # not an mp4
     import collections
@@ -624,6 +626,15 @@ def test_clip_upload_validation(team, admin, streams, monkeypatch):
     r = admin.post(f"{base}/tba-qm5", dict(ok, size=len(data)))
     assert r.status_code == 507 and "nearly full" in r.json()["detail"]
     assert not (streams["media"] / "live" / EV / aid / "matches" / "tba-qm4.json").exists()
+
+
+def test_a_clip_with_a_second_robot_is_taken(admin, streams):
+    """9990B is no number: a match with it used to be refused with everything the computer had cut."""
+    a = sclaim(admin)["assignment"]
+    r = upload(admin, EV, a["aid"], "tba-qm4", _mp4(20000), record=_record(4, teams={"red": ["9990B", 9990, 254], "blue": [1, 2, 3]}))
+    assert r.status_code == 200, r.text
+    rec = json.loads((streams["media"] / "live" / EV / a["aid"] / "matches" / "tba-qm4.json").read_text())
+    assert rec["teams"]["red"] == ["9990B", 9990, 254] and PR.LI.team_keys(rec)["red"] == ["frc9990B", "frc9990", "frc254"]
 
 
 def test_clip_uploads_cant_fill_the_disk(admin, streams, monkeypatch):

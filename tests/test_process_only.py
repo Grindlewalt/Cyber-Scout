@@ -17,6 +17,7 @@ import sources as SRC  # noqa: E402
 import worker as W  # noqa: E402
 
 EV = "2026test"
+ONNX = b"\x08\x0a\x3a\x80\x80\x60" + bytes(3 << 19)          # the smallest file that counts as a whole detector (live/modelfile.py)
 
 
 def rec(n, auto=8.5):
@@ -191,13 +192,13 @@ def test_main_worker_paused_on_the_machines_page_leaves_tracking_alone(env, monk
 class Stop(Exception): pass
 
 
-def run_main(env, monkeypatch, act, n=4, fail=()):
+def run_main(env, monkeypatch, act, n=4, fail=(), onnx=ONNX):
     """W.main() with n clips waiting; act() is what somebody does while the first one is tracked -> the matches it took"""
     vd, calls = env["media"] / "live" / EV / "vidA", []
     for i in range(1, n + 1):
         (vd / "matches" / f"qm{i}.json").write_text(json.dumps(rec(i))); (vd / "clips" / f"qm{i}.mp4").write_bytes(b"x")
     (env["data"] / "config" / "worker.json").write_text(json.dumps({"events": [EV], "tba_key": "k"}))
-    model = env["data"] / "robot.onnx"; model.write_bytes(b"m")
+    model = env["data"] / "robot.onnx"; model.write_bytes(onnx)
     track = fake_track(env, calls, by="main")
 
     def pm(ev, m, cfg, status, mc, live=None):
@@ -237,6 +238,24 @@ def test_a_pause_counts_after_a_failed_match_too(env, monkeypatch):
     assert run_main(env, monkeypatch, pause, fail=("qm1",)) == ["qm1"]
 
 
+def test_a_damaged_detector_costs_no_match_its_tries(env, monkeypatch, capsys):
+    """Half a robot.onnx used to start every match and fail it three times; now both kinds of tracker wait for a whole one."""
+    half = ONNX[:-9]
+    assert run_main(env, monkeypatch, lambda: None, fail=("qm1", "qm2", "qm3", "qm4"), onnx=half) == []
+    assert "robot.onnx is damaged or incomplete" in capsys.readouterr().out
+    assert W.row_wait("pending", {}, tba(1), True, False, True, True, W.no_model() is None)[0] == "model"
+    monkeypatch.setattr(W, "PROCESS_ONLY", False); monkeypatch.setattr(W, "WORKER_ID", "x")
+    monkeypatch.setenv("WORKER_ID", "gpu0-a"); monkeypatch.setenv("ONCE", "1")
+    old = signal.getsignal(signal.SIGTERM)
+    try:
+        W.process_only()
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert "waiting: no detector model" in capsys.readouterr().out and not (env["evd"] / "claims" / f"{EV}_qm1.json").exists()
+    (env["data"] / "robot.onnx").write_bytes(ONNX)
+    assert W.no_model() is None
+
+
 def test_a_match_put_first_goes_before_the_other_competitions(env, monkeypatch):
     """"Track this match next" at the second of two followed competitions (worker + processors: claims.asked_first)."""
     d, ev2 = str(env["data"]), "2026other"
@@ -272,7 +291,7 @@ def test_a_clock_set_back_frees_what_was_dated_ahead(env, monkeypatch):
 def test_a_paused_processor_waits_and_the_main_worker_takes_over(env, monkeypatch):
     (env["data"] / "config" / "worker.json").write_text(json.dumps({"events": [EV]}))
     (env["data"] / "config" / "machines.json").write_text(json.dumps({"paused": ["gpu1"]}))
-    model = env["data"] / "robot.onnx"; model.write_bytes(b"m")
+    model = env["data"] / "robot.onnx"; model.write_bytes(ONNX)
     monkeypatch.setattr(W, "MODEL", str(model))
     monkeypatch.setattr(W, "SharedTBA", lambda key: FakeTBA([tba(1)]))
     monkeypatch.setenv("WORKER_ID", "gpu1-c0ffee-7"); monkeypatch.setenv("PROCESSOR_TAG", "gpu1"); monkeypatch.setenv("HOST_GPU", "1")
@@ -436,7 +455,7 @@ def test_process_match_passes_dynamic_and_writes_the_match_file_last(env, monkey
 
 def test_process_only_loop_once_gpu_and_cleanup(env, monkeypatch):
     (env["data"] / "config" / "worker.json").write_text(json.dumps({"events": [EV], "options": {"gpu_device": 1}}))
-    model = env["data"] / "robot.onnx"; model.write_bytes(b"m")
+    model = env["data"] / "robot.onnx"; model.write_bytes(ONNX)
     monkeypatch.setattr(W, "MODEL", str(model))
     monkeypatch.setattr(W, "_ENV0", dict(W._ENV0, GPU_DEVICE="0", TBA_KEY=None))
     monkeypatch.setattr(W, "SharedTBA", lambda key: FakeTBA([tba(1), tba(2)]))
@@ -458,7 +477,7 @@ def test_process_only_loop_once_gpu_and_cleanup(env, monkeypatch):
 
 def test_process_only_stopped_mid_match_gives_the_match_back(env, monkeypatch):
     (env["data"] / "config" / "worker.json").write_text(json.dumps({"events": [EV]}))
-    model = env["data"] / "robot.onnx"; model.write_bytes(b"m")
+    model = env["data"] / "robot.onnx"; model.write_bytes(ONNX)
     monkeypatch.setattr(W, "MODEL", str(model))
     monkeypatch.setattr(W, "SharedTBA", lambda key: FakeTBA([tba(1)]))
     monkeypatch.setenv("WORKER_ID", "gpu0-a")
@@ -482,7 +501,7 @@ def test_process_only_stopped_mid_match_gives_the_match_back(env, monkeypatch):
 
 def test_processor_trips_after_failures_and_reports_unhealthy(env, monkeypatch):
     (env["data"] / "config" / "worker.json").write_text(json.dumps({"events": [EV]}))
-    model = env["data"] / "robot.onnx"; model.write_bytes(b"m")
+    model = env["data"] / "robot.onnx"; model.write_bytes(ONNX)
     monkeypatch.setattr(W, "MODEL", str(model))
     monkeypatch.setattr(W, "SharedTBA", lambda key: FakeTBA([tba(1), tba(2), tba(3)]))
     monkeypatch.setenv("WORKER_ID", "gpu0-a")
@@ -579,7 +598,7 @@ def test_replay_snapshots_are_only_made_again_when_their_inputs_change(env, monk
     T0 = 1_790_000_000
     ts = [T0 + 1000 * i for i in range(1, 7)]
     tm = lambda n, t, **kw: dict({"key": f"{EV}_qm{n}", "comp_level": "qm", "actual_time": t, "alliances": {}, "score_breakdown": {}}, **kw)
-    ms = [tm(1, T0 + 500), tm(2, T0 + 5500)]
+    ms = [tm(1, T0 + 500), tm(2, T0 + 5000)]                      # (a result counts 5 min after its match, the video 10 min later)
     J = lambda p, o: (p.parent.mkdir(parents=True, exist_ok=True), p.write_text(json.dumps(o)))
     put = lambda: J(env["data"] / "tba" / f"event__{EV}__matches.json", {"data": ms})
     team = {"key": "frc1", "nickname": "One", "rank": 3, "opr": 10.0}

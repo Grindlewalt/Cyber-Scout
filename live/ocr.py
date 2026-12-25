@@ -20,7 +20,7 @@ recogniser inputs are a fixed 48x320 batch.
     o = BumperOCR()
     reads = o.read_many(crops, ["2910", "1983", ...])   # per crop: [Read, ...]
 """
-import os, sys, numpy as np, cv2
+import os, re, sys, numpy as np, cv2
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIRS = [os.environ.get("CYBERSCOUT_OCR_DIR", ""), os.path.join(HERE, "models", "ocr"),
@@ -57,6 +57,22 @@ def team_numbers(keys):
     return out
 
 
+def number(t):
+    """The read rows hold numbers: "254" -> 254, a second robot's "9990B" -> 9990 (as integrity.py counts it)."""
+    return int(re.sub(r"\D", "", str(t)) or -1)
+
+
+def plain(cands):
+    """{index: "9990"} of the teams with a letter ("9990B") whose number alone isn't on the field too: their bumpers may show just that."""
+    return {i: str(number(c)) for i, c in enumerate(cands) if not c.isdigit() and str(number(c)) not in cands}
+
+
+def others(open_cands, cands):
+    """The event's other team numbers: open_cands without the ones that name a robot of this match."""
+    here = {*cands, *plain(cands).values()}
+    return [c for c in team_numbers(open_cands) if c not in here]
+
+
 class Read:
     """cand/lp/margin: best of the match candidates (index, CTC log P, margin over the runner-up
     match candidate) -- the closed-set read, unchanged.  With open-set scoring also:
@@ -91,7 +107,6 @@ def _find_models():
 def _why(e):
     """An ORT/CUDA exception -> one short line: the CUDA/arena failure in it if there is one (e.g. 'Failed to
     allocate memory for requested buffer of size 6291456', 'CUDA failure 2: out of memory'), else its tail."""
-    import re
     s = " ".join(str(e).split())
     m = re.search(r"Failed to allocate memory[^;]*?size \d+|CUDA failure \d+: [^;]*|CU(?:DNN|BLAS)_STATUS_\w+", s)
     return f"{type(e).__name__}: {(m.group(0).strip() if m else s[-240:]) or repr(e)}"
@@ -297,7 +312,7 @@ class BumperOCR:
         angles = ANGLES if angles is None else angles
         confusable = self.confusable if confusable is None else confusable
         cands = list(cands); nm = len(cands)
-        allc = cands + [c for c in team_numbers(open_cands) if c not in cands] if open_cands is not None else cands
+        allc, short = cands + others(open_cands, cands), plain(cands)
         open_margin = OPEN_MARGIN if open_margin is None else open_margin
         open_reject = OPEN_REJECT if open_reject is None else open_reject
         big, inv, own, ups = [], [], [], []
@@ -327,6 +342,8 @@ class BumperOCR:
         if confusable: lps = [self.merge_confusable(x) for x in lps]
         for k, (b, r) in enumerate(owner):
             sa = np.maximum(self.ctc(lps[2 * k], allc), self.ctc(lps[2 * k + 1], allc))
+            for i, n in short.items():
+                sa[i] = max(sa[i], self.ctc(lps[2 * k], [n])[0], self.ctc(lps[2 * k + 1], [n])[0])
             s = sa[:nm]
             o = np.argsort(-s); j = int(o[0])
             m = float(s[j] - (s[o[1]] if len(o) > 1 else -30.0))
@@ -402,7 +419,7 @@ def _attribute(ocr_res, jobs, rects, cen, row0):
             amb = len(d) > 1 and sorted(d.values())[1] < 1.5 * d[best] + 3
             row = [row0 + best, r.cand, round(r.lp, 3), round(r.margin, 2), int(amb), round(u, 1), round(v, 1)]
             if r.alt is not None:
-                row += [int(r.best), round(r.best_lp, 3), int(r.alt), round(r.alt_lp, 3), int(r.rejected),
+                row += [number(r.best), round(r.best_lp, 3), number(r.alt), round(r.alt_lp, 3), int(r.rejected),
                         round(r.best_margin, 2), int(r.oos)]
             rows.append(row)
     return rows
@@ -472,8 +489,7 @@ class OcrSampler:
         import threading, queue
         self.cam, self.teams = cam, list(teams)
         self.cands = [t[3:] if t.startswith("frc") else t for t in self.teams]
-        oc = [c for c in team_numbers(open_cands) if c not in self.cands] if open_cands else []
-        self.open_cands = oc or None
+        self.open_cands = others(open_cands, self.cands) or None
         self.open_reads = []
         self.log = log
         self.recent = []                    # (t, x, y) of attempts

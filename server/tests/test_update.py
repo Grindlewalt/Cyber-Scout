@@ -92,7 +92,10 @@ def test_not_installed(admin, data):
     assert r.status_code == 409 and "isn't installed" in r.json()["detail"]
     # a stale heartbeat (updater stopped / uninstalled) counts as not installed
     write_status(data, heartbeat=time.time() - 600)
-    assert admin.get("/admin/update").json()["installed"] is False
+    st = admin.get("/admin/update").json()
+    assert st["installed"] is False and "--updater" in st["install_hint"] and "cyber-scout update" in st["install_hint"]
+    write_status(data, heartbeat=time.time() - 600, command="bash /srv/cs/app/deploy/cyber-scout")          # not linked on this server
+    assert "Without it: bash /srv/cs/app/deploy/cyber-scout update, on the server." in admin.get("/admin/update").json()["install_hint"]
     assert admin.post("/admin/update/apply", {}).status_code == 409
     assert not req_file(data).exists()
 

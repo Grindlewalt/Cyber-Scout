@@ -48,7 +48,7 @@ Files (DATA = cfg.DATA):
 
 Only livestream clips are handed out (the worker's livestream input, liveingest.LiveView.for_processing); per-match
 uploads stay with the worker.  Uses live/claims.py, live/liveingest.py and live/layout.py: the api's image has all of live/."""
-import errno, hashlib, json, logging, os, re, shutil, sys, tarfile, threading, time, zlib
+import errno, hashlib, json, logging, math, os, re, shutil, sys, tarfile, threading, time, zlib
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -84,6 +84,7 @@ except Exception:                  # pragma: no cover
 
 PROC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
 STAGE_RE = re.compile(r"^[a-z][a-z _-]{0,31}$")
+TEAM_NO_RE = re.compile(r"^[1-9]\d{0,4}[A-Z]?$")             # 4911, or a second robot's 9990B
 KINDS = ("fuel", "shots", "analytics", "matches")
 MAX_BODY = 20 * 1024 * 1024        # one upload on the wire (nginx: 25m on /app/v1/)
 MAX_JSON = 64 * 1024 * 1024        # ... and decompressed
@@ -739,7 +740,8 @@ def _validate(kind, key, obj):
     if kind == "matches":
         if obj.get("key") != key:
             raise HTTPException(422, "matches: its key is not this match")
-        if not isinstance(obj.get("video"), dict) or not isinstance(obj.get("feed_ok"), (int, float)):
+        if not isinstance(obj.get("video"), dict) or not isinstance(obj.get("feed_ok"), (int, float)) \
+                or not math.isfinite(obj["feed_ok"]):
             raise HTTPException(422, "matches: not a tracking result (video, feed_ok)")
     elif kind == "fuel" and not isinstance(obj.get("tracks"), list):
         raise HTTPException(422, "fuel: {tracks: [...]}")
@@ -864,9 +866,11 @@ def job_complete(ev: str, key: str, body: DoneIn, request: Request, who: Who = D
 
 
 def _note_done(ev, key, by, who, job, seconds):
-    """Who tracked it and how long it took (claim to finish), like worker.process_match: Machines page, status merge."""
+    """Who tracked it and how long it took, like worker.process_match: Machines page, status merge. The machine's own count (a
+    finished result can wait hours for the connection), never more than since its claim."""
     now, t0 = time.time(), job.get("claimed_at")
-    took = now - t0 if isinstance(t0, (int, float)) and 0 < now - t0 < 86400 else seconds
+    claim = now - t0 if isinstance(t0, (int, float)) and 0 < now - t0 < 86400 else None
+    took = min((x for x in (seconds, claim) if x), default=None)
     try:
         atomic_write_json(os.path.join(_evd(ev), "proc_status", f"{key}.json"), {
             "state": "done", "at": now, "error": None, "source": "livestream", "by": by, "took_s": round(took, 1) if took else None,
@@ -1473,13 +1477,13 @@ async def clip_chunk(ev: str, aid: str, mid: str, request: Request, processor: s
 
 class ClipRecord(BaseModel):
     """The match record a client cut (live/liveingest.py tba_cut): only these fields; the server sets the clip path."""
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     id: str = Field(max_length=24)
     match_name: str | None = Field(None, max_length=100)
     comp_level: str = Field(pattern=r"^(qm|sf|f)$")
     set: int | None = Field(None, ge=0, le=999)
     number: int | None = Field(None, ge=0, le=999)
-    teams: dict[str, list[int]] = Field(default_factory=dict)
+    teams: dict[str, list[int | str]] = Field(default_factory=dict, description="team numbers; a second robot's with its letter, \"9990B\"")
     score: dict[str, int | None] | None = None
     score_source: str | None = Field(None, pattern=r"^(tba|stream|results_screen)$")
     t_start_stream: float | None = None
@@ -1499,7 +1503,7 @@ class FinishIn(BaseModel):
 def _clean_record(ev, mid, r: ClipRecord):
     if r.id != mid:
         raise HTTPException(422, "record: its id is not this clip")
-    if set(r.teams) - {"red", "blue"} or any(len(v) > 4 or any(not 0 < t < 100000 for t in v)
+    if set(r.teams) - {"red", "blue"} or any(len(v) > 4 or any(not TEAM_NO_RE.match(str(t)) for t in v)
                                               for v in r.teams.values()):
         raise HTTPException(422, "record: teams {red: [team numbers], blue: [...]}")
     if r.score is not None and (set(r.score) - {"red", "blue"} or any(v is not None and not -1 <= v <= 9999

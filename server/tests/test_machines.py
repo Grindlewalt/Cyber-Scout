@@ -441,8 +441,8 @@ def test_finished_matches_name_the_machine_and_its_speed(admin, setup, bot):
     d = admin.get("/machines").json()
     assert d["recent"][0] | {"at": 0, "took_s": 0} == {"event": EV, "match": k, "label": "Q1", "by": "Sam's laptop", "took_s": 0, "at": 0, "media": True}
     m = machine(admin, bot.id)
-    assert m["done_today"] == 1 and (m["per_match_min"], m["per_match_from"]) == (5.5, "measured")
-    assert d["recent"][0]["took_s"] >= 330
+    assert m["done_today"] == 1 and (m["per_match_min"], m["per_match_from"]) == (5.0, "measured")
+    assert d["recent"][0]["took_s"] == 300                               # its own count: half a minute more was waiting for the connection
     e = admin.get("/audit?action=processing.upload").json()["entries"][0]
     assert e["user"]["display_name"] == "Sam's laptop" and e["user"]["role"] == "machine" if "user" in e else e["display_name"] == "Sam's laptop"
     admin.delete(f"/machines/{bot.id}")
@@ -562,3 +562,17 @@ def test_why_there_is_nothing_to_do(admin, setup, bot):
     r = bclaim(bot)
     assert r["job"] is None and r["why"].startswith("nothing to track right now (3 being tracked by other machines, 1 waiting for uploaded video: "
                                                     "only the server can track those, 2 not played yet")
+
+
+def test_a_number_json_has_no_word_for_is_refused_with_a_reason(setup, bot):
+    """NaN and Infinity get through Python's JSON reader: the refusal repeated them, and that made it a 500."""
+    from fastapi.testclient import TestClient
+    c = TestClient(bot.c.tc.app, base_url="http://testserver", raise_server_exceptions=False)
+    raw = lambda path, body: c.post("/app/v1" + path, content=body, headers=dict(bot.h, **{"Content-Type": "application/json"}))
+    k = bclaim(bot)["job"]["key"]
+    for v in ("NaN", "Infinity", "-Infinity", "1e999"):
+        for path, field in (("/machines/checkin", "per_match_min"), ("/machines/checkin", "free_gb"), (f"{P}/{EV}/{k}/heartbeat", "progress")):
+            r = raw(path, '{"processor": "lap1", "%s": %s}' % (field, v))
+            assert r.status_code == 422 and r.json()["detail"][0]["loc"] == ["body", field], (path, v, r.text)
+    r = raw("/machines/checkin", '{"processor": "lap1", "gpu": {"name": "x", "mem_mb": NaN}, "current": {"match": "%s", "progress": NaN}}' % k)
+    assert r.status_code == 200 and json.loads(setup["data"].joinpath("processing", EV, k, "job.json").read_text())     # (loose parts are left out)

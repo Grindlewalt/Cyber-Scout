@@ -42,8 +42,8 @@ ENV_FORMATS = {
 ENV_KINDS = ("bool", "int", "choice", *ENV_FORMATS)
 ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,40}$")
 INSTALL_HINT = ("On the server, in the Cyber-Scout folder (e.g. /opt/cyber-scout): "
-                "sudo ./app/deploy/updater/install-updater.sh   (or run the installer again and say yes to the update "
-                "helper). Without it: cyber-scout update, on the server.")
+                "sudo ./app/deploy/updater/install-updater.sh   (or run the installer again with --updater). "
+                "Without it: {} update, on the server.")
 
 # admins skip the generic write budget; update requests get their own small one
 limiter = WriteLimiter()
@@ -291,7 +291,7 @@ def current_status():
     t = time.time()
     st = parse_status(_read_json(_paths()[1], MAX_STATUS_BYTES), t)
     st["pending"] = _pending(t)
-    st["install_hint"] = None if st["installed"] else INSTALL_HINT
+    st["install_hint"] = None if st["installed"] else INSTALL_HINT.format(st.get("command") or "cyber-scout")
     return st
 
 
@@ -318,7 +318,7 @@ def _request(request: Request, user: User, db, action: str, ytdlp: bool = False)
         raise HTTPException(429, f"slow down: try again in {wait}s", headers={"Retry-After": str(wait)})
     st = current_status()
     if not st["installed"]:
-        raise HTTPException(409, "The updater isn't installed on the server (or isn't running). " + INSTALL_HINT)
+        raise HTTPException(409, "The updater isn't installed on the server (or isn't running). " + st["install_hint"])
     if st["state"] in ("checking", "applying"):
         raise HTTPException(409, "An update task is already running; wait for it to finish.")
     if st["pending"]:
@@ -416,7 +416,7 @@ def post_server_env(body: EnvIn, request: Request, user: User = Depends(require_
         raise HTTPException(429, f"slow down: try again in {wait}s", headers={"Retry-After": str(wait)})
     st = server_env_status()
     if not st["installed"]:
-        raise HTTPException(409, "The updater isn't installed on the server (or isn't running). " + INSTALL_HINT)
+        raise HTTPException(409, "The updater isn't installed on the server (or isn't running). " + st["install_hint"])
     if not st["supported"]:
         raise HTTPException(409, "The updater on the server is too old to change settings: re-run "
                                  "./app/deploy/updater/install-updater.sh on the server after updating.")

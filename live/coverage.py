@@ -27,11 +27,14 @@ Works on either the pipeline's match JSON (DATA/events/<ev>/matches/<key>.json) 
 import glob, json, os, re
 
 VERIFIED_CONF = 0.6
+ID_SURE = 0.8            # below this the pages call a robot's number uncertain (web/app.js IDC.hi)
 SHOW_N = 3
 STOP_MIN_S = 15.0        # standing still this long is worth telling a scout about
 DEAD_MIN_S = 30.0        # and this long without a shot or an intake means the robot was not working
 DEAD_TBA_FRAC = 0.85     # "the alliance score dropped too": under 85% of what its three robots normally score
 SHOTS_SEEN_MIN = 0.10    # under a tenth of the official FUEL seen = the shot tracking did not work in that match
+POST_LAG = 300           # looking back: a result without a post_result_time counts 5 min after its match
+VIDEO_LAG = 600          # and its video 10 min after the result
 
 
 def team_number(key):
@@ -80,6 +83,12 @@ def team_coverage(matches, played=None):
 
 def tier(n):
     return "fact" if n >= SHOW_N else "grey" if n >= 1 else "none"
+
+
+def posted(tba_match):
+    """when TBA had this match's result (unix time)"""
+    m = tba_match
+    return m.get("post_result_time") or (m.get("actual_time") or m.get("time") or m.get("predicted_time") or 0) + POST_LAG
 
 
 def match_order(key):
@@ -170,6 +179,13 @@ def id_low(match):
     """Lowest robot ID confidence (0-1) among the match's tracks; None before any robot was identified."""
     c = [t["team_conf"] for t in (match or {}).get("tracks") or [] if t.get("team_conf") is not None]
     return round(float(min(c)), 2) if c else None
+
+
+def id_doubt(match):
+    """The robots the tracker isn't sure about, least sure first -> [{"alliance", "team" (None: no number read), "conf"}] | None."""
+    r = [{"alliance": t.get("alliance"), "team": t.get("team"), "conf": round(float(t["team_conf"]), 2)}
+         for t in (match or {}).get("tracks") or [] if t.get("team_conf") is not None and t["team_conf"] < ID_SURE]
+    return sorted(r, key=lambda x: x["conf"]) or None
 
 
 # ------------------------------------------------------------------------------------------------- shots credited

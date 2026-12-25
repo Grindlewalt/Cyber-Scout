@@ -49,7 +49,9 @@ Whoever can publish there decides what runs on your server.
    `.bak-<time>`;
 4. marks the running images `:cs-rollback`, builds, and restarts what changed;
 5. waits until every container is healthy and the page answers;
-6. removes this project's old images, one by one. It never touches other projects' images.
+6. removes this project's old images, one by one. It never touches other projects' images;
+7. notes the new version in `install.conf` (and makes that file if there is none), and fetches the Client programs of that version for
+   laptops. If only this fails, the update still counts.
 
 If a step fails, it puts the old version back by itself and says why, with the last lines of the container's log. It never changes
 `data/`, and never restores the database by itself. The match being tracked during the restart is done again.
@@ -61,7 +63,8 @@ If a step fails, it puts the old version back by itself and says why, with the l
 ports, folders or user ids. Every value is checked, the old `.env` goes to `updater/env-backups/`, and it comes back if the
 containers don't start.
 
-**The state of the containers** goes to the app every minute, with Docker's own reason when one can't start.
+**The state of the containers** goes to the app every minute, with Docker's own reason when one can't start, and how the
+`cyber-scout` command is called on this server, so pages can show a line that works.
 
 **Also update yt-dlp:** pins the newest version of the YouTube downloader, with checksums. The list is made in a throwaway
 container and accepted only if it contains nothing but versions and checksums.

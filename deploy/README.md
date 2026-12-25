@@ -31,7 +31,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 * **The robot detector isn't in the code, and isn't published anywhere.** `robot.onnx` finds the robots in the video; without it
   everything works except tracking. It comes from another Cyber-Scout server (`data/models/robot.onnx` there) or from training
-  your own (`live/train`). Give it with `--model FILE`, or later in Admin, Status, or save it as
+  your own (`live/train`). Give it with `--model FILE`, or later with **Upload robot.onnx** in Admin, Status, or save it as
   `<folder>/data/models/robot.onnx` (no restart).
 * **The Client for laptops** comes along when it is published where the code came from. If not, the installer says so: laptops and
   phones then use the address in a browser, and `cyber-scout clients FOLDER` adds the programs once you have built them
@@ -54,8 +54,8 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 | remove | `--uninstall` | `--uninstall` | `-Uninstall` |
 
 Uninstalling keeps the folder. With `--purge` (`-Purge`) it deletes the server's data too, after you type `DELETE`; `backups/` and
-files that aren't Cyber-Scout's stay. A Mac without
-Docker, using its own graphics chip: [macos/README.md](macos/README.md). ARM machines run the worker emulated, which is slow.
+files that aren't Cyber-Scout's stay. A Mac without Docker, using its own graphics chip: [macos/README.md](macos/README.md). ARM
+machines run the worker emulated, which is slow.
 
 ## First run
 
@@ -112,8 +112,9 @@ hashes and your TBA key: keep it private. A new server from a backup: `install.s
 | a laptop or PC, Recording only | any computer with a good connection | Machines, **Add a machine** | it cuts clips; another machine tracks them |
 | a server without a card | Docker | nothing | about 20 min |
 
-Measured on RTX 3060-class cards, not promised. The Machines page shows who works on what. **Pause and resume**: Admin,
-Settings, **Process matches**. It works at once and wins over `PAUSE_PROCESSING` in `.env`.
+Measured on RTX 3060-class cards, not promised. The Machines page shows who works on what. **Pause and resume** everything: Admin,
+Settings, **Process matches**. It counts from the next match on (the one being tracked is finished) and wins over
+`PAUSE_PROCESSING` in `.env`.
 
 ## What is in the folder
 

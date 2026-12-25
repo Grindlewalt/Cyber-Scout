@@ -48,6 +48,7 @@ sys.path.insert(0, HERE)
 from tba import TBA, match_label, short_label, sort_key
 import videos, identity, sitev2, integrity
 import coverage as COV
+import modelfile
 import runlog
 import analytics as AN
 
@@ -632,6 +633,12 @@ NOT_TRACKABLE = "stream not trackable: "            # liveingest wait_reason: th
 STILL_TRUE = ("GPU out of memory", "livestream clip failed", "clip ready")   # notes that hold with a clip waiting
 
 
+def no_model():
+    """Why this machine can't track (None: it can): a match started on a missing or half-copied detector only uses up its tries."""
+    why = modelfile.problem(MODEL)
+    return why and f"no detector model ({MODEL}{' is damaged or incomplete' if why == 'damaged' else ''})"
+
+
 def row_wait(state, st, m, played, setup, live_ready, only_live, have_model, upload_cam=True):
     """Why an untracked match isn't tracked yet, for the site row (Matches tab) -> (wait, note).
     wait: not_played | setup | video | queued | model | retry | stream | failed, None while tracked / being tracked;
@@ -720,7 +727,7 @@ def build_site(ev, tba):
     match_rows = []
     only_live = ev_video_mode(ev) == "livestream"
     setup, upload_cam = not is_calibrated(ev), os.path.exists(ev_file(ev, "camera.json"))
-    have_model, now = os.path.exists(MODEL), time.time()
+    have_model, now = no_model() is None, time.time()
     for m in ms:
         k = m["key"]; r = results.get(k); st = status.get(k, {})
         row = dict(key=k, label=match_label(m), short=short_label(m), level=m["comp_level"],
@@ -912,7 +919,7 @@ def build_site(ev, tba):
         jsave(os.path.join(out_dir, "t", f"{tk}.json"), dict(
             **row, **tv2, event=ev, matches=mm, autos=pt["autos"], grid=GRID,
             heat=None if heat is None else (heat / max(heat.sum(), 1)).round(5).tolist()))
-    team_rows.sort(key=lambda r: (r["rank"] or 999, r["number"]))
+    team_rows.sort(key=lambda r: (r["rank"] or 999, COV.team_order(r["key"])))
     n_done = sum(1 for r in match_rows if r["state"] == "done")
     calibrated = is_calibrated(ev)
     now = time.time()
@@ -968,7 +975,7 @@ _SNAP_SIG = {}            # (event, snapshot time) -> what that snapshot was las
 
 def _snapshot_inputs(ev):
     """-> {t: digest of everything scout/<t>.json is made from}, for every dash/<t>.json (live/scouting.py build_asof: the
-    teams, the matches up to t as TBA has them, those that are tracked, the dashboard snapshots up to t)."""
+    teams, the results posted by t, the tracked matches whose video counts by then, the dashboard snapshots up to t)."""
     import hashlib, scouting
     d = os.path.join(API, ev)
     h = lambda x: hashlib.sha256(x if isinstance(x, bytes) else json.dumps(x, sort_keys=True, default=str).encode()).hexdigest()
@@ -982,8 +989,9 @@ def _snapshot_inputs(ev):
     teams = h([{k: v for k, v in t.items() if k not in ("rank", "opr")} for t in (jload(os.path.join(d, "event.json")) or {}).get("teams") or []])
     ms = []
     for m in scouting._tba_matches(DATA, ev):
-        t = m.get("actual_time") or m.get("time") or 0
-        ms.append((t, h([m["key"], t, m.get("comp_level"), m.get("alliances"), m.get("score_breakdown"), of_file("m", f"{m['key']}.json")])))
+        t = COV.posted(m)
+        ms += [(t, h([m["key"], t, m.get("comp_level"), m.get("alliances"), m.get("score_breakdown")])),
+               (t + COV.VIDEO_LAG, h([m["key"], of_file("m", f"{m['key']}.json")]))]
     ms.sort()
     dash = sorted(int(n[:-5]) for n in (os.listdir(os.path.join(d, "dash")) if os.path.isdir(os.path.join(d, "dash")) else [])
                   if n[:-5].isdigit() and n.endswith(".json"))
@@ -1498,9 +1506,9 @@ def process_only():
             why = (paused_why() if PAUSED[0] else
                    "paused on the Machines page" if off else
                    "no events followed" if not events else
-                   f"no detector model ({MODEL})" if not os.path.exists(MODEL) else
+                   no_model() or (
                    f"{fails} failed matches in a row: paused until {time.strftime('%H:%M', time.localtime(pause_until))}"
-                   if time.time() < pause_until else None)
+                   if time.time() < pause_until else None))
             if why:
                 if why != waiting: log("waiting:", why)
                 waiting = why
@@ -1647,7 +1655,7 @@ def _sleep(seconds, events=None, matches=True, why=None):
         if s0 is not None and _matches_sig(events) != s0: return
 
 
-_TRACK_LOGGED = [None]
+_TRACK_LOGGED = [""]
 
 
 _BEAT = {"reason": None, "thr": None}
@@ -1725,11 +1733,11 @@ def main():
             if why != waiting: log("waiting:", why)
             waiting = why; _sleep(30, why=f"waiting: {why}"); continue
         if waiting: log("configured: following", ", ".join(events)); waiting = None
-        track = os.path.exists(MODEL)                  # without the detector: results, schedule, livestream still publish
-        if track != _TRACK_LOGGED[0]:
-            _TRACK_LOGGED[0] = track
-            log("robot tracking on" if track else f"no detector model ({MODEL}): publishing TBA + livestream results; "
-                "robot tracking starts when the model file appears")
+        lacks = no_model(); track = lacks is None      # without the detector: results, schedule, livestream still publish
+        if lacks != _TRACK_LOGGED[0]:
+            _TRACK_LOGGED[0] = lacks
+            log("robot tracking on" if track else f"{lacks}: publishing TBA + livestream results; robot tracking starts when a whole "
+                "model file is there")
         if tba is None or tba.key != key:
             tba = TBA(key, os.path.join(DATA, "tba"))
         cap = int(os.environ.get("MAX_NEW") or 0)

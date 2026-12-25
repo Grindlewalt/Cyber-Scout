@@ -979,7 +979,7 @@ def build_event_json(data_dir, ev, team=None, goal="DCMP", sims=800, asof=None, 
                "rs": round(s["rp"] / s["n"], 3) if s and s.get("n") else None,
                "projection": pj or None, "district": (dist_rows or {}).get(t)}
         teams_out.append(row)
-    teams_out.sort(key=lambda r: (r["rank"] or 999, r["number"]))
+    teams_out.sort(key=lambda r: (r["rank"] or 999, COV.team_order(r["team"])))
     allq = [m for m in V["tba"] if m["comp_level"] == "qm"]
     rk = {"schema": SCHEMA, "kind": "rankings", "generated": int(time.time()), "event": ev, "team": team, "asof": asof,
           "quals_played": sum(1 for m in allq if m["played"]), "quals_total": len(allq),

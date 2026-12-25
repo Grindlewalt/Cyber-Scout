@@ -181,11 +181,12 @@ def media_url(p):
 
 
 def lineup_common(rec, m):
-    """How many of the record's 6 team slots are in TBA's alliances (None if TBA has no lineup)."""
+    """How many of the record's 6 team slots are in TBA's alliances (None if TBA has no lineup). By number: the stream's 9990 can be
+    TBA's 9990B."""
     tk = {a: (m.get("alliances", {}).get(a) or {}).get("team_keys") or [] for a in ("red", "blue")}
     if not all(len(tk[a]) == 3 for a in tk): return None
-    t = rec.get("teams") or {}
-    return sum(1 for a in tk for x in (t.get(a) or []) if x and f"frc{x}" in tk[a])
+    t, num = rec.get("teams") or {}, lambda k: COV.team_order(k)[0]
+    return sum(1 for a in tk for x in (t.get(a) or []) if x and num(x) in map(num, tk[a]))
 
 
 def winner(score):

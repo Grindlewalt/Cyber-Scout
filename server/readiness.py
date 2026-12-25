@@ -709,7 +709,7 @@ def _updater_check(C):
     from .routers import update
     u = update.current_status()
     if not u["installed"]:
-        C.add("updater", "Updates", "ok", "Updating from the app isn't set up (optional): re-run the installer to add it.", "#/admin/updates")
+        C.add("updater", "Updates", "ok", "Updating from the app isn't set up (optional). How to add it is below, under Updates.", "#/admin/updates")
     elif u["state"] in ("failed", "rolled_back"):
         C.add("updater", "Updates", "warn", "The last update didn't work, and the version before it is running.", "#/admin/updates", "See what happened",
               "look at the last update")

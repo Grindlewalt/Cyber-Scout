@@ -1,4 +1,4 @@
-"""UX fix wave A: processing state in the session, first-run setup check order + weak admin passwords, TBA
+"""Processing state in the session, first-run setup check order + weak admin passwords, TBA
 not-found messages, the worker's status file."""
 import json, os, sys, time
 

@@ -1,9 +1,11 @@
 """Cyber-Scout platform API.  Run: `uvicorn server.main:app --host 0.0.0.0 --port 8000` (ONE worker process:
 the login and write rate limiters are in memory).  OpenAPI: /app/v1/openapi.json (admins only; no Swagger UI)."""
-import logging, re
+import logging, math, re
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from . import audit, db as DB, workerconf
@@ -55,6 +57,13 @@ async def lifespan(app):
     yield
 
 
+def _printable(x):
+    """NaN and Infinity as text: JSON has no word for them (Python reads both, and 1e999, from a request body)."""
+    if isinstance(x, float): return x if math.isfinite(x) else str(x)
+    if isinstance(x, dict): return {k: _printable(v) for k, v in x.items()}
+    return [_printable(v) for v in x] if isinstance(x, (list, tuple)) else x
+
+
 def create_app() -> FastAPI:
     # no public Swagger UI / schema (security audit): the schema is served to admins only, below
     app = FastAPI(title="Cyber-Scout API", version=VERSION, lifespan=lifespan,
@@ -97,6 +106,11 @@ def create_app() -> FastAPI:
                 and resp.status_code < 400 and not getattr(request.state, "audited", False)):
             _fallback_audit(request, resp.status_code)
         return resp
+
+    @app.exception_handler(RequestValidationError)
+    async def refused(request: Request, e: RequestValidationError):
+        # FastAPI's own answer repeats what was sent, so a NaN in it turned the 422 into a 500
+        return JSONResponse({"detail": _printable(jsonable_encoder(e.errors()))}, status_code=422)
 
     def _fallback_audit(request: Request, status: int):
         """Routers without explicit audit records (e.g. routers/sources.py) still leave a trace: who, what path."""

@@ -83,8 +83,7 @@ def station_reads(st, sc, teams, ocr=None, hz=HZ, log=print, t_range=None, open_
         ocr = OCRM.BumperOCR()
     cands = [t[3:] if t.startswith("frc") else t for t in teams]
     if open_teams is None: open_teams = st.get("open_teams")
-    oc = [c for c in OCRM.team_numbers(open_teams) if c not in cands] if open_teams else []
-    oc = oc or None
+    oc = OCRM.others(open_teams, cands) or None
     ncol = 20 if oc else 13
     d, xy = st["d"], st["xy"]
     tv = d[:, 1]
@@ -138,7 +137,7 @@ def station_reads(st, sc, teams, ocr=None, hz=HZ, log=print, t_range=None, open_
                 row = [tn, r.cand, round(r.lp, 3), round(r.margin, 2), p[0], p[1], dv[0], dv[1],
                        SIG_ALONG0 + SIG_ALONG_K * rg, SIG_PERP, ci, r.uv[0], r.uv[1]]
                 if oc:
-                    row += [int(r.best), round(r.best_lp, 3), int(r.alt), round(r.alt_lp, 3), int(r.rejected),
+                    row += [OCRM.number(r.best), round(r.best_lp, 3), OCRM.number(r.alt), round(r.alt_lp, 3), int(r.rejected),
                             round(r.best_margin, 2), int(r.oos)]
                 rows.append(row)
     out = np.array(rows, float).reshape(-1, ncol)

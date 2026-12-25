@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(ROOT, "live"))
 import worker as W  # noqa: E402
 
 EV = "2026test"
+ONNX = b"\x08\x0a\x3a\x80\x80\x60" + bytes(3 << 19)          # the smallest file that counts as a whole detector (live/modelfile.py)
 
 
 def m(n, score=-1, **kw):
@@ -72,7 +73,7 @@ class FakeTBA:
     def __init__(self, ms): self.ms = ms
     def event(self, ev): return {"key": ev, "name": "Test Event", "year": 2026, "start_date": "2026-10-24"}
     def matches(self, ev): return self.ms
-    def teams(self, ev): return [{"key": f"frc{n}", "team_number": n, "nickname": f"T{n}"} for n in (1, 2, 3, 11, 12, 13)]
+    def teams(self, ev): return [{"key": f"frc{n}", "nickname": f"T{n}"} for n in (13, "1B", 2, 3, 11, 12, 1)]
     def oprs(self, ev): return {}
     def rankings(self, ev): return {}
 
@@ -84,7 +85,7 @@ def test_build_site_rows_say_why(tmp_path, monkeypatch):
     monkeypatch.setattr(W, "DATA", str(data))
     monkeypatch.setattr(W, "API", str(data / "site" / "api"))
     monkeypatch.setattr(W, "MODEL", str(tmp_path / "robot.onnx"))
-    (tmp_path / "robot.onnx").write_bytes(b"x")
+    (tmp_path / "robot.onnx").write_bytes(ONNX)
     monkeypatch.setenv("DASHBOARD", "0")
     monkeypatch.setitem(sys.modules, "scouting", types.SimpleNamespace(site_build_extra=lambda *a, **k: None))
     monkeypatch.setattr(W, "live_view", lambda ev: None)
@@ -95,7 +96,9 @@ def test_build_site_rows_say_why(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: None)
     ms = [m(1, score=40, actual_time=time.time() - 900), m(2, score=-1), m(3, score=55)]
     W.build_site(EV, FakeTBA(ms))
-    rows = {r["short"]: r for r in json.load(open(data / "site" / "api" / EV / "event.json"))["matches"]}
+    page = json.load(open(data / "site" / "api" / EV / "event.json"))
+    assert [t["number"] for t in page["teams"]] == [1, "1B", 2, 3, 11, 12, 13]          # nobody ranked yet, one with a letter
+    rows = {r["short"]: r for r in page["matches"]}
     assert rows["Q1"]["wait"] == "setup" and rows["Q1"]["state_note"] == W.SETUP_NOTE
     assert rows["Q2"]["wait"] == "not_played" and "state_note" not in rows["Q2"] and rows["Q2"]["state"] == "pending"
     (data / "events" / EV / "camera.json").write_text("{}")

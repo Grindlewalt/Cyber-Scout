@@ -138,7 +138,11 @@ def test_the_rp_to_play_for_and_its_record():
     assert MD.goal_bonus(odds(.5), .5, both) is None                                 # the win is open
     assert MD.goal_bonus(odds(.99, .4), .95, both) == "supercharged"
     assert MD.goal_bonus(odds(1.0), .95, both) == "energized"
-    assert MD.goal_bonus(odds(.01), .05, both) is None                               # out of reach: nothing to play for
+    for wp in (.05, .95):                                                            # out of reach: nothing to play for ("play for ENERGIZED (5%)")
+        assert MD.goal_bonus(odds(.05, .19), wp, both) is None and MD.goal_bonus(odds(.2, .05), wp, both) == "energized"
+    need = {b: {"need": 240, "need_basis": "results"} for b in ("energized", "supercharged")}
+    us = lambda e: dict(odds(e), fuel={"mean": 126, "lo": 57, "hi": 210})
+    assert MD.goal_lever(us(.05), .04, need, both) is None and MD.goal_lever(us(.3), .04, need, both)["p"] == .3
     rows = [{"rp_odds": [odds(.8), odds(.2)], "rp_got": [odds(e), odds(False)]} for e in [True] * 8 + [False] * 2]
     r = MD.rp_record(rows + [{"rp_odds": [odds(.9)] * 2, "rp_got": [None, None]}, {"key": "a row of an old cache"}])
     assert r["energized"] == {"n": 20, "said": 10.0, "got": 8, "off": False}

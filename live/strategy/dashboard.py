@@ -35,8 +35,7 @@ from .preview import build_preview
 from .sim import simulate
 
 SCHEMA = "cyber-scout/dashboard@1"
-VIDEO_LAG = 600            # replay: video robot data assumed available 10 min after TBA posts the result
-POST_LAG = 300             # when TBA has no post_result_time: result assumed posted 5 min after the match
+POST_LAG, VIDEO_LAG = COV.POST_LAG, COV.VIDEO_LAG      # replay: when a result and its video count (live/coverage.py)
 PLAYOFF_VISIBLE = 1500     # replay: the alliances count as known 25 min before the first playoff match
 SAME_DAY = 8 * 3600        # a late schedule is made up overnight
 FINAL = 14                 # the final's place after the 13 double-elimination sets

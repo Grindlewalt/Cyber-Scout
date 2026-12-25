@@ -214,11 +214,12 @@ def patch_matches(tf, ms):
 
 
 def patch_event_matches(evj, ms):
-    """event.json matches[]: id_low (lowest robot ID confidence) and fuel_seen_share (FUEL seen / official), when known."""
+    """event.json matches[]: id_low (lowest robot ID confidence), id_doubt (which robots are doubtful, so Check robots needn't load
+    the match files) and fuel_seen_share (FUEL seen / official), when known."""
     _, COV = _imp()
     for r in evj.get("matches") or []:
         d = ms.get(r.get("key"))
-        for k, v in (("id_low", COV.id_low(d)), ("fuel_seen_share", COV.fuel_seen_share(d))):
+        for k, v in (("id_low", COV.id_low(d)), ("id_doubt", COV.id_doubt(d)), ("fuel_seen_share", COV.fuel_seen_share(d))):
             if v is None:
                 r.pop(k, None)
             else:
@@ -230,7 +231,7 @@ def verified_team_files(DATA, ev, log=print):
     and team_conf >= 0.6).  Unverified matches stay in `matches[]` (flag verified: false, replay links) but feed nothing:
     analytics, shots_map, intakes_map, heat, autos and routines are rebuilt from the verified ones; event.json teams[].q too.
     Also finishes what needs the whole match file: stops / dead and credited shots per robot (m/<key>.json, t/<team>.json),
-    event.json matches[] id_low / fuel_seen_share.
+    event.json matches[] id_low / id_doubt / fuel_seen_share.
     Pure post-processing of the files build_site wrote (+ DATA/events/<ev>/analytics/<k>.json for the raw per-track metrics)."""
     import json
     import os

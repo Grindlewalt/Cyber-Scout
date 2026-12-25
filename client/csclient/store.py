@@ -28,7 +28,7 @@ def _json_obj(b):
 
 def picklist_own(d):
     """What a picklist decides as a whole (stars, do-not-pick, order, weights; taken marks and tiers merge team by team):
-    the same list as server/routers/scouting.py _pl_list and web/sync.js plOwn."""
+    the same list as server/routers/scouting.py _pl_list."""
     d = d if isinstance(d, dict) else {}
     return set(d.get("stars") or []), set(d.get("dnp") or []), d.get("order") or [], d.get("weights") or {}
 
@@ -54,7 +54,7 @@ def after_save(later, sent, got) -> dict:
     - its marks with the marks `sent` left (else taking back a mark made in `sent` would look like no change at all);
     - its list with the version `sent` created, if that is the list as it was sent.  If the server put it together with
       someone else's list, the later save doesn't know theirs and would undo it without a word: it keeps its base.
-    web/sync.js and sw.js do the same."""
+    (The web app's own outbox, web/sync.js, needs none of this: it keeps the steps of a save and redoes them on the newest list.)"""
     d, was = dict(later), later.get("base_marks")
     if not isinstance(got.get("version"), int) or (d.get("base_version") or 0) >= got["version"]:
         return d                                   # (made after the answer)

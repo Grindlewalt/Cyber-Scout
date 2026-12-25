@@ -73,11 +73,12 @@ def test_team_stops_are_facts_per_match():
 
 
 def test_event_rows_say_how_much_was_seen():
-    ev = {"matches": [{"key": "a"}, {"key": "b", "id_low": 0.5}]}
+    ev = {"matches": [{"key": "a"}, {"key": "b", "id_low": 0.5, "id_doubt": [{}]}]}
     m = site_match([], seen=8)
     m["tracks"].append({"idx": 1, "team": "frc2", "team_conf": 0.41})
     sitev2.patch_event_matches(ev, {"a": m})
-    assert ev["matches"] == [{"key": "a", "id_low": 0.41, "fuel_seen_share": 0.08}, {"key": "b"}]
+    assert ev["matches"] == [{"key": "a", "id_low": 0.41, "id_doubt": [{"alliance": None, "team": "frc2", "conf": 0.41}], "fuel_seen_share": 0.08},
+                             {"key": "b"}]
     assert not COV.shots_tracked(m) and COV.shots_tracked(site_match([], seen=12))
     assert COV.fuel_seen_share({"reconcile": {}}) is None
 
@@ -138,6 +139,35 @@ def test_replay_knows_nothing_from_later(monkeypatch):
     assert "f1m3" not in keys(T0 + 10 ** 6)                  # two wins: there was no third final
     assert "e_f1m3" not in D.asof_view(E, None)["by_key"] and "e_f1m3" in {m["key"] for m in E["tba"]}
     assert E == before
+
+
+def test_a_scouting_snapshot_counts_what_the_dashboard_of_that_moment_does(tmp_path, monkeypatch):
+    """a match used to count from its start: the Teams page of a replay knew the climbs of the match still being played"""
+    def match(n, start, post):
+        side = lambda c: {"team_keys": [f"frc{i}" for i in c], "score": 10}
+        bd = {f"endGameTowerRobot{i}": "Level1" for i in (1, 2, 3)}
+        return {"key": f"2026x_qm{n}", "comp_level": "qm", "match_number": n, "time": start, "actual_time": start, "post_result_time": post,
+                "alliances": {"red": side((1, 2, 3)), "blue": side((4, 5, 6))}, "score_breakdown": {"red": bd, "blue": bd}}
+    api = tmp_path / "site" / "api" / "2026x"
+    api.mkdir(parents=True)
+    (tmp_path / "tba").mkdir()
+    (tmp_path / "tba" / "event__2026x__matches.json").write_text(json.dumps([match(1, T0, T0 + 240), match(2, T0 + 900, None)]))
+    (api / "event.json").write_text(json.dumps({"teams": [{"key": "frc1", "number": 1}]}))
+    seen = []
+    videos = [SimpleNamespace(key=f"2026x_qm{n}") for n in (1, 2)]
+    monkeypatch.setattr(SC, "load_matches", lambda *a: videos)
+    monkeypatch.setattr(SC, "spec_sheets", lambda ms, *a: seen.append([m.key[6:] for m in ms]) or {})
+    monkeypatch.setattr(SC, "defense_tables", lambda *a: ([], {}, {}, [], [], []))
+    truth = SC.build_truth
+    monkeypatch.setattr(SC, "build_truth", lambda api, ev, ms, *a, **k: truth(api, ev, [], *a, **k))     # the TBA half is real
+    def at(t):
+        SC.build_asof(str(api), "2026x", t, log=print)
+        S = json.loads((api / "scout" / f"{t}.json").read_text())
+        return seen.pop(), {r["team"]: r for r in S["teams"]}["frc1"]["climb"]
+    assert at(T0 + 100) == ([], None)                        # Q1 is being played
+    assert at(T0 + 240)[1]["n"] == 1 and at(T0 + 240)[0] == []      # its result is up, its video isn't there yet
+    assert at(T0 + 240 + D.VIDEO_LAG)[0] == ["qm1"]
+    assert at(T0 + 900 + D.POST_LAG - 1)[1]["n"] == 1 and at(T0 + 900 + D.POST_LAG)[1]["n"] == 2      # no time of posting: 5 min
 
 
 def test_playoff_phases(monkeypatch):
@@ -334,6 +364,8 @@ def test_a_second_robot_with_a_letter_is_a_team_like_any_other(tmp_path):
     assert E["teams"] == ["frc1", "frc2", "frc3", "frc254", "frc9990", "frc9990B"]
     row = {"n": 1, "rp": 3, "pts": 10, "auto": 1, "tower": 0}
     assert RANK.current_ranks({t: row for t in E["teams"]}, E["teams"])["frc9990B"] == 6     # all level: by number
+    rk, _ = G.build_event_json(str(tmp_path), "2026x", team="frc254", offline=True, with_matches=False)
+    assert [(r["number"], r["rank"]) for r in rk["teams"]] == [(1, None), (2, None), (3, None), (254, None), (9990, None), ("9990B", None)]
 
 
 def test_the_numbers_are_for_the_team_set_in_the_app(tmp_path, monkeypatch):

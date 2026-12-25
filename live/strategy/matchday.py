@@ -34,6 +34,7 @@ INACTIVE_MIN = 50 / 60   # our two inactive shifts last 2 x 25 s
 DEF_MIN_S = 10           # a robot "defended" in a match when its defence time is at least this
 DISAGREE_PTS = 0.15      # blend vs EPA win prob: "models disagree" chip above 15 points
 GOAL_LO, GOAL_HI = 0.10, 0.90
+BONUS_MIN = 0.20         # below this a bonus RP is no plan: the card stays on the match and the RP line gives the odds
 SKIP_FUEL = 5            # a defender who denies less than this is better used scoring or feeding
 ORDER_FUEL, ORDER_SHARE = 8, 0.03    # worth an order, not a suggestion: this much FUEL and share of their expected score
 WD_SHOW = 0.05           # "if they defend us" changes our odds by less than this: say so instead of printing two equal odds
@@ -639,10 +640,10 @@ def _shown_bonus(ever):
 
 def goal_bonus(odds, wp, shown):
     """the bonus RP to play for when the win is as good as decided (goal mode): the one that is most open, or ENERGIZED when
-    it is as good as ours; None when the win is open or no bonus RP is in reach"""
+    it is as good as ours; None when the win is open or no bonus RP is in reach (BONUS_MIN)"""
     if GOAL_LO <= wp <= GOAL_HI:
         return None
-    mid = [b for b in shown if 0.03 <= odds[b] <= 0.97]
+    mid = [b for b in shown if BONUS_MIN <= odds[b] <= 0.97]
     return min(mid, key=lambda b: abs(odds[b] - 0.5)) if mid else "energized" if odds["energized"] > 0.97 else None
 
 

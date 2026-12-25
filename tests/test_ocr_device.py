@@ -93,3 +93,18 @@ def test_cuda_that_fails_to_start_means_cpu(monkeypatch):
     monkeypatch.setattr(OCRM, "cuda_device", lambda device=None: 0)
     o = OCRM.BumperOCR()
     assert o.device == "CPUExecutionProvider" and "out of memory" in o.fallback
+
+
+def test_a_second_robot_with_a_letter_is_read():
+    """A match with 9990B used to fail every try at its first read; its bumpers may also show just 9990."""
+    import cv2
+    assert OCRM.plain(["9990B", "254"]) == {0: "9990"} and OCRM.plain(["9990B", "9990"]) == {}
+    assert OCRM.others(["frc9990", "frc9990B", "frc254", "frc4911"], ["9990B", "254"]) == ["4911"]
+    assert OCRM.others(None, ["254"]) == [] and [OCRM.number(t) for t in ("254", "9990B")] == [254, 9990]
+    o = OCRM.BumperOCR(device="cpu")
+    for shown, cand, best in (("9990B", 0, 9990), ("9990", 0, 9990), ("254", 1, 254)):
+        im = np.full((90, 260, 3), (30, 30, 200), np.uint8)
+        cv2.putText(im, shown, (15, 65), 0, 2, (255, 255, 255), 5)
+        r = o.read_many([im], ["9990B", "254", "1678"], open_cands=["frc9990", "frc4911", "frc9990B"], keep_rejected=True)
+        row = OCRM._attribute(r, [(0, im, (0, 0))], {0: (0, 0, 260, 90)}, {0: np.array([130.0, 45.0])}, 0)[0]
+        assert len(row) == OCRM.OPEN_COLS and row[1] == cand and row[7] == best and not row[11] and not row[13]
