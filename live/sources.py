@@ -131,7 +131,7 @@ def classify_url(url):
     if u.startswith("/"):
         if _bad_chars(u, allow_space=True): raise ValueError("control characters in the path")
         if u.startswith("//"): raise ValueError("enter an http(s) URL or an absolute file path")
-        return dict(kind="file", provider="file", url=local_path(os.path.normpath(u)))
+        return dict(kind="file", provider="file", url=os.path.normpath(u))
     if _bad_chars(u): raise ValueError("spaces or control characters in the URL")
     if _YT_ID.match(u):
         return dict(kind="video", provider="youtube", url=f"https://www.youtube.com/watch?v={u}", video=u)
@@ -190,7 +190,8 @@ def classify_url(url):
 
 def local_path(p):
     """In the containers the video and data folders are /media and /data, and that is how a file source is saved. Without
-    Docker (deploy/native) they are ordinary folders: such a path then means the same file there. No change in a container."""
+    Docker (deploy/native) they are ordinary folders: such a path then means the same file there. For opening a file only;
+    what is saved stays as it was typed, so it still works after a move back to Docker. No change in a container."""
     for env in ("MEDIA", "DATA"):
         name, here = "/" + env.lower(), os.environ.get(env, "").rstrip("/")
         if here and here != name and isinstance(p, str) and p.startswith(name + "/") and not os.path.exists(p):
@@ -207,7 +208,7 @@ def allowed_roots():
 
 def file_allowed(p):
     if not isinstance(p, str) or not p.startswith("/"): return False
-    rp = os.path.realpath(p)
+    rp = os.path.realpath(local_path(p))
     return any(rp == r or rp.startswith(r.rstrip("/") + "/") for r in allowed_roots())
 
 
@@ -219,7 +220,7 @@ def media_ok(v):
     c = classify_url(v)
     if c["kind"] == "file" and not file_allowed(c["url"]):
         raise ValueError("file sources must be under the media or data directory")
-    return c["url"]
+    return local_path(c["url"]) if c["kind"] == "file" else c["url"]
 
 
 # ---- SSRF guard: the worker / API only fetch public hosts

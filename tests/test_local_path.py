@@ -37,6 +37,10 @@ def test_a_link_out_of_the_folder_is_refused(here):
         S.media_ok("/media/l.mp4")
 
 
+def test_what_is_saved_stays_as_typed(here):
+    assert S.classify_url("/media/q1.mp4")["url"] == "/media/q1.mp4"
+
+
 def test_nothing_changes_in_a_container(monkeypatch):
     monkeypatch.setenv("MEDIA", "/media"); monkeypatch.setenv("DATA", "/data")
     assert S.local_path("/media/q1.mp4") == "/media/q1.mp4" and S.media_ok("/media/q1.mp4") == "/media/q1.mp4"
