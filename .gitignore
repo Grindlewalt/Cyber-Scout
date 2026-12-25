@@ -50,3 +50,6 @@ android/.gradle/
 android/app/build/
 android/local.properties
 site/downloads/
+
+# private notes for Claude: the real server, its addresses and paths (the repo is public)
+CLAUDE.local.md
