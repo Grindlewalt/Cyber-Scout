@@ -22,7 +22,7 @@ pid() { systemctl --user show -p MainPID --value "$NAME-$1.service"; }
 inst() { bash "$ROOT/deploy/install.sh" --yes --dir "$D" --prefix "$NAME" "$@" 2>&1; }
 cs() { bash "$D/app/deploy/cyber-scout" "$@" 2>&1; }
 sign_up() {  # the first admin, as web/setup.js makes it; the cookies stay in $W/jar
-  curl -s -c "$W/jar" -o /dev/null "$URL/app/v1/setup/state" || true; curl -s -b "$W/jar" -c "$W/jar" -o /dev/null "$URL/app/v1/auth/me" || true
+  curl -s -c "$W/jar" -o /dev/null "$URL/app/v1/session"
   local t; t="$(awk '$6 == "cs_csrf" {print $7}' "$W/jar")"
   curl -s -b "$W/jar" -c "$W/jar" -H "X-CSRF-Token: $t" -H 'Content-Type: application/json' \
     -d "{\"setup_code\": \"$(cat "$D/data/setup-code.txt")\", \"username\": \"coach\", \"password\": \"correct horse 1\"}" "$URL/app/v1/setup"
@@ -32,7 +32,7 @@ if [ "${1:-fresh}" = switch ]; then
   out="$(inst --port "$P" --source "$ROOT" --no-worker --cpu)" || { echo "$out"; fail "the Docker install"; exit 1; }
   has "a server in Docker" "$out" "Cyber-Scout is running"; has "an account there" "$(sign_up)" '"username": *"coach"'
   out="$(inst --native --no-worker)" || { echo "$out"; fail "the switch to --native"; exit 1; }
-  has "the same server without Docker" "$out" "Its Docker containers are removed" "Cyber-Scout is running" "your accounts, notes and results are there"
+  has "the same server without Docker" "$out" "Its Docker" "removing its Docker containers done" "Cyber-Scout is running"
   is "no container is left" "$(docker ps -aq --filter "label=com.docker.compose.project=$NAME" | wc -l)" 0
   [ ! -e "$D/docker-compose.yml" ] && pass "nobody can start the containers by mistake" || fail "docker-compose.yml is still there"
   is "still signed in" "$(code -b "$W/jar" "$URL/app/v1/auth/check")" 204

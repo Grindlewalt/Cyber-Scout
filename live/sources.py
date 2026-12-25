@@ -131,7 +131,7 @@ def classify_url(url):
     if u.startswith("/"):
         if _bad_chars(u, allow_space=True): raise ValueError("control characters in the path")
         if u.startswith("//"): raise ValueError("enter an http(s) URL or an absolute file path")
-        return dict(kind="file", provider="file", url=os.path.normpath(u))
+        return dict(kind="file", provider="file", url=local_path(os.path.normpath(u)))
     if _bad_chars(u): raise ValueError("spaces or control characters in the URL")
     if _YT_ID.match(u):
         return dict(kind="video", provider="youtube", url=f"https://www.youtube.com/watch?v={u}", video=u)
@@ -186,6 +186,16 @@ def classify_url(url):
     kind = "livestream" if p.path.endswith(".m3u8") else "video"
     norm = urllib.parse.urlunsplit((p.scheme.lower(), p.netloc.lower(), p.path or "/", p.query, ""))
     return dict(kind=kind, provider="http", url=norm)
+
+
+def local_path(p):
+    """In the containers the video and data folders are /media and /data, and that is how a file source is saved. Without
+    Docker (deploy/native) they are ordinary folders: such a path then means the same file there. No change in a container."""
+    for env in ("MEDIA", "DATA"):
+        name, here = "/" + env.lower(), os.environ.get(env, "").rstrip("/")
+        if here and here != name and isinstance(p, str) and p.startswith(name + "/") and not os.path.exists(p):
+            return here + p[len(name):]
+    return p
 
 
 def allowed_roots():
@@ -1094,6 +1104,7 @@ def _source(data, ev, sid):
     s = find_source(_ev_dir(data, ev), sid)
     if s is None: raise ValueError(f"This video ({sid}) isn't one of the event's videos any more: reload the Video setup page.")
     s = dict(s, _ev=ev)
+    if s.get("kind") == "file": s["url"] = local_path(s["url"])
     if s.get("kind") == "file" and not file_allowed(s["url"]):
         raise ValueError("file source outside the allowed directories")
     return s
@@ -1593,7 +1604,7 @@ def setup_media(ev, s, root=None, build=True):
     Livestream: the recorder's newest match clip, else (build=True) the last ~3 min recorded (recent_sample;
     needs AUTO_SETUP_MIN_S of recording)."""
     if s.get("kind") == "file":
-        p = s.get("url")
+        p = local_path(s.get("url"))
         return (p, "file") if p and file_allowed(p) and os.path.exists(p) else (None, "the file is not readable")
     if s.get("kind") != "livestream":
         return None, "the automatic set-up works on recorded streams and files: set this video's camera up by hand"

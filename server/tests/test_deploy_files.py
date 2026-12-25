@@ -93,3 +93,51 @@ def test_the_updater_knows_what_the_api_is_built_from():
     known = re.findall(r'"([^"]+)"', paths)
     for c in copied:
         assert any(c == k or c.startswith(k) for k in known), c
+
+
+# ---------------------------------------------------------------- without Docker (deploy/native): the same services, by hand
+NATIVE = read("deploy", "native", "cs-native.sh")
+
+
+def test_the_api_gets_the_same_settings_without_docker():
+    """docker-compose.yml lists what the api may see; a name that is only added there would do nothing without Docker."""
+    env = dict(re.findall(r"^      ([A-Z_]+): (.*)$", service("api").split("environment:")[1].split("volumes:")[0], re.M))
+    own = {"DATA", "MEDIA", "TZ", "PYTHONDONTWRITEBYTECODE"}           # (set for every service)
+    block = NATIVE[NATIVE.index('if [ "$s" = api ]; then'):NATIVE.index('[ "$s" != web ]')]
+    got = dict(re.findall(r'"([A-Z_]+)=\$\(val \1 ?([^)]*)\)"', block))
+    assert set(got) == set(env) - own - {"PUID", "PGID"}
+    for k, d in got.items():
+        assert env[k].strip('"') == f"${{{k}:-{d}}}", k
+    for k in own:
+        assert f'"{k}=' in NATIVE
+
+
+def test_the_tracking_services_get_the_same_settings_without_docker():
+    for name in ("worker", "processor-gpu0"):
+        for k, v in re.findall(r'^      ([A-Z_]+): "?([^"\n]*)"?$', service(name).split("environment:")[1].split("volumes:")[0], re.M):
+            if k in ("DATA", "NVIDIA_DRIVER_CAPABILITIES"):
+                continue
+            m = re.match(r"\$\{(\w+):-(.*)\}$", v)
+            want = f'"{k}=$(val {k} {m.group(2)})"' if m else f'"{k}=' + v.replace("gpu0", "gpu$i") if k == "PROCESSOR_TAG" else \
+                f'"{k}=$i"' if k == "HOST_GPU" else f'"{k}={v}"'
+            assert want in NATIVE, (name, k)
+
+
+@pytest.mark.parametrize("name,native", [("api", "API"), ("web", "WEB"), ("worker", "WORKER"), ("recorder", "RECORDER"), ("processor-gpu0", "PROCESSOR")])
+def test_the_same_memory_limits_without_docker(name, native):
+    limit = re.search(rf"mem_limit: \$\{{{native}_MEM_LIMIT:-(\w+)\}}", service(name)).group(1)
+    assert f"$(val {native}_MEM_LIMIT {limit})" in NATIVE
+
+
+def test_the_pages_are_put_together_the_same_way_without_docker():
+    """web/Dockerfile and cs-native.sh both make the web folder: what one copies the other has to copy."""
+    for f in re.findall(r"web/[\w.*]+", "\n".join(ln for ln in read("web", "Dockerfile").splitlines() if ln.startswith("COPY"))):
+        if f != "web/nginx.conf":
+            assert "$APP/" + f in NATIVE or f'"$APP"/{f}' in NATIVE, f
+
+
+def test_no_container_address_is_left_in_nginx_conf_without_docker():
+    """What cs-native.sh replaces must still be written the way it looks for it (it refuses to go on otherwise)."""
+    for line in ("resolver 127.0.0.11", "set $api http://api:8000;", "root /usr/share/nginx/html;", "/var/cache/nginx/cs_auth", "listen 80;",
+                 "set_real_ip_from 172.16.0.0/12;", "location /api/ {", "location /media/ {", "location ^~ /downloads/ {"):
+        assert NGINX.count(line) == 1, line
